@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from backend.bilibili_service import bili_svc
 from backend.capcut_service import CapCutService, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
@@ -406,6 +407,124 @@ async def create_project_from_video(
     }
     _ensure_webm_preview_async(proj_dir, video_path)
     return save_project(proj_id, proj_data)
+
+
+class BilibiliImportPayload(BaseModel):
+    input: str
+    qn: int = 32
+    page: int = 1
+    auto_stt: bool = True
+    genre: str = "tien_hiep"
+
+
+@app.post("/api/projects/import-bilibili")
+def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, Any]:
+    proj_id = f"bili-{uuid.uuid4().hex[:7]}"
+    proj_dir = PROJECTS_DIR / proj_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    video_filename = "source_bilibili.mp4"
+    video_path = proj_dir / video_filename
+
+    _start_job(proj_id, "bilibili", "📺 Đang tải video & phụ đề từ Bilibili...", 100)
+    try:
+        bili_res = bili_svc.download_bilibili_video(
+            raw_input=payload.input,
+            output_mp4=video_path,
+            page=payload.page,
+            qn=payload.qn,
+            progress_callback=lambda c, t, d: _update_job(proj_id, c, t, d),
+        )
+        cues = bili_res.get("cc_cues") or []
+        stt_source = "bilibili_cc" if cues else "none"
+
+        if not cues and payload.auto_stt:
+            _update_job(proj_id, 92, 100, "⚡ Đang tách phụ đề .SRT tự động bằng CapCut ASR...")
+            try:
+                stt_res = capcut_svc.transcribe_video_fast(
+                    media_path=video_path,
+                    lang="zh-CN",
+                    default_voice="BV074_streaming",
+                )
+                cues = stt_res.get("cues") or []
+                stt_source = "capcut_stt"
+            except Exception:
+                pass
+
+        dims = get_video_dimensions(video_path)
+        proj_data = {
+            "id": proj_id,
+            "name": f"[Bilibili] {bili_res['title'][:48]}",
+            "bvid": bili_res["bvid"],
+            "genre": payload.genre,
+            "video_file": video_filename,
+            "video_url": f"/api/projects/{proj_id}/media/{video_filename}",
+            "width": dims["width"],
+            "height": dims["height"],
+            "fps": dims["fps"],
+            "duration_ms": dims["duration_ms"],
+            "gemini_model": "gemini-3-flash-preview",
+            "narration_mode": "multi_character",
+            "default_voice": "BV074_streaming",
+            "auto_speed_fit": True,
+            "condense_for_dubbing": True,
+            "cues": cues,
+            "glossary": [],
+            "blur_regions": [
+                {
+                    "id": "blur-1",
+                    "name": "Che Hardsub Tiếng Trung",
+                    "enabled": True,
+                    "x_pct": 8.0,
+                    "y_pct": 81.0,
+                    "w_pct": 84.0,
+                    "h_pct": 8.0,
+                    "sigma": 22,
+                    "mode": "gaussian",
+                    "start_ms": 0,
+                    "end_ms": dims["duration_ms"],
+                }
+            ],
+            "subtitle_style": {
+                "font_family": "Segoe UI",
+                "font_size": 44,
+                "text_color": "#FFFFFF",
+                "secondary_color": "#FFD54F",
+                "stroke_color": "#000000",
+                "stroke_width": 3,
+                "shadow_opacity": 0.65,
+                "bg_color": "#090D16",
+                "bg_opacity": 0.65,
+                "pos_x_pct": 50.0,
+                "pos_y_pct": 84.0,
+                "display_mode": "vi",
+            },
+            "audio_settings": {
+                "original_volume": 0.25,
+                "tts_volume": 1.25,
+                "bgm_volume": 0.20,
+                "auto_ducking": True,
+                "ducking_ratio": 0.20,
+                "vocal_reduction": False,
+            },
+            "tracks_state": {
+                "video_locked": False,
+                "blur_locked": False,
+                "blur_muted": False,
+                "sub_locked": False,
+                "sub_muted": False,
+                "tts_locked": False,
+                "tts_muted": False,
+            },
+            "exports": [],
+        }
+        _ensure_webm_preview_async(proj_dir, video_path)
+        saved = save_project(proj_id, proj_data)
+        _finish_job(proj_id)
+        return {"project": saved, "stt_source": stt_source, "cues_count": len(cues)}
+    except Exception as exc:
+        _finish_job(proj_id)
+        shutil.rmtree(proj_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Lỗi tải Bilibili: {exc}") from exc
 
 
 _WEBM_BUILDING: set[str] = set()

@@ -29,6 +29,9 @@
           📄 +.SRT
           <input type="file" id="importSrtInput" accept=".srt" style="display: none;" />
         </label>
+        <button class="seg-btn seg-cyan" id="btnOpenBiliModal" title="Tải trực tiếp Video & Phụ đề từ link Bilibili hoặc mã BV">
+          📺 Bilibili
+        </button>
       </div>
     </div>
 
@@ -80,7 +83,7 @@
 
       <div class="segmented-group export-cta-group">
         <button class="seg-btn seg-amber" id="btnRenderPreview" title="Xuất thử nhanh 12 giây đầu">🎬 Thử 12s</button>
-        <button class="seg-btn seg-primary" id="btnOpenExportModal" title="Chọn nơi lưu và xuất video nhanh với Chất Lượng Gốc">🚀 Xuất Video</button>
+        <button class="seg-btn seg-primary" id="btnOpenExportModal" title="Mở trung tâm xuất video (Đầy đủ, Cắt tập, Chất lượng gốc)">🚀 Xuất Video</button>
       </div>
       <button class="btn btn-sm" id="btnRenderFull" style="display:none;">Xuất</button>
     </div>
@@ -90,6 +93,7 @@
   <main class="workspace-upper">
     <!-- LEFT PANEL: AI PIPELINE, SUBTITLES, CHARACTER GLOSSARY, CAPCUT VOICE BANK -->
     <section class="panel panel-left">
+      <div class="pane-resizer-v resizer-left" id="resizerLeft" title="Kéo để thay đổi độ rộng bảng bên trái"></div>
       <div class="tab-bar">
         <button class="tab-btn active" data-left-tab="tab-subs">💬 Lời Thoại</button>
         <button class="tab-btn" data-left-tab="tab-chars">👤 Nhân Vật</button>
@@ -146,7 +150,7 @@
             </div>
             <div class="compact-pager">
               <button class="pager-btn" id="btnCuePrevPage" title="Trang trước">◀</button>
-              <span id="cuePageInfo" class="pager-info">1 / 1</span>
+              <span id="cuePageInfo" class="pager-info">1/1</span>
               <button class="pager-btn" id="btnCueNextPage" title="Trang sau">▶</button>
             </div>
           </div>
@@ -225,7 +229,7 @@
         <div id="voiceListContainer" class="cue-list"></div>
       </div>
 
-      <!-- TAB 4: UNIFIED AI CONFIG, BGM & EXPORT HUB -->
+      <!-- TAB 4: UNIFIED AI CONFIG, BGM & EXPORT HISTORY -->
       <div class="tab-content" id="tab-exports">
         <!-- Cluster A: Gemini API & Custom BGM -->
         <div class="cluster-box">
@@ -263,34 +267,13 @@
           </div>
         </div>
 
-        <!-- Cluster B: Batch Range Export & Export History -->
+        <!-- Cluster B: Clean Export History Hub (Range settings moved into unified Export Modal) -->
         <div class="cluster-box" style="flex:1; min-height:0;">
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>⚡ Cắt Tập & Xuất Siêu Tốc 60+ Tiếng</span>
-            </div>
-            <div class="field-row" style="gap:6px;">
-              <span class="field-label">Phút:</span>
-              <input type="number" id="renderStartMin" placeholder="Từ 0" min="0" step="1" style="width:68px;" />
-              <span style="color:var(--text-muted);">→</span>
-              <input type="number" id="renderEndMin" placeholder="Đến hết" min="1" step="1" style="width:72px;" />
-              <button class="btn btn-sm btn-primary" id="btnRenderRange" style="flex:1; justify-content:center;">
-                ✂️ Xuất Đoạn
-              </button>
-            </div>
-            <button class="btn btn-cyan btn-sm" id="btnRenderFastSoftsub" style="width:100%; justify-content:center; padding:6px;">
-              ⚡ Xuất Siêu Tốc 500x (Copy Gốc + Trộn Âm + Softsub)
-            </button>
+          <div class="cluster-header">
+            <span>🎬 Lịch Sử Xuất Video MP4</span>
+            <button class="btn btn-sm btn-primary" id="btnOpenExportFromTab">🚀 Mở Hộp Thoại Xuất...</button>
           </div>
-
-          <div class="cluster-divider"></div>
-
-          <div class="cluster-section" style="flex:1; min-height:0; overflow-y:auto;">
-            <div class="cluster-header">
-              <span>🎬 Lịch Sử Xuất Video MP4</span>
-            </div>
-            <div id="exportHistoryContainer" class="cue-list"></div>
-          </div>
+          <div id="exportHistoryContainer" class="cue-list" style="flex:1; overflow-y:auto;"></div>
         </div>
       </div>
     </section>
@@ -320,7 +303,7 @@
             <span class="timecode-badge" id="timecodeDisplay">00:00.0 / 00:14.8</span>
           </div>
           <div class="transport-hint">
-            💡 Kéo trực tiếp <b>khung Blur</b> hoặc <b>Phụ đề</b> trên màn hình video
+            💡 Kéo trực tiếp <b>khung Blur</b> hoặc <b>Phụ đề</b> trên màn hình video · Kéo viền để chỉnh kích thước bảng
           </div>
         </div>
       </div>
@@ -328,6 +311,7 @@
 
     <!-- RIGHT PANEL: UNIFIED INSPECTOR SURFACE -->
     <section class="panel panel-right">
+      <div class="pane-resizer-v resizer-right" id="resizerRight" title="Kéo để thay đổi độ rộng bảng bên phải"></div>
       <div class="tab-bar">
         <button class="tab-btn active" data-right-tab="rtab-substyle">🎨 Phụ Đề</button>
         <button class="tab-btn" data-right-tab="rtab-blur">🌫️ Vùng Blur</button>
@@ -549,7 +533,8 @@
   </main>
 
   <!-- BOTTOM MULTI-TRACK TIMELINE -->
-  <section class="timeline-dock">
+  <section class="timeline-dock" id="timelineDock">
+    <div class="pane-resizer-h" id="resizerTimeline" title="Kéo để thay đổi chiều cao vùng Timeline"></div>
     <div class="timeline-toolbar">
       <!-- Left: Unified Clip Editing Segmented Group -->
       <div class="timeline-toolbar-group">
@@ -685,22 +670,19 @@
     </div>
   </div>
 
-  <!-- EXPORT VIDEO MODAL -->
+  <!-- UNIFIED EXPORT VIDEO MODAL (ALL-IN-ONE: DESTINATION + QUALITY + TIME RANGE) -->
   <div class="modal-backdrop" id="exportVideoModal">
-    <div class="modal-dialog">
+    <div class="modal-dialog" style="width: min(560px, 95vw);">
       <div class="modal-header">
-        <h3>🚀 Xuất Video Ra Máy (Nhanh & Chất Lượng Gốc)</h3>
+        <h3>🚀 Trung Tâm Xuất Video (Đầy Đủ · Cắt Tập · Chất Lượng Gốc)</h3>
         <button class="btn btn-sm" id="btnCloseExportModal">✕</button>
       </div>
       <div class="modal-body">
         <div>
           <label class="modal-field-title">1. Chọn nơi lưu file Video (.MP4) trên máy tính:</label>
           <div style="display:flex; gap:6px;">
-            <input type="text" id="customExportPathInput" style="flex:1;" placeholder="Nhấn 'Chọn nơi lưu...' hoặc nhập C:\Users\...\video_vietsub.mp4" />
+            <input type="text" id="customExportPathInput" style="flex:1;" placeholder="Nhấn 'Chọn nơi lưu...' hoặc để trống để lưu vào thư mục exports" />
             <button class="btn btn-primary" id="btnBrowseExportPath">📂 Chọn nơi lưu...</button>
-          </div>
-          <div class="muted-note" style="margin-top:4px;">
-            💡 Nếu để trống, video sẽ lưu mặc định trong thư mục <code>exports</code> của dự án.
           </div>
         </div>
 
@@ -710,6 +692,20 @@
             <option value="original_crf16" selected>✨ Chất Lượng Gốc Tuyệt Đối (CRF 16 Superfast — Nung Phụ Đề + Che Mờ Blur + Trộn Âm TTS/BGM)</option>
             <option value="original_stream_copy">⚡ Siêu Tốc 500x Stream Copy (Giữ 100% Bitrate Video Gốc không mã hoá lại + Trộn Âm TTS/BGM + Softsub)</option>
           </select>
+        </div>
+
+        <div class="cluster-box" style="background:var(--bg-input);">
+          <label class="modal-field-title" style="margin-bottom:2px;">3. Phạm vi thời lượng (Để trống để xuất toàn bộ, hoặc nhập phút để cắt tập):</label>
+          <div class="field-row" style="gap:8px; justify-content:flex-start;">
+            <span class="field-label">Từ phút:</span>
+            <input type="number" id="renderStartMin" placeholder="0 (Đầu phim)" min="0" step="1" style="width:110px;" />
+            <span class="field-label">Đến phút:</span>
+            <input type="number" id="renderEndMin" placeholder="Hết phim" min="1" step="1" style="width:110px;" />
+            <button class="btn btn-sm" id="btnRenderRange" title="Xuất nhanh theo đoạn phút đã nhập">✂️ Xuất Đoạn Này</button>
+          </div>
+          <button class="btn btn-cyan btn-sm" id="btnRenderFastSoftsub" style="width:100%; justify-content:center; margin-top:4px;">
+            ⚡ Xuất Siêu Tốc 500x Ngay (Copy Luồng Gốc + Trộn Âm + Softsub)
+          </button>
         </div>
 
         <div id="exportResultBanner" class="export-success-banner" style="display:none;">
@@ -724,6 +720,45 @@
       <div class="modal-footer">
         <button class="btn" id="btnCancelExportModal">Đóng</button>
         <button class="btn btn-emerald" id="btnConfirmStartExport" style="padding:7px 16px;">🚀 Bắt Đầu Xuất Video</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BILIBILI DIRECT IMPORTER MODAL -->
+  <div class="modal-backdrop" id="bilibiliModal">
+    <div class="modal-dialog" style="width: min(490px, 94vw);">
+      <div class="modal-header">
+        <h3>📺 Tải Video & Phụ Đề Trực Tiếp Từ Bilibili</h3>
+        <button class="btn btn-sm" id="btnCloseBiliModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div>
+          <label class="modal-field-title">Nhập Link Bilibili hoặc Mã BV (VD: BV1EWxd6sExz):</label>
+          <input type="text" id="biliInputUrl" style="width:100%; padding:7px 10px;" placeholder="https://www.bilibili.com/video/BV1... hoặc BV1..." />
+        </div>
+        <div class="grid-2col">
+          <div class="compact-field">
+            <label>Chất lượng luồng MP4</label>
+            <select id="biliQnSelect">
+              <option value="16">360p (Tải siêu nhanh)</option>
+              <option value="32" selected>480p (Chuẩn rõ nét)</option>
+              <option value="64">720p HD</option>
+              <option value="80">1080p Full HD</option>
+            </select>
+          </div>
+          <div class="compact-field">
+            <label>Tập (Page P1, P2...)</label>
+            <input type="number" id="biliPageInput" value="1" min="1" step="1" />
+          </div>
+        </div>
+        <label class="chip-toggle chip-cyan" style="justify-content:flex-start;">
+          <input type="checkbox" id="chkBiliAutoStt" checked />
+          <span>⚡ Tự động lấy CC Subtitle Bilibili (hoặc tách bằng CapCut ASR nếu chưa có CC)</span>
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" id="btnCancelBiliModal">Huỷ</button>
+        <button class="btn btn-cyan" id="btnConfirmImportBili" style="padding:7px 16px;">⬇️ Tải Vào Dự Án</button>
       </div>
     </div>
   </div>

@@ -256,6 +256,7 @@ async function initApp() {
   setupVideoOverlayDragging();
   setupTimelineInteractions();
   setupTopbarActions();
+  setupPaneResizers();
   setupKeyboardShortcuts();
 
   try {
@@ -404,6 +405,12 @@ function renderCueList() {
     card.className = "cue-item" + (cue.id === state.selectedCueId ? " active" : "");
     const hasTts = Boolean(cue.tts_audio_url);
     const speedTag = cue.tts_speed && cue.tts_speed > 1.01 ? ` (${cue.tts_speed}x)` : "";
+    const activeVoiceCode = cue.voice_type || state.project.default_voice;
+    const matchedVoice = viVoices.find((v) => v.voice_type === activeVoiceCode);
+    const shortVoiceName = matchedVoice
+      ? matchedVoice.display_name.replace(/^🇻🇳\s*/, "").split(" (")[0]
+      : activeVoiceCode;
+    const speakerLabel = (cue.speaker || "").trim() || "Nhân vật";
 
     card.innerHTML = `
       <div class="cue-header">
@@ -414,15 +421,20 @@ function renderCueList() {
           </span>
         </div>
         <div style="display:flex; gap:4px; align-items:center;">
-          <input type="text" value="${cue.speaker || ""}" placeholder="Nhân vật..." data-speaker-idx="${idx}"
-            style="width:88px; padding:2px 6px; font-size:10.5px;" title="Tên nhân vật nói câu này" />
-          <select data-voice-idx="${idx}" style="width:110px; padding:2px 4px; font-size:10.5px;" title="Giọng CapCut cho câu này">
-            ${voiceOptionsHtml(cue.voice_type || state.project.default_voice)}
-          </select>
+          <button type="button" class="cue-voice-pill" data-toggle-voice-drawer="${idx}" title="Bấm để đổi Nhân vật nói & Giọng đọc CapCut cho câu này">
+            👤 <span data-pill-speaker="${idx}">${speakerLabel}</span> · 🎙️ <span data-pill-voice="${idx}">${shortVoiceName}</span> ▾
+          </button>
           <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 7px;" title="Tạo/Nghe giọng đọc CapCut cho câu này">
             ${hasTts ? "🔊" + speedTag : "🎙️ TTS"}
           </button>
         </div>
+      </div>
+      <div class="cue-voice-drawer" id="cueVoiceDrawer_${idx}">
+        <input type="text" value="${(cue.speaker || "").replace(/"/g, "&quot;")}" placeholder="Tên nhân vật nói câu này..." data-speaker-idx="${idx}"
+          title="Tên nhân vật nói câu này" />
+        <select data-voice-idx="${idx}" title="Giọng CapCut cho câu này">
+          ${voiceOptionsHtml(activeVoiceCode)}
+        </select>
       </div>
       <div class="cue-text-pair">
         <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
@@ -462,6 +474,18 @@ function renderCueList() {
   });
 
   // Event listeners for cue inputs
+  container.querySelectorAll("[data-toggle-voice-drawer]").forEach((pillBtn) => {
+    pillBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = pillBtn.dataset.toggleVoiceDrawer;
+      const drawer = el(`cueVoiceDrawer_${idx}`);
+      if (drawer) {
+        const isOpen = drawer.classList.toggle("open");
+        pillBtn.classList.toggle("open", isOpen);
+      }
+    });
+  });
+
   container.querySelectorAll("[data-seek]").forEach((sp) => {
     sp.addEventListener("click", () => {
       const ms = parseInt(sp.dataset.seek, 10);
@@ -470,6 +494,11 @@ function renderCueList() {
   });
 
   container.querySelectorAll("[data-speaker-idx]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const idx = parseInt(inp.dataset.speakerIdx, 10);
+      const spSpan = container.querySelector(`[data-pill-speaker="${idx}"]`);
+      if (spSpan) spSpan.textContent = inp.value.trim() || "Nhân vật";
+    });
     inp.addEventListener("change", () => {
       pushUndoSnapshot();
       const idx = parseInt(inp.dataset.speakerIdx, 10);
@@ -484,6 +513,11 @@ function renderCueList() {
       pushUndoSnapshot();
       const idx = parseInt(sel.dataset.voiceIdx, 10);
       state.project.cues[idx].voice_type = sel.value;
+      const vSpan = container.querySelector(`[data-pill-voice="${idx}"]`);
+      if (vSpan) {
+        const mv = viVoices.find((v) => v.voice_type === sel.value);
+        vSpan.textContent = mv ? mv.display_name.replace(/^🇻🇳\s*/, "").split(" (")[0] : sel.value;
+      }
       scheduleSaveProject();
     });
   });
@@ -2459,9 +2493,69 @@ function setupTopbarActions() {
   };
 
   if (el("btnOpenExportModal")) el("btnOpenExportModal").addEventListener("click", openExportModal);
+  if (el("btnOpenExportFromTab")) el("btnOpenExportFromTab").addEventListener("click", openExportModal);
   if (el("btnRenderFull")) el("btnRenderFull").addEventListener("click", openExportModal);
   if (el("btnCloseExportModal")) el("btnCloseExportModal").addEventListener("click", closeExportModal);
   if (el("btnCancelExportModal")) el("btnCancelExportModal").addEventListener("click", closeExportModal);
+
+  // Bilibili Downloader Modal bindings
+  const openBiliModal = () => {
+    const modal = el("bilibiliModal");
+    if (modal) {
+      modal.classList.add("active");
+      if (el("biliInputUrl")) el("biliInputUrl").focus();
+    }
+  };
+  const closeBiliModal = () => {
+    const modal = el("bilibiliModal");
+    if (modal) modal.classList.remove("active");
+  };
+  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", openBiliModal);
+  if (el("btnCloseBiliModal")) el("btnCloseBiliModal").addEventListener("click", closeBiliModal);
+  if (el("btnCancelBiliModal")) el("btnCancelBiliModal").addEventListener("click", closeBiliModal);
+
+  if (el("btnConfirmImportBili")) {
+    el("btnConfirmImportBili").addEventListener("click", async () => {
+      const rawUrl = el("biliInputUrl") ? el("biliInputUrl").value.trim() : "";
+      if (!rawUrl) {
+        showToast("Vui lòng nhập link Bilibili hoặc mã BV (VD: BV1xx411c7mD)!", true);
+        return;
+      }
+      const btn = el("btnConfirmImportBili");
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tải video Bilibili...";
+      showToast("📺 Đang kết nối Bilibili CDN & tải luồng MP4 + phụ đề CC...");
+      try {
+        const res = await fetch("/api/projects/import-bilibili", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url_or_bvid: rawUrl,
+            qn: el("biliQnSelect") ? parseInt(el("biliQnSelect").value, 10) : 64,
+            page: el("biliPageInput") ? parseInt(el("biliPageInput").value, 10) || 1 : 1,
+            genre: el("genreSelect") ? el("genreSelect").value : "tien_hiep",
+            auto_capcut_stt: el("chkBiliAutoStt") ? el("chkBiliAutoStt").checked : true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi tải video Bilibili");
+        closeBiliModal();
+        const listRes = await fetch("/api/projects").then((r) => r.json());
+        state.projects = listRes.projects || [];
+        renderProjectSelector();
+        if (data.project && data.project.id) {
+          await loadProject(data.project.id);
+        }
+        showToast(data.message || "🎉 Đã tải video Bilibili thành công!");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    });
+  }
 
   if (el("btnBrowseExportPath")) {
     el("btnBrowseExportPath").addEventListener("click", async () => {
@@ -2575,7 +2669,13 @@ function setupTopbarActions() {
     el("btnConfirmStartExport").addEventListener("click", () => {
       const qMode = el("exportQualityModeSelect") ? el("exportQualityModeSelect").value : "original_crf16";
       const customPath = el("customExportPathInput") ? el("customExportPathInput").value.trim() : "";
+      const sMin = el("renderStartMin") ? parseFloat(el("renderStartMin").value) : NaN;
+      const eMin = el("renderEndMin") ? parseFloat(el("renderEndMin").value) : NaN;
+      const startSec = !isNaN(sMin) && sMin > 0 ? sMin * 60 : null;
+      const endSec = !isNaN(eMin) && eMin > 0 ? eMin * 60 : null;
       triggerRender({
+        startSec,
+        endSec,
         qualityMode: qMode,
         fastSoftsub: qMode === "original_stream_copy",
         customOutputPath: customPath || null,
@@ -2652,6 +2752,78 @@ function performRedo() {
   syncInspectorFromProject();
   renderAllViews();
   scheduleSaveProject();
+}
+
+function setupPaneResizers() {
+  const resizerLeft = el("resizerLeft");
+  const resizerRight = el("resizerRight");
+  const resizerTimeline = el("resizerTimeline");
+
+  if (resizerLeft) {
+    resizerLeft.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerLeft.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newW = Math.max(290, Math.min(680, ev.clientX));
+        document.documentElement.style.setProperty("--left-pane-w", `${newW}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerLeft.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  if (resizerRight) {
+    resizerRight.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerRight.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newW = Math.max(260, Math.min(540, window.innerWidth - ev.clientX));
+        document.documentElement.style.setProperty("--right-pane-w", `${newW}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerRight.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  if (resizerTimeline) {
+    resizerTimeline.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerTimeline.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newH = Math.max(150, Math.min(440, window.innerHeight - ev.clientY));
+        document.documentElement.style.setProperty("--timeline-dock-h", `${newH}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerTimeline.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
 }
 
 function setupKeyboardShortcuts() {
