@@ -174,7 +174,7 @@ function setWorkspace(wsMode) {
     const audTab = document.querySelector('[data-right-tab="rtab-audio"]');
     if (voiceTab) voiceTab.click();
     if (audTab) audTab.click();
-  } else if (wsMode === "color_sub") {
+  } else if (wsMode === "color_sub" || wsMode === "effects") {
     document.body.classList.add("ws-hide-left");
     const subStyleTab = document.querySelector('[data-right-tab="rtab-substyle"]');
     if (subStyleTab) subStyleTab.click();
@@ -182,8 +182,12 @@ function setWorkspace(wsMode) {
     // Both left and right panels visible
   }
 
-  document.querySelectorAll("[data-ws]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.ws === wsMode);
+  document.querySelectorAll("[data-ws], [data-workspace]").forEach((btn) => {
+    const mode = btn.dataset.ws || btn.dataset.workspace;
+    btn.classList.toggle(
+      "active",
+      mode === wsMode || (wsMode === "color_sub" && mode === "effects") || (wsMode === "effects" && mode === "color_sub")
+    );
   });
   syncWorkspaceToggleButtons();
   setTimeout(() => {
@@ -380,7 +384,8 @@ function renderCueList() {
   const pageItems = indexedCues.slice(startOffset, startOffset + state.cuePageSize);
 
   if (el("cuePageInfo")) {
-    el("cuePageInfo").textContent = `Trang ${state.cuePage} / ${totalPages} (${indexedCues.length} câu)`;
+    el("cuePageInfo").textContent = `${state.cuePage}/${totalPages}`;
+    el("cuePageInfo").title = `Trang ${state.cuePage} / ${totalPages} (${indexedCues.length} câu)`;
   }
   if (el("btnCuePrevPage")) el("btnCuePrevPage").disabled = state.cuePage <= 1;
   if (el("btnCueNextPage")) el("btnCueNextPage").disabled = state.cuePage >= totalPages;
@@ -402,48 +407,50 @@ function renderCueList() {
 
     card.innerHTML = `
       <div class="cue-header">
-        <div>
+        <div style="display:flex; align-items:center; gap:5px;">
           <span class="cue-badge">#${idx + 1}</span>
-          <span style="margin-left:4px; cursor:pointer; color:#93c5fd;" data-seek="${cue.start_ms}">
+          <span style="cursor:pointer; color:#93c5fd; font-family:Consolas,monospace;" data-seek="${cue.start_ms}">
             ${formatTimeMs(cue.start_ms)} → ${formatTimeMs(cue.end_ms)}
           </span>
         </div>
         <div style="display:flex; gap:4px; align-items:center;">
           <input type="text" value="${cue.speaker || ""}" placeholder="Nhân vật..." data-speaker-idx="${idx}"
-            style="width:95px; padding:2px 6px; font-size:11px;" title="Tên nhân vật nói câu này" />
-          <select data-voice-idx="${idx}" style="width:115px; padding:2px 4px; font-size:11px;" title="Giọng CapCut cho câu này">
+            style="width:88px; padding:2px 6px; font-size:10.5px;" title="Tên nhân vật nói câu này" />
+          <select data-voice-idx="${idx}" style="width:110px; padding:2px 4px; font-size:10.5px;" title="Giọng CapCut cho câu này">
             ${voiceOptionsHtml(cue.voice_type || state.project.default_voice)}
           </select>
-          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" title="Tạo/Nghe giọng đọc CapCut cho câu này">
+          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 7px;" title="Tạo/Nghe giọng đọc CapCut cho câu này">
             ${hasTts ? "🔊" + speedTag : "🎙️ TTS"}
           </button>
         </div>
       </div>
-      <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
-        placeholder="Phụ đề gốc tiếng Trung..." data-zh-idx="${idx}" />
+      <div class="cue-text-pair">
+        <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
+          placeholder="Phụ đề gốc tiếng Trung..." data-zh-idx="${idx}" />
+        <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
+          placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
+      </div>
       ${
         cue.qt_vocab_hints && cue.qt_vocab_hints.length
-          ? `<div style="font-size:10.5px; color:#67e8f9; background:#09101f; padding:3px 6px; border-radius:4px; border-left:2px solid #06b6d4;"><b>📚 Từ vựng QT nạp cho Gemini:</b> ${cue.qt_vocab_hints.join(" · ")}</div>`
+          ? `<div class="cue-hint-pill cue-hint-qt"><b>📚 QT:</b> ${cue.qt_vocab_hints.join(" · ")}</div>`
           : cue.qt_han_viet
-          ? `<div style="font-size:10.5px; color:#67e8f9; padding:0 2px;"><b>📚 Hán-Việt QT:</b> ${cue.qt_han_viet}</div>`
+          ? `<div class="cue-hint-pill cue-hint-qt"><b>📚 Hán-Việt:</b> ${cue.qt_han_viet}</div>`
           : ""
       }
       ${
         cue.auto_learned_names && cue.auto_learned_names.length
-          ? `<div style="font-size:10.5px; color:#fde68a; background:rgba(245,158,11,0.12); padding:2px 6px; border-radius:4px; border-left:2px solid #f59e0b;"><b>🆕 Tự thêm vào Thư viện (Names2):</b> ${cue.auto_learned_names.join(" · ")}</div>`
+          ? `<div class="cue-hint-pill cue-hint-learn"><b>🆕 Đã học (Names2):</b> ${cue.auto_learned_names.join(" · ")}</div>`
           : ""
       }
       ${
         cue.verified_names && cue.verified_names.length
-          ? `<div style="font-size:10.5px; color:#6ee7b7; background:rgba(16,185,129,0.1); padding:2px 6px; border-radius:4px; border-left:2px solid #10b981;"><b>✅ Đã kiểm tra chuẩn Hán-Việt:</b> ${cue.verified_names.join(" · ")}${
+          ? `<div class="cue-hint-pill cue-hint-ok"><b>✅ Chuẩn Hán-Việt:</b> ${cue.verified_names.join(" · ")}${
               cue.han_viet_fixes && cue.han_viet_fixes.length
                 ? ` <span style="color:#fcd34d;">(🔧 ${cue.han_viet_fixes.join("; ")})</span>`
                 : ""
             }</div>`
           : ""
       }
-      <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
-        placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
     `;
 
     card.addEventListener("click", (e) => {
