@@ -1,6 +1,7 @@
 import shutil
 import subprocess
 import textwrap
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
@@ -255,16 +256,32 @@ def _run_ffmpeg_with_progress(
     base_pct: int = 20,
     span_pct: int = 78,
 ) -> None:
-    full_cmd = [cmd[0], "-progress", "pipe:1", "-nostats", *cmd[1:]]
+    full_cmd = [cmd[0], "-nostdin", "-progress", "pipe:1", "-nostats", *cmd[1:]]
     proc = subprocess.Popen(
         full_cmd,
         cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
     )
+    stderr_chunks: List[str] = []
+
+    def _drain_stderr() -> None:
+        if proc.stderr:
+            try:
+                for err_line in proc.stderr:
+                    stderr_chunks.append(err_line)
+                    if len(stderr_chunks) > 80:
+                        stderr_chunks.pop(0)
+            except Exception:
+                pass
+
+    err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    err_thread.start()
+
     assert proc.stdout is not None
     for line in proc.stdout:
         line = line.strip()
@@ -282,7 +299,8 @@ def _run_ffmpeg_with_progress(
                     )
             except Exception:
                 pass
-    stderr_out = proc.stderr.read() if proc.stderr else ""
+    err_thread.join(timeout=2.0)
+    stderr_out = "".join(stderr_chunks)
     ret = proc.wait()
     if ret != 0:
         raise RuntimeError(f"Lỗi xuất video FFmpeg: {stderr_out[-600:]}")
