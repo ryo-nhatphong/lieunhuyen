@@ -31,6 +31,11 @@ Dự án được phát triển song song theo mô hình cộng tác trên GitHu
 * **Không cần hỏi người dùng khi gặp xung đột:** Nếu phát hiện conflict, AI Assistant chủ động phân tích ngữ cảnh của các đoạn code bị xung đột và tự động giải quyết (merge & resolve conflict) theo logic tối ưu nhất mà không làm gián đoạn người dùng bằng các câu hỏi xác nhận thủ công.
 * Sau khi tự giải quyết xung đột thành công, đảm bảo mã nguồn build/chạy ổn định rồi mới hoàn tất `git push`.
 
+### 2.5. Quy tắc duy trì và bổ sung luật (Living Document & Rule Updates)
+* Tài liệu ADR này là **văn bản quy ước cố định** của dự án.
+* Mọi luật mới, chỉ thị vận hành, quy chuẩn kỹ thuật hoặc điều chỉnh quy trình từ Người dùng trong tương lai sẽ được **bổ sung trực tiếp vào ADR này**.
+* AI Assistant có trách nhiệm tham chiếu và tuân thủ nghiêm ngặt các quy tắc đã ghi nhận trong tài liệu này trong toàn bộ các phiên làm việc tiếp theo.
+
 ---
 
 ## 3. Hệ quả (Consequences)
