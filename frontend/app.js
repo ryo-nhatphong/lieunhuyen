@@ -329,7 +329,7 @@ async function loadProject(projectId) {
   el("projectSelect").value = proj.id;
   el("genreSelect").value = proj.genre || "tien_hiep";
   el("chkCondenseDub").checked = proj.condense_for_dubbing !== false;
-  el("narrationModeSelect").value = proj.narration_mode || "multi_character";
+  if (el("narrationModeSelect")) el("narrationModeSelect").value = "single_narrator";
   el("chkAutoSpeedFit").checked = proj.auto_speed_fit !== false;
 
   const video = el("mainVideo");
@@ -420,21 +420,11 @@ function renderCueList() {
             ${formatTimeMs(cue.start_ms)} → ${formatTimeMs(cue.end_ms)}
           </span>
         </div>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <button type="button" class="cue-voice-pill" data-toggle-voice-drawer="${idx}" title="Bấm để đổi Nhân vật nói & Giọng đọc CapCut cho câu này">
-            👤 <span data-pill-speaker="${idx}">${speakerLabel}</span> · 🎙️ <span data-pill-voice="${idx}">${shortVoiceName}</span> ▾
-          </button>
-          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 7px;" title="Tạo/Nghe giọng đọc CapCut cho câu này">
-            ${hasTts ? "🔊" + speedTag : "🎙️ TTS"}
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Tạo hoặc nghe thử giọng đọc cho câu này">
+            ${hasTts ? "🔊 Nghe" + speedTag : "🎙️ Thử TTS"}
           </button>
         </div>
-      </div>
-      <div class="cue-voice-drawer" id="cueVoiceDrawer_${idx}">
-        <input type="text" value="${(cue.speaker || "").replace(/"/g, "&quot;")}" placeholder="Tên nhân vật nói câu này..." data-speaker-idx="${idx}"
-          title="Tên nhân vật nói câu này" />
-        <select data-voice-idx="${idx}" title="Giọng CapCut cho câu này">
-          ${voiceOptionsHtml(activeVoiceCode)}
-        </select>
       </div>
       <div class="cue-text-pair">
         <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
@@ -442,27 +432,6 @@ function renderCueList() {
         <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
           placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
       </div>
-      ${
-        cue.qt_vocab_hints && cue.qt_vocab_hints.length
-          ? `<div class="cue-hint-pill cue-hint-qt"><b>📚 QT:</b> ${cue.qt_vocab_hints.join(" · ")}</div>`
-          : cue.qt_han_viet
-          ? `<div class="cue-hint-pill cue-hint-qt"><b>📚 Hán-Việt:</b> ${cue.qt_han_viet}</div>`
-          : ""
-      }
-      ${
-        cue.auto_learned_names && cue.auto_learned_names.length
-          ? `<div class="cue-hint-pill cue-hint-learn"><b>🆕 Đã học (Names2):</b> ${cue.auto_learned_names.join(" · ")}</div>`
-          : ""
-      }
-      ${
-        cue.verified_names && cue.verified_names.length
-          ? `<div class="cue-hint-pill cue-hint-ok"><b>✅ Chuẩn Hán-Việt:</b> ${cue.verified_names.join(" · ")}${
-              cue.han_viet_fixes && cue.han_viet_fixes.length
-                ? ` <span style="color:#fcd34d;">(🔧 ${cue.han_viet_fixes.join("; ")})</span>`
-                : ""
-            }</div>`
-          : ""
-      }
     `;
 
     card.addEventListener("click", (e) => {
@@ -474,51 +443,10 @@ function renderCueList() {
   });
 
   // Event listeners for cue inputs
-  container.querySelectorAll("[data-toggle-voice-drawer]").forEach((pillBtn) => {
-    pillBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const idx = pillBtn.dataset.toggleVoiceDrawer;
-      const drawer = el(`cueVoiceDrawer_${idx}`);
-      if (drawer) {
-        const isOpen = drawer.classList.toggle("open");
-        pillBtn.classList.toggle("open", isOpen);
-      }
-    });
-  });
-
   container.querySelectorAll("[data-seek]").forEach((sp) => {
     sp.addEventListener("click", () => {
       const ms = parseInt(sp.dataset.seek, 10);
       el("mainVideo").currentTime = ms / 1000.0;
-    });
-  });
-
-  container.querySelectorAll("[data-speaker-idx]").forEach((inp) => {
-    inp.addEventListener("input", () => {
-      const idx = parseInt(inp.dataset.speakerIdx, 10);
-      const spSpan = container.querySelector(`[data-pill-speaker="${idx}"]`);
-      if (spSpan) spSpan.textContent = inp.value.trim() || "Nhân vật";
-    });
-    inp.addEventListener("change", () => {
-      pushUndoSnapshot();
-      const idx = parseInt(inp.dataset.speakerIdx, 10);
-      state.project.cues[idx].speaker = inp.value.trim();
-      scheduleSaveProject();
-      renderTimeline();
-    });
-  });
-
-  container.querySelectorAll("[data-voice-idx]").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      pushUndoSnapshot();
-      const idx = parseInt(sel.dataset.voiceIdx, 10);
-      state.project.cues[idx].voice_type = sel.value;
-      const vSpan = container.querySelector(`[data-pill-voice="${idx}"]`);
-      if (vSpan) {
-        const mv = viVoices.find((v) => v.voice_type === sel.value);
-        vSpan.textContent = mv ? mv.display_name.replace(/^🇻🇳\s*/, "").split(" (")[0] : sel.value;
-      }
-      scheduleSaveProject();
     });
   });
 
@@ -653,6 +581,14 @@ function renderVoiceList() {
   const query = (el("voiceSearchInput").value || "").toLowerCase().trim();
   const defVoice = state.project ? state.project.default_voice : "BV074_streaming";
 
+  const curVoiceObj = state.voices.find((v) => v.voice_type === defVoice);
+  const curBadge = el("currentNarratorBadge");
+  if (curBadge) {
+    curBadge.textContent = curVoiceObj
+      ? `🎙️ ${curVoiceObj.display_name}`
+      : `🎙️ ${defVoice}`;
+  }
+
   const filtered = state.voices.filter((v) => {
     if (langFilter === "vi-VN" && !v.is_vietnamese) return false;
     if (langFilter === "zh-CN" && !v.lang.toLowerCase().startsWith("zh")) return false;
@@ -710,11 +646,25 @@ function renderVoiceList() {
   container.querySelectorAll("[data-select-voice]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!state.project) return;
-      state.project.default_voice = btn.dataset.selectVoice;
+      const vCode = btn.dataset.selectVoice;
+      state.project.default_voice = vCode;
+      state.project.narration_mode = "single_narrator";
+      if (state.project.cues) {
+        state.project.cues.forEach((c) => {
+          c.voice_type = vCode;
+        });
+      }
+      if (state.project.glossary) {
+        state.project.glossary.forEach((g) => {
+          g.voice_type = vCode;
+        });
+      }
       renderVoiceList();
       renderCueList();
+      renderGlossaryList();
       scheduleSaveProject();
-      showToast(`Đã chọn giọng mặc định: ${btn.dataset.selectVoice}`);
+      const mv = state.voices.find((v) => v.voice_type === vCode);
+      showToast(`Đã đồng bộ toàn bộ câu đọc & nhân vật về giọng: ${mv ? mv.display_name : vCode}`);
     });
   });
 }
@@ -2199,8 +2149,12 @@ function setupTopbarActions() {
     }
   };
 
-  el("btnExtractChars").addEventListener("click", triggerExtractChars);
-  el("btnScanCharsInTab").addEventListener("click", triggerExtractChars);
+  if (el("btnExtractChars")) {
+    el("btnExtractChars").addEventListener("click", triggerExtractChars);
+  }
+  if (el("btnScanCharsInTab")) {
+    el("btnScanCharsInTab").addEventListener("click", triggerExtractChars);
+  }
 
   el("btnAddChar").addEventListener("click", () => {
     if (!state.project) return;
@@ -2217,14 +2171,12 @@ function setupTopbarActions() {
     renderGlossaryList();
   });
 
-  // 3. Option 1 (Gemini 3.x 5-Model Pool + QT 498k RAG) + Double Safety Net + Stop on Free Quota Limit
-  const runTranslation = async (overrideMode = null, forceSkipTranslated = null) => {
+  // 3. Gemini AI Translation (Chỉ 1 chế độ duy nhất chuẩn Hán-Việt) + Stop on Free Quota Limit
+  const runTranslation = async (forceSkipTranslated = null) => {
     if (!state.project) return;
     hideQuotaCountdown();
     const btn = el("btnTranslateGemini");
     const origText = btn.textContent;
-    const selectedMode =
-      overrideMode || (el("translationModeSelect") ? el("translationModeSelect").value : "hybrid");
     const skipTranslated =
       forceSkipTranslated !== null
         ? forceSkipTranslated
@@ -2237,9 +2189,7 @@ function setupTopbarActions() {
     btn.textContent = "⏳ Đang dịch...";
     startProgressPolling(
       state.project.id,
-      selectedMode === "neural_qt_unlimited"
-        ? "⚡ Đang chạy Lưới Bảo Hiểm Kép (8 Luồng Neural + Khóa Tên QT 498k từ)..."
-        : "✨ Đang dịch Phương Án 1 (Gemini 3.x Pool + QT 498k từ) & Lưu Checkpoint..."
+      "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)..."
     );
     try {
       const keys = el("geminiApiKeysInput")
@@ -2254,7 +2204,7 @@ function setupTopbarActions() {
           model: el("geminiModelSelect").value,
           genre: el("genreSelect").value,
           condense_for_dubbing: el("chkCondenseDub").checked,
-          mode: selectedMode,
+          mode: "gemini",
           skip_translated: skipTranslated,
           stop_on_quota_exhausted: stopOnQuota,
         }),
@@ -2266,14 +2216,12 @@ function setupTopbarActions() {
 
       if (data.quota_paused || data.status === "paused_quota" || data.quota_exhausted) {
         stopProgressPolling(true);
-        showQuotaCountdown(data, () => runTranslation(null, true));
+        showQuotaCountdown(data, () => runTranslation(true));
         showToast(data.message || "⏸️ Đã dừng đúng lúc khi hết Free API & hiện đồng hồ đếm ngược Reset!");
       } else {
         stopProgressPolling(false);
-        const learnedInfo = data.auto_learned_count ? ` | 🆕 +${data.auto_learned_count} tên mới vào Names2` : "";
-        const hvFixInfo = data.han_viet_fixes_count ? ` | 🔧 Sửa ${data.han_viet_fixes_count} lỗi Hán-Việt` : "";
         showToast(
-          `🎉 Đã dịch xong ${data.translated_cues || state.project.cues.length}/${state.project.cues.length} câu (${data.engine})${learnedInfo}${hvFixInfo}!`
+          `🎉 Đã dịch xong ${data.translated_cues || state.project.cues.length}/${state.project.cues.length} câu bằng Gemini AI (${data.engine || "Gemini"})!`
         );
       }
     } catch (err) {
@@ -2285,20 +2233,14 @@ function setupTopbarActions() {
     }
   };
 
-  el("btnTranslateGemini").addEventListener("click", () => runTranslation(null, null));
+  el("btnTranslateGemini").addEventListener("click", () => runTranslation(null));
 
   // Quota Countdown Card Buttons
   if (el("btnCloseQuotaCard")) {
     el("btnCloseQuotaCard").addEventListener("click", hideQuotaCountdown);
   }
   if (el("btnQuotaResumeNow")) {
-    el("btnQuotaResumeNow").addEventListener("click", () => runTranslation(null, true));
-  }
-  if (el("btnQuotaSwitchSafetyNet")) {
-    el("btnQuotaSwitchSafetyNet").addEventListener("click", () => {
-      if (el("translationModeSelect")) el("translationModeSelect").value = "neural_qt_unlimited";
-      runTranslation("neural_qt_unlimited", true);
-    });
+    el("btnQuotaResumeNow").addEventListener("click", () => runTranslation(true));
   }
 
   // Pagination & Search controls for 50,000+ cues (60+ hour videos)
@@ -2423,7 +2365,7 @@ function setupTopbarActions() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          narration_mode: el("narrationModeSelect").value,
+          narration_mode: "single_narrator",
           default_voice: state.project.default_voice || "BV074_streaming",
           auto_speed_fit: el("chkAutoSpeedFit").checked,
         }),
@@ -2438,7 +2380,7 @@ function setupTopbarActions() {
     } finally {
       stopProgressPolling(false);
       btn.disabled = false;
-      btn.textContent = "🎙️ 4. Lồng Tiếng";
+      btn.textContent = "🎙️ 3. Lồng Tiếng";
     }
   });
 

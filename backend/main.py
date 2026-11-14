@@ -149,10 +149,10 @@ class ExtractCharsPayload(BaseModel):
 
 class TranslatePayload(BaseModel):
     api_keys: List[str] = []
-    model: str = "gemini-3-flash-preview"
+    model: str = "gemini-3.5-flash"
     genre: str = "tien_hiep"
     condense_for_dubbing: bool = True
-    mode: str = "hybrid"  # "hybrid", "neural_qt_unlimited", or "qt_only"
+    mode: str = "gemini"
     skip_translated: bool = False
     stop_on_quota_exhausted: bool = True
 
@@ -177,7 +177,7 @@ class SingleTTSPayload(BaseModel):
 
 
 class BatchTTSPayload(BaseModel):
-    narration_mode: str = "multi_character"  # "single_narrator" or "multi_character"
+    narration_mode: str = "single_narrator"
     default_voice: str = "BV074_streaming"
     auto_speed_fit: bool = True
     skip_existing: bool = False
@@ -350,8 +350,8 @@ async def create_project_from_video(
         "height": dims["height"],
         "fps": dims["fps"],
         "duration_ms": dims["duration_ms"],
-        "gemini_model": "gemini-2.5-flash",
-        "narration_mode": "multi_character",
+        "gemini_model": "gemini-3.5-flash",
+        "narration_mode": "single_narrator",
         "default_voice": "BV074_streaming",
         "auto_speed_fit": True,
         "condense_for_dubbing": True,
@@ -462,8 +462,8 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
             "height": dims["height"],
             "fps": dims["fps"],
             "duration_ms": dims["duration_ms"],
-            "gemini_model": "gemini-3-flash-preview",
-            "narration_mode": "multi_character",
+            "gemini_model": "gemini-3.5-flash",
+            "narration_mode": "single_narrator",
             "default_voice": "BV074_streaming",
             "auto_speed_fit": True,
             "condense_for_dubbing": True,
@@ -781,12 +781,23 @@ async def import_srt_file(
 ) -> Dict[str, Any]:
     proj = load_project(project_id)
     raw_bytes = await file.read()
-    tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
+    trash_temp = Path("F:/Trash/Temp")
+    if trash_temp.exists() or Path("F:/Trash").exists():
+        trash_temp.mkdir(parents=True, exist_ok=True)
+        tmp_srt = trash_temp / f"imported_{project_id}_{int(time.time()*1000)}.srt"
+    else:
+        tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
     tmp_srt.write_bytes(raw_bytes)
     try:
         sub_res = SubtitleResult.from_srt(tmp_srt)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"File SRT không hợp lệ: {exc}") from exc
+    finally:
+        if tmp_srt.exists():
+            try:
+                tmp_srt.unlink()
+            except Exception:
+                pass
 
     cues = []
     for idx, u in enumerate(sub_res.utterances, 1):
@@ -888,21 +899,10 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
     _start_job(
         project_id,
         "translate",
-        "✨ Đang dịch phim (Phương án 1: Gemini 3.x + Từ điển QT + Lưới Bảo Hiểm Kép)...",
+        "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)...",
         max(1, len(cues_list)),
     )
     try:
-        if not proj.get("glossary"):
-            _update_job(project_id, 0, max(1, len(cues_list)), "👤 Đang chuẩn hoá từ điển nhân vật Hán-Việt...")
-            char_res = gemini_svc.extract_characters_and_glossary(
-                cues=cues_list,
-                api_keys=keys,
-                model=payload.model,
-                genre=payload.genre,
-            )
-            proj["glossary"] = char_res["glossary"]
-            proj["cues"] = char_res["cues"]
-
         def _checkpoint_save(updated_cues: List[Dict[str, Any]]) -> None:
             proj["cues"] = updated_cues
             save_project(project_id, proj)
@@ -968,14 +968,14 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
 
     if payload.text is not None:
         target_cue["translated_text"] = payload.text
-    if payload.voice_type:
-        target_cue["voice_type"] = payload.voice_type
+
+    voice = payload.voice_type or proj.get("default_voice", "BV074_streaming")
+    target_cue["voice_type"] = voice
 
     text_to_speak = (target_cue.get("translated_text") or target_cue.get("source_text") or "").strip()
     if not text_to_speak:
         raise HTTPException(status_code=400, detail="Câu phụ đề chưa có nội dung để đọc")
 
-    voice = target_cue.get("voice_type") or proj.get("default_voice", "BV074_streaming")
     slot_ms = max(400, int(target_cue["end_ms"]) - int(target_cue["start_ms"]))
     rel_file = f"tts/cue_{target_cue['index']:04d}_{int(time.time()*1000)%100000}.mp3"
     out_path = proj_dir / rel_file
@@ -1006,31 +1006,32 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     proj_dir = PROJECTS_DIR / project_id
     cues = proj.get("cues") or []
     glossary = proj.get("glossary") or []
-    char_voice_map = {
-        (g.get("vi_name") or "").lower(): g.get("voice_type")
-        for g in glossary
-        if g.get("vi_name") and g.get("voice_type")
-    }
-
-    proj["narration_mode"] = payload.narration_mode
-    proj["default_voice"] = payload.default_voice
+    single_voice = payload.default_voice or proj.get("default_voice", "BV074_streaming")
+    proj["narration_mode"] = "single_narrator"
+    proj["default_voice"] = single_voice
     proj["auto_speed_fit"] = payload.auto_speed_fit
+
+    # Unify all glossary characters to the single narrator voice
+    if glossary:
+        for g in glossary:
+            g["voice_type"] = single_voice
+        proj["glossary"] = glossary
 
     tasks = []
     for idx, c in enumerate(cues):
-        if payload.skip_existing and c.get("tts_file") and (proj_dir / c["tts_file"]).exists():
+        if (
+            payload.skip_existing
+            and c.get("tts_file")
+            and (proj_dir / c["tts_file"]).exists()
+            and c.get("voice_type") == single_voice
+        ):
             continue
         text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
         if not text_to_speak:
             continue
 
-        if payload.narration_mode == "single_narrator":
-            voice = payload.default_voice
-        else:
-            sp = (c.get("speaker") or "").lower()
-            voice = char_voice_map.get(sp) or c.get("voice_type") or payload.default_voice
-
-        c["voice_type"] = voice
+        c["voice_type"] = single_voice
+        voice = single_voice
         next_start = int(cues[idx + 1]["start_ms"]) if idx + 1 < len(cues) else int(c["end_ms"]) + 800
         slot_ms = max(400, min(int(c["end_ms"]) - int(c["start_ms"]) + 250, next_start - int(c["start_ms"]) - 60))
         rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"

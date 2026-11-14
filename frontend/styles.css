@@ -671,6 +671,51 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   font-size: 11px;
 }
 
+/* Quick Unified Narrator Voice Strip in Tab 1 */
+.narrator-quick-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-input);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  border-radius: 7px;
+  padding: 3px 6px;
+}
+.narrator-quick-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #6ee7b7;
+  white-space: nowrap;
+}
+.narrator-quick-select {
+  flex: 1;
+  min-width: 0;
+  border: none !important;
+  background: transparent !important;
+  padding: 2px 4px !important;
+  font-size: 11px !important;
+  color: #f1f5f9 !important;
+  font-weight: 600;
+  cursor: pointer;
+}
+.narrator-quick-select option {
+  background: #0f172a;
+  color: #f1f5f9;
+}
+
+.narrator-active-badge {
+  padding: 5px 9px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 6px;
+  font-weight: 600;
+  color: #6ee7b7;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Pill Checkboxes Strip (Replaces tall stacked checkbox rows) */
 .pill-toggles-bar {
   display: flex;
@@ -890,6 +935,23 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   font-weight: 700;
   font-size: 10px;
   border: 1px solid rgba(251, 191, 36, 0.2);
+  white-space: nowrap;
+}
+
+.cue-badge.badge-emerald {
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.cue-speaker-tag {
+  font-size: 10px;
+  font-weight: 600;
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.16);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  padding: 1px 6px;
+  border-radius: 999px;
   white-space: nowrap;
 }
 

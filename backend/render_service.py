@@ -306,6 +306,117 @@ def _run_ffmpeg_with_progress(
         raise RuntimeError(f"Lỗi xuất video FFmpeg: {stderr_out[-600:]}")
 
 
+def _merge_ducking_intervals(
+    intervals: List[Tuple[float, float]], gap_tolerance: float = 0.35
+) -> List[Tuple[float, float]]:
+    """Merge contiguous or overlapping dialogue intervals so auto-ducking is smooth and compact."""
+    if not intervals:
+        return []
+    sorted_int = sorted(intervals, key=lambda x: x[0])
+    merged = [sorted_int[0]]
+    for cur_s, cur_e in sorted_int[1:]:
+        prev_s, prev_e = merged[-1]
+        if cur_s <= prev_e + gap_tolerance:
+            merged[-1] = (prev_s, max(prev_e, cur_e))
+        else:
+            merged.append((cur_s, cur_e))
+    return merged
+
+
+def _build_timeline_narration_track(
+    project_dir: Path,
+    cues: List[Dict[str, Any]],
+    total_dur_sec: float,
+    offset_ms: int,
+    temp_dir: Path,
+) -> Optional[Path]:
+    """
+    Assemble all dialogue cues on a unified timeline narration track with consistent volume.
+    Automatically batches long subtitle lists (hundreds of cues) in submixes so Windows CLI limits are never exceeded.
+    """
+    valid = [c for c in cues if c.get("tts_file") and (project_dir / c["tts_file"]).exists()]
+    if not valid:
+        return None
+
+    out_master = temp_dir / "tts_narration_master.m4a"
+    chunk_size = 25
+    chunks = [valid[i : i + chunk_size] for i in range(0, len(valid), chunk_size)]
+    submix_paths = []
+
+    for b_idx, batch in enumerate(chunks):
+        submix_file = temp_dir / f"tts_submix_{b_idx}.m4a"
+        inputs: List[str] = []
+        filter_parts: List[str] = []
+        labels: List[str] = []
+        for i, c in enumerate(batch):
+            tts_abs = project_dir / c["tts_file"]
+            inputs.extend(["-i", str(tts_abs)])
+            delay_ms = max(0, int(c.get("start_ms", 0)) - offset_ms)
+            cue_vol = float(c.get("volume", 1.0))
+            lbl = f"[cue_{i}]"
+            filter_parts.append(f"[{i}:a]volume={cue_vol:.3f},adelay={delay_ms}|{delay_ms}{lbl}")
+            labels.append(lbl)
+
+        if len(labels) > 1:
+            filter_parts.append(
+                f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0[a_sub]"
+            )
+        else:
+            filter_parts.append(f"{labels[0]}acopy[a_sub]")
+
+        cmd = [
+            FFMPEG_EXE,
+            "-y",
+            *inputs,
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[a_sub]",
+            "-t",
+            f"{total_dur_sec:.3f}",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(submix_file),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if res.returncode == 0 and submix_file.exists():
+            submix_paths.append(submix_file)
+
+    if not submix_paths:
+        return None
+
+    if len(submix_paths) == 1:
+        return submix_paths[0]
+
+    # Mix submixes together
+    mix_cmd = [FFMPEG_EXE, "-y"]
+    for sp in submix_paths:
+        mix_cmd.extend(["-i", str(sp)])
+    sub_labels = [f"[{i}:a]" for i in range(len(submix_paths))]
+    amix_filter = f"{''.join(sub_labels)}amix=inputs={len(submix_paths)}:duration=first:dropout_transition=0:normalize=0[a_all]"
+    mix_cmd.extend(
+        [
+            "-filter_complex",
+            amix_filter,
+            "-map",
+            "[a_all]",
+            "-t",
+            f"{total_dur_sec:.3f}",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(out_master),
+        ]
+    )
+    res = subprocess.run(mix_cmd, capture_output=True, text=True, timeout=180)
+    if res.returncode == 0 and out_master.exists():
+        return out_master
+    return submix_paths[0]
+
+
 def export_project_video(
     project: Dict[str, Any],
     project_dir: Path,
@@ -362,7 +473,12 @@ def export_project_video(
         if int(c.get("end_ms", 0)) > offset_ms and int(c.get("start_ms", 0)) < limit_ms
     ]
 
-    temp_dir = project_dir / "_render_tmp"
+    trash_temp = Path("F:/Trash/Temp")
+    if trash_temp.exists() or Path("F:/Trash").exists():
+        trash_temp.mkdir(parents=True, exist_ok=True)
+        temp_dir = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
+    else:
+        temp_dir = project_dir / "_render_tmp"
     temp_dir.mkdir(parents=True, exist_ok=True)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
@@ -398,6 +514,18 @@ def export_project_video(
                 valid_tts_cues.append(c)
 
     mixed_audio_path = temp_dir / "mixed_audio.m4a"
+
+    # Assemble timeline narration track (incorporates 100% of cues with uniform volume)
+    narration_track_path = None
+    if valid_tts_cues:
+        narration_track_path = _build_timeline_narration_track(
+            project_dir=project_dir,
+            cues=valid_tts_cues,
+            total_dur_sec=total_dur_sec,
+            offset_ms=offset_ms,
+            temp_dir=temp_dir,
+        )
+
     audio_inputs = []
     if clip_start_s > 0:
         audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
@@ -408,29 +536,41 @@ def export_project_video(
     orig_filters = [f"volume={orig_vol:.3f}"]
     if vocal_reduction:
         orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
-    if auto_ducking and valid_tts_cues and orig_vol > 0.01 and len(valid_tts_cues) <= 45:
-        between_exprs = [
-            f"between(t,{max(0, c['start_ms']-offset_ms)/1000.0:.2f},{max(0, c['start_ms']-offset_ms + max(400, c.get('tts_duration_ms') or (c['end_ms']-c['start_ms'])))/1000.0:.2f})"
+    if auto_ducking and valid_tts_cues and orig_vol > 0.01:
+        duck_intervals = [
+            (
+                max(0.0, (float(c["start_ms"]) - offset_ms) / 1000.0),
+                max(
+                    0.1,
+                    (
+                        float(c["start_ms"])
+                        - offset_ms
+                        + max(400, float(c.get("tts_duration_ms") or (float(c["end_ms"]) - float(c["start_ms"]))))
+                    )
+                    / 1000.0,
+                ),
+            )
             for c in valid_tts_cues
         ]
-        cond = "+".join(between_exprs[:45])
-        orig_filters.append(f"volume='if(gt({cond},0),{ducking_ratio:.2f},1.0)':eval=frame")
+        merged_ducks = _merge_ducking_intervals(duck_intervals)
+        if merged_ducks:
+            between_exprs = [f"between(t,{s:.2f},{e:.2f})" for s, e in merged_ducks[:50]]
+            cond = "+".join(between_exprs)
+            orig_filters.append(f"volume='if(gt({cond},0),{ducking_ratio:.2f},1.0)':eval=frame")
 
     filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig]")
     mix_labels = ["[a_orig]"]
 
-    for i, c in enumerate(valid_tts_cues[:60], start=1):
-        tts_abs = project_dir / c["tts_file"]
-        audio_inputs.extend(["-i", str(tts_abs)])
-        delay_ms = max(0, int(c.get("start_ms", 0)) - offset_ms)
-        cue_vol = float(c.get("volume", 1.0)) * tts_master_vol
-        lbl = f"[a_tts_{i}]"
-        filter_parts.append(f"[{i}:a]volume={cue_vol:.3f},adelay={delay_ms}|{delay_ms}{lbl}")
+    if narration_track_path and narration_track_path.exists():
+        tts_idx = audio_inputs.count("-i")
+        audio_inputs.extend(["-i", str(narration_track_path)])
+        lbl = "[a_tts]"
+        filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f}{lbl}")
         mix_labels.append(lbl)
 
     bgm_rel = project.get("bgm_file")
     if bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01:
-        bgm_idx = len(mix_labels)
+        bgm_idx = audio_inputs.count("-i")
         audio_inputs.extend(["-stream_loop", "-1", "-i", str(project_dir / bgm_rel)])
         lbl = "[a_bgm]"
         filter_parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.3f},atrim=0:{total_dur_sec:.2f}{lbl}")
