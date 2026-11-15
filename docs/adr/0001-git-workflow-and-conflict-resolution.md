@@ -22,14 +22,14 @@ Dự án được phát triển song song theo mô hình cộng tác trên GitHu
 * **Chỉ đẩy khi có lệnh rõ ràng:** AI Assistant không bao giờ tự động `git push` lên GitHub sau mỗi lần sửa code.
 * Chỉ thực hiện lệnh `git push` khi Người dùng (User) ra yêu cầu cụ thể (ví dụ: *"xong rồi, push lên đi"*, *"đẩy code lên github"*).
 
-### 2.3. Quy tắc kiểm tra xung đột trước khi Push (Pre-push Conflict Check)
-* Trước mỗi lần thực hiện `push`, AI Assistant có nghĩa vụ:
-  1. Kiểm tra trạng thái mới nhất từ xa (`git fetch origin main`).
-  2. So sánh và kiểm tra xem có xung đột (merge conflicts) giữa nhánh làm việc `lieunhulong` và nhánh chính `main` (hoặc commit mới từ remote) hay không.
+### 2.3. Quy tắc đẩy nhanh trực tiếp (Fast Direct Push - Đã cập nhật)
+* **Bỏ bước kiểm tra/fetch tốn thời gian:** Không chạy fetch kiểm tra xung đột rườm rà trước khi push để tránh nghẽn mạng và lãng phí thời gian.
+* Khi có lệnh push từ người dùng, thực hiện đẩy thẳng trực tiếp lên remote (`git push origin lieunhulong`).
+* Chỉ xử lý xung đột trong trường hợp git từ chối push do non-fast-forward; khi đó AI Assistant tự giải quyết mà không cần hỏi người dùng.
 
-### 2.4. Quy tắc tự động giải quyết xung đột (Autonomous Conflict Resolution)
-* **Không cần hỏi người dùng khi gặp xung đột:** Nếu phát hiện conflict, AI Assistant chủ động phân tích ngữ cảnh của các đoạn code bị xung đột và tự động giải quyết (merge & resolve conflict) theo logic tối ưu nhất mà không làm gián đoạn người dùng bằng các câu hỏi xác nhận thủ công.
-* Sau khi tự giải quyết xung đột thành công, đảm bảo mã nguồn build/chạy ổn định rồi mới hoàn tất `git push`.
+### 2.4. Quy chuẩn chỉ lưu mã nguồn (Source-Only Policy & Giới hạn 100MB)
+* Kho lưu trữ chỉ chứa mã nguồn (code, script, tài liệu, template), tuyệt đối không commit thư mục nhị phân runtime (`runtime/`), file tạm (`cache/`, `exports/`, `data/projects/`) hoặc file sinh tự động (`.mp3`, `.mp4`).
+* Tuân thủ giới hạn file của GitHub (không chứa bất kỳ file nào vượt quá 100MB).
 
 ### 2.5. Quy tắc duy trì và bổ sung luật (Living Document & Rule Updates)
 * Tài liệu ADR này là **văn bản quy ước cố định** của dự án.
