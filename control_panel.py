@@ -34,11 +34,15 @@ CONFIG_FILE = BASE_DIR / "data" / "panel_config.json"
 
 RUNTIME_PYTHON = BASE_DIR / "runtime" / "python" / "python.exe"
 RUNTIME_PYTHONW = BASE_DIR / "runtime" / "python" / "pythonw.exe"
+VENV_PYTHON = BASE_DIR / "venv" / "Scripts" / "python.exe"
+VENV_PYTHONW = BASE_DIR / "venv" / "Scripts" / "pythonw.exe"
 V1_RUNTIME_PYTHON = BASE_DIR.parent / "CineWeaveStudio_v1" / "runtime" / "python" / "python.exe"
 V1_RUNTIME_PYTHONW = BASE_DIR.parent / "CineWeaveStudio_v1" / "runtime" / "python" / "pythonw.exe"
 
 if RUNTIME_PYTHON.exists():
     PYTHON_EXE = str(RUNTIME_PYTHON)
+elif VENV_PYTHON.exists():
+    PYTHON_EXE = str(VENV_PYTHON)
 elif V1_RUNTIME_PYTHON.exists():
     PYTHON_EXE = str(V1_RUNTIME_PYTHON)
 else:
@@ -46,6 +50,8 @@ else:
 
 if RUNTIME_PYTHONW.exists():
     PYTHONW_EXE = str(RUNTIME_PYTHONW)
+elif VENV_PYTHONW.exists():
+    PYTHONW_EXE = str(VENV_PYTHONW)
 elif V1_RUNTIME_PYTHONW.exists():
     PYTHONW_EXE = str(V1_RUNTIME_PYTHONW)
 else:

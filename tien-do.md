@@ -19,6 +19,7 @@
 | **Tái cấu trúc Giao diện (Frontend UI Refactoring)** | ✅ Đã hoàn tất | Gom cụm quy trình 3 bước, thanh Narrator đồng nhất, dọn các khối vuông vụn vặt |
 | **Bảng Điều Khiển (Control Panel & Fast Launch)** | ✅ Đã hoàn tất | Giao diện quản lý trạng thái Server, silent launcher VBS, shortcut Desktop |
 | **Quy ước ADR-0001** | ✅ Đã hoàn tất | Quy định nhánh `lieunhulong`, Fast Direct Push và kiểm tra tính toàn vẹn khi tải về |
+| **Kiến trúc Tự khởi chạy (Self-Bootstrapping)** | ✅ Đã hoàn tất | Chuỗi ưu tiên Runtime Fallback, tự tạo venv và cài requirements 1-click khi clone về |
 
 ---
 
@@ -55,6 +56,16 @@
 - Phát triển [control_panel.py](control_panel.py): Quản lý toàn diện vòng đời ứng dụng (Khởi chạy, Dừng server, Cập nhật lại, xem log thời gian thực, mở thư mục dự án).
 - Hỗ trợ khởi chạy không hiện cửa sổ console đen qua [CineWeave_Panel.vbs](CineWeave_Panel.vbs).
 - Script tạo Shortcut ra màn hình Desktop chỉ với 1 click: [Tao_Shortcut_Desktop.bat](Tao_Shortcut_Desktop.bat), [Tao_Shortcut_Desktop.vbs](Tao_Shortcut_Desktop.vbs), [tao_shortcut.ps1](tao_shortcut.ps1).
+
+### 2.6. Kiến trúc Tự khởi chạy Chuẩn hóa khi Clone về (Self-Bootstrapping Architecture)
+- Thiết lập cơ chế **Zero-Configuration User Experience** trong [start_cineweave.bat](start_cineweave.bat):
+  - Khi người dùng mới clone mã nguồn về máy và nhấp đúp `start_cineweave.bat`, script tự động kích hoạt **Runtime Priority Fallback Chain**:
+    1. Kiểm tra `runtime\python\python.exe` (runtime di động nội bộ).
+    2. Kiểm tra `venv\Scripts\python.exe` (môi trường ảo đã thiết lập).
+    3. Kiểm tra `..\CineWeaveStudio_v1\runtime\python\python.exe` (runtime bản v1 dùng chung).
+    4. Kiểm tra Python hệ thống (`PATH`, `py`, `AppData\Programs\Python`, `Program Files\Python`).
+  - Nếu thiếu thư viện: Script tự động gọi `python -m venv venv` và tự động cài đặt `pip install -r requirements.txt` một lần duy nhất, sau đó khởi chạy ứng dụng trơn tru.
+  - Người dùng không cần kiến thức lập trình hay thao tác dòng lệnh phức tạp.
 
 ---
 
