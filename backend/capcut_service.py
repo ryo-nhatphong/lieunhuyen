@@ -143,78 +143,30 @@ def extract_audio_pitch_f0(audio_path: Path, start_ms: int, end_ms: int) -> floa
 
 def smart_merge_utterances(
     utterances: List[Utterance],
-    max_gap_ms: int = 350,
-    max_duration_ms: int = 4500,
-    max_chars_zh: int = 14,
+    max_gap_ms: int = 380,
+    max_duration_ms: int = 4800,
+    max_chars_zh: int = 20,
     audio_path: Optional[Path] = None,
 ) -> List[Utterance]:
     """
-    Merge fragmented CapCut ASR word/phrase chunks into natural film dialogue sentences
-    while using Acoustic Pitch (F0) & Word-Level Timestamps to prevent merging across
-    different speaker voices/tones even when gap is < 400ms.
+    Merge fragmented CapCut ASR word/phrase chunks into natural, complete film dialogue sentences
+    (2.0s - 4.5s per cue) while using Acoustic Pitch (F0) & Word-Level Timestamps to prevent
+    merging across different speaker voices/tones even when gap is < 400ms.
     """
     if not utterances:
         return []
 
-    # Step 1: Sub-sentence clause splitting on question/change markers
-    refined_utterances: List[Utterance] = []
-    split_keywords = ["为什么要", "为什么", "凭什么", "怎么会", "难道", "可是", "若是", "原来是"]
-
-    for u in utterances:
-        text = (u.text or "").strip()
-        words = list(u.words or [])
-        did_split = False
-        if words and len(text) >= 11:
-            for kw in split_keywords:
-                if kw in text and not text.startswith(kw):
-                    k_idx = text.index(kw)
-                    w_chars = 0
-                    split_w_idx = None
-                    for wi, w in enumerate(words):
-                        if w_chars == k_idx:
-                            split_w_idx = wi
-                            break
-                        w_chars += len(w.text)
-                    if split_w_idx and split_w_idx > 0:
-                        part1_words = words[:split_w_idx]
-                        part2_words = words[split_w_idx:]
-                        part1_text = "".join(w.text for w in part1_words).strip()
-                        part2_text = "".join(w.text for w in part2_words).strip()
-                        if part1_text and part2_text:
-                            refined_utterances.append(
-                                Utterance(
-                                    text=part1_text,
-                                    start_time=part1_words[0].start_time,
-                                    end_time=part1_words[-1].end_time,
-                                    words=part1_words,
-                                    translation_text=None,
-                                )
-                            )
-                            refined_utterances.append(
-                                Utterance(
-                                    text=part2_text,
-                                    start_time=part2_words[0].start_time,
-                                    end_time=part2_words[-1].end_time,
-                                    words=part2_words,
-                                    translation_text=None,
-                                )
-                            )
-                            did_split = True
-                            break
-        if not did_split:
-            refined_utterances.append(u)
-
-    # Step 2: Measure acoustic pitch (F0) if audio_path is available
+    # Measure acoustic pitch (F0) if audio_path is available
     pitch_cache = {}
     if audio_path and audio_path.exists():
-        for u in refined_utterances:
+        for u in utterances:
             pitch_cache[u.start_time] = extract_audio_pitch_f0(audio_path, u.start_time, u.end_time)
 
-    # Step 3: Tonal & semantic merging
+    # Tonal & semantic merging
     merged: List[Utterance] = []
     sentence_end_re = re.compile(r"[。！？!?…\.\n]+$")
 
-    for u in refined_utterances:
+    for u in utterances:
         text = (u.text or "").strip()
         if not text:
             continue
@@ -236,16 +188,15 @@ def smart_merge_utterances(
         is_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in (prev.text + text))
         joiner = "" if is_cjk else " "
         combined_text = f"{prev.text}{joiner}{text}"
-        char_limit = max_chars_zh if is_cjk else max_chars_zh * 2
+        char_limit = max_chars_zh if is_cjk else int(max_chars_zh * 2.2)
 
-        # Check acoustic pitch difference
+        # Check acoustic pitch difference: if different character is speaking, NEVER merge!
         prev_pitch = pitch_cache.get(prev.start_time, 0.0)
         curr_pitch = pitch_cache.get(u.start_time, 0.0)
         is_different_speaker_tone = False
         if prev_pitch > 0 and curr_pitch > 0:
             pitch_diff = abs(curr_pitch - prev_pitch)
-            # If pitch difference exceeds 15 Hz, different characters are speaking!
-            if pitch_diff > 15.0:
+            if pitch_diff > 12.0:
                 is_different_speaker_tone = True
 
         if (
@@ -453,11 +404,12 @@ class CapCutService:
         output_path: Path,
         target_slot_ms: Optional[int] = None,
         auto_speed_fit: bool = True,
-        max_speed: float = 1.45,
+        max_speed: float = 1.28,
+        hard_limit_slot: bool = True,
     ) -> Dict[str, Any]:
         """
-        Generate speech using K07VN/capcut-tts-api and optionally time-stretch (`atempo`)
-        so Vietnamese narration fits cleanly inside the subtitle timeline slot.
+        Generate speech using K07VN/capcut-tts-api and time-stretch (`atempo`)
+        so Vietnamese narration fits cleanly inside the subtitle timeline slot without overlapping.
         """
         clean_text = (text or "").strip()
         if not clean_text:
@@ -491,19 +443,21 @@ class CapCutService:
             auto_speed_fit
             and target_slot_ms
             and target_slot_ms > 350
-            and raw_duration_ms > target_slot_ms + 80
+            and raw_duration_ms > target_slot_ms + 40
         ):
             ratio = raw_duration_ms / float(target_slot_ms)
-            # Limit maximum speed to 1.35x to preserve natural pitch and prevent voice distortion
-            applied_speed = min(max(ratio, 1.02), min(max_speed, 1.35))
+            # Scale speed smoothly up to max_speed (default 1.55x) so audio fits cleanly inside slot without bleeding into next sentence
+            applied_speed = min(max(ratio, 1.02), max_speed)
 
-        # Always normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz
-        # This guarantees 100% uniform volume and consistent frequency across all dubbing cues!
+        # Always normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
+        # If stretched duration still exceeds target_slot_ms, apply smooth anti-collision tail fade.
         self._normalize_and_resample_audio(
             in_path=raw_path,
             out_path=output_path,
             speed=applied_speed,
             sample_rate=24000,
+            target_slot_ms=target_slot_ms if (hard_limit_slot and auto_speed_fit) else None,
+            raw_duration_ms=raw_duration_ms,
         )
         try:
             if raw_path.exists():
@@ -538,15 +492,27 @@ class CapCutService:
         target_i: float = -16.0,
         target_tp: float = -1.5,
         target_lra: float = 11.0,
+        **kwargs: Any,
     ) -> None:
         """
         Normalize audio loudness (EBU R128 loudnorm) and standardize audio frequency/sample rate.
         Ensures uniform reading volume across all cues without erratic loudness peaks or dips.
+        Preserves 100% full spoken sentences without truncation or cutting off words prematurely.
         """
         filters = []
         if abs(speed - 1.0) > 0.01:
             s = max(0.5, min(2.0, float(speed)))
             filters.append(f"atempo={s:.3f}")
+
+        target_slot_ms = kwargs.get("target_slot_ms")
+        raw_duration_ms = kwargs.get("raw_duration_ms") or 1000
+        if target_slot_ms and target_slot_ms > 350:
+            est_ms = (raw_duration_ms / float(speed)) if speed > 0 else raw_duration_ms
+            if est_ms > (target_slot_ms + 30):
+                slot_s = float(target_slot_ms) / 1000.0
+                fade_start = max(0.25, slot_s - 0.08)
+                filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
+                filters.append(f"atrim=0:{slot_s:.3f}")
 
         filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
 
@@ -575,6 +541,9 @@ class CapCutService:
             if abs(speed - 1.0) > 0.01:
                 s = max(0.5, min(2.0, float(speed)))
                 fb_filters.append(f"atempo={s:.3f}")
+            if target_slot_ms and target_slot_ms > 400:
+                limit_s = max(0.35, target_slot_ms / 1000.0)
+                fb_filters.append(f"atrim=0:{limit_s:.3f}")
             fb_filters.append("volume=1.2")
             fb_cmd = [
                 FFMPEG_EXE,

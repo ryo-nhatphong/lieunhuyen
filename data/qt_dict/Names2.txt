@@ -88,6 +88,7 @@
 孔离=Khổng Ly
 孙娆=Tôn Nhiêu
 孙言=Tôn Ngôn
+孙辅=Tôn Phụ
 宁南=Ninh Nam
 宁州=Ninh Châu
 安丽=An Lệ
@@ -203,6 +204,7 @@
 沧江=Thương Giang
 泽雷=Trạch Lôi
 洛恩=Lạc Ân
+浅仁=Thiển Nhân
 火德=Hỏa Đức
 火虫=Hỏa Trùng
 熊大=Hùng Đại
@@ -237,6 +239,7 @@
 百昌=Bách Xương
 相马=Tương Mã
 石杰=Thạch Kiệt
+祁门县=Huyện Kỳ Môn
 神魔=Thần Ma
 秀红=Tú Hồng
 秀英=Tú Anh
@@ -310,6 +313,7 @@
 郭襄=Quách Tường
 采参=Thải Tham
 金珠=Kim Châu
+金辽=Kim Liêu
 钟宁=Chung Ninh
 铁鹫=Thiết Thứu
 阿江=A Giang

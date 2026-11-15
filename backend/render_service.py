@@ -338,6 +338,18 @@ def _build_timeline_narration_track(
     if not valid:
         return None
 
+    # Ripple scheduling: calculate non-overlapping timeline schedule for all cues.
+    # A subsequent cue NEVER speaks before the previous cue finishes (with a natural 45ms pause).
+    # Guarantees zero speech collision while preserving 100% of full spoken sentences without cutoffs!
+    cur_playhead_ms = 0
+    scheduled_timings: List[Tuple[int, int]] = []
+    for c in valid:
+        orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
+        sched_start = max(orig_start, cur_playhead_ms + 45)
+        c_dur = int(c.get("tts_duration_ms") or 0)
+        scheduled_timings.append((sched_start, c_dur))
+        cur_playhead_ms = sched_start + c_dur
+
     out_master = temp_dir / "tts_narration_master.m4a"
     chunk_size = 25
     chunks = [valid[i : i + chunk_size] for i in range(0, len(valid), chunk_size)]
@@ -349,17 +361,21 @@ def _build_timeline_narration_track(
         filter_parts: List[str] = []
         labels: List[str] = []
         for i, c in enumerate(batch):
+            overall_idx = b_idx * chunk_size + i
+            sched_start, c_dur = scheduled_timings[overall_idx]
             tts_abs = project_dir / c["tts_file"]
             inputs.extend(["-i", str(tts_abs)])
-            delay_ms = max(0, int(c.get("start_ms", 0)) - offset_ms)
+            delay_ms = sched_start
             cue_vol = float(c.get("volume", 1.0))
             lbl = f"[cue_{i}]"
-            filter_parts.append(f"[{i}:a]volume={cue_vol:.3f},adelay={delay_ms}|{delay_ms}{lbl}")
+            
+            cue_filters = [f"volume={cue_vol:.3f}", f"adelay={delay_ms}|{delay_ms}"]
+            filter_parts.append(f"[{i}:a]{','.join(cue_filters)}{lbl}")
             labels.append(lbl)
 
         if len(labels) > 1:
             filter_parts.append(
-                f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:dropout_transition=0:normalize=0[a_sub]"
+                f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0[a_sub]"
             )
         else:
             filter_parts.append(f"{labels[0]}acopy[a_sub]")
@@ -395,7 +411,7 @@ def _build_timeline_narration_track(
     for sp in submix_paths:
         mix_cmd.extend(["-i", str(sp)])
     sub_labels = [f"[{i}:a]" for i in range(len(submix_paths))]
-    amix_filter = f"{''.join(sub_labels)}amix=inputs={len(submix_paths)}:duration=first:dropout_transition=0:normalize=0[a_all]"
+    amix_filter = f"{''.join(sub_labels)}amix=inputs={len(submix_paths)}:duration=longest:dropout_transition=0:normalize=0[a_all]"
     mix_cmd.extend(
         [
             "-filter_complex",

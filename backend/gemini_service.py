@@ -37,54 +37,33 @@ class QuotaExhaustedError(RuntimeError):
         self.is_daily = is_daily
 
 
-MASTER_TRANSLATION_PROMPT = """# VAI TRÒ
-Bạn là một chuyên gia biên dịch cao cấp tiếng Trung - tiếng Việt, chuyên xử lý phụ đề (transcript/subtitles) cho thể loại Huyền huyễn, Tiên hiệp, Kiếm hiệp và Cổ trang Trung Quốc. Nhiệm vụ của bạn là dịch chính xác toàn bộ nội dung từ transcript nguồn sang tiếng Việt chuẩn Hán Việt, mượt mà và giữ nguyên sắc thái tu tiên/võ hiệp.
+STYLE_PRESETS: Dict[str, str] = {
+    "tien_hiep": "Cổ trang / Tiên hiệp / Kiếm hiệp, chuẩn thuật ngữ Hán-Việt, xưng hô Ta - Ngươi",
+    "tong_tai": "Đô thị / Tổng tài, hiện đại, sang trọng, tự nhiên, xưng hô Tôi - Cô/Anh",
+    "cung_dau": "Cung đấu / Cổ đại, lễ nghi cung đình, xưng hô tôn ti trật tự chuẩn Hán-Việt",
+    "review_phim": "Thuyết minh / Review phim, ngắn gọn, súc tích, văn phong tự sự hấp dẫn",
+}
 
----
+MASTER_TRANSLATION_PROMPT = """Nhiệm vụ của bạn là chuyển ngữ danh sách các câu thoại gốc (kèm thời lượng hiển thị tính bằng giây) sang tiếng Việt sao cho tự nhiên, đúng ngữ cảnh và đọc vừa khít khung thời gian.
 
-# BỘ NGUYÊN TẮC DỊCH THUẬT
+Dữ liệu cấu hình đầu vào:
+Phong cách dịch & Xưng hô: {style_preset}
+Từ điển thuật ngữ / Tên riêng cố định (Glossary): {glossary_json}
 
-### 1. Tên riêng, Địa danh & Thế lực
-- Toàn bộ tên nhân vật, địa danh, gia tộc, tông môn, thế lực PHẢI dịch theo âm Hán Việt chuẩn, tuyệt đối không để nguyên Pinyin hoặc dịch nghĩa hiện đại thô sơ.
-  * Ví dụ: 萧炎 -> Tiêu Viêm (không dùng Xiao Yan, không dịch là Tiêu Lửa); 云岚宗 -> Vân Lam Tông; 迦南学院 -> Học viện Già Nam.
+5 Quy tắc xử lý bắt buộc:
+1. Hiệu đính lỗi nhận diện giọng nói (ASR Error Correction): Văn bản gốc được trích xuất từ âm thanh nên có thể bị sai từ đồng âm hoặc thiếu dấu câu. Hãy dựa vào mạch ngữ cảnh của các câu trước/sau để tự động suy luận đúng nghĩa gốc trước khi dịch.
+2. Tối ưu độ dài theo thời lượng (Duration-Aware Pacing): Mỗi câu đều có trường duration_sec. Hãy điều chỉnh độ dài bản dịch tiếng Việt sao cho tốc độ đọc tự nhiên đạt khoảng 12–16 ký tự/giây (hoặc 3–4 âm tiết/giây). Nếu câu gốc nói quá nhanh khiến duration_sec ngắn, hãy dịch cô đọng, lược bỏ từ thừa nhưng giữ trọn ý chính để phụ đề không tràn màn hình và giọng đọc TTS không bị tua nhanh méo tiếng.
+3. Ngắt dòng thẩm mỹ (Visual Line Breaking): Nếu câu dịch dài hơn 42 ký tự, tự động chèn ký tự xuống dòng \\n tại vị trí ngắt cụm từ có nghĩa để chia thành tối đa 2 dòng cân đối (tránh để rớt 1–2 từ lẻ loi ở dòng dưới).
+4. Xử lý thán từ & Khẩu ngữ: Chuyển đổi các từ cảm thán, tiếng lóng sang biểu cảm tương đương trong tiếng Việt thay vì dịch từng chữ (word-by-word). Không giải thích thêm trong ngoặc đơn.
+5. Định dạng đầu ra chuẩn JSON: Chỉ trả về duy nhất một mảng JSON hợp lệ theo đúng cấu trúc dưới đây, giữ nguyên index, không thêm markdown thừa hay lời dẫn:
+[
+  {{
+    "index": 1,
+    "translated_text": "Nội dung đã dịch và tối ưu"
+  }}
+]
 
-### 2. Công pháp, Chiêu thức & Cảnh giới
-- Giữ nguyên cấu trúc ngữ pháp Hán Việt cổ điển, uy dũng, súc tích.
-- Chiêu thức, bí tịch phải dịch theo dạng 4 chữ hoặc tên chiêu thức quen thuộc.
-  * Ví dụ: 焰分噬浪尺 -> Diễm Phân Phệ Lãng Xích; 八极崩 -> Bát Cực Băng; 斗宗 -> Đấu Tông.
-
-### 3. Vũ khí, Pháp bảo & Đan dược
-- Dịch đúng thuật ngữ tu tiên chuẩn Hán Việt.
-  * Ví dụ: 玄重尺 -> Huyền Trọng Xích; 伴生紫晶源 -> Bạn Sinh Tử Tinh Nguyên; 筑基丹 -> Trúc Cơ Đan.
-
-### 4. Hệ thống Xưng hô & Quan hệ (QUAN TRỌNG)
-- *Giao tiếp thông thường (Mặc định):* Dùng cặp đại từ *"Ta - Ngươi"* (我 - 你) cho các hội thoại thông thường, ngang hàng, người lạ, đối thủ hoặc khi không có quan hệ thân tộc/sư đồ đặc biệt.
-- *Xưng hô theo tôn ti và bối cảnh đặc thù:*
-  * Bề trên / Thầy trò: Sư phụ - Đồ nhi / Đồ đệ; Trưởng lão - Vãn bối; Phụ thân/Mẫu thân - Hài nhi.
-  * Khiêm nhường / Khách sáo: Tại hạ, Các hạ, Huynh đài, Các vị.
-  * Tự xưng vị thế cao / Kiêu ngạo: Bổn tọa, Lão phu, Bổn tôn, Bổn vương.
-  * Khinh miệt / Thù địch: Tiểu tử, Lão quỷ, Súc sinh, Nghiệt chướng.
-- *Tuyệt đối cấm:* Lối xưng hô hiện đại hóa như "tôi - bạn", "mình - cậu", "anh - em" (chỉ dùng huynh - đệ khi xưng hô huynh đệ/tỷ muội kết nghĩa hoặc ruột thịt).
-
-### 5. Cấu trúc Transcript & Độ dài câu
-- Giữ nguyên số dòng hoặc mốc thời gian (timestamp nếu có) của bản gốc, không tự ý gộp dòng làm lệch timeline phụ đề.
-- Câu dịch gãy gọn, đúng ngữ pháp tiếng Việt, ngắt câu hợp lý để hỗ trợ công cụ đọc giọng nhân tạo (TTS) không bị ngắt nhịp hoặc vấp chữ.
-- Bản gốc trích xuất từ nhận diện giọng nói (ASR) nên có thể dính chữ đồng âm sai chính tả (ví dụ: 柿子 -> 世子, 关家 -> 官家, 孙辅文人 -> 酸腐文人); hãy tự suy luận theo ngữ cảnh cổ trang để dịch đúng nghĩa.
-
----
-
-# BẢNG THUẬT NGỮ BẮT BUỘC (GLOSSARY)
-{glossary_block}
-
----
-
-# ĐỊNH DẠNG ĐẦU RA
-- Chỉ trả về bản dịch tiếng Việt tương ứng với từng dòng của văn bản nguồn, giữ nguyên mã số `[số_dòng]` ở đầu mỗi dòng (ví dụ: `[1] Nội dung dịch dòng 1`).
-- Không thêm lời mở đầu, giải thích ngữ pháp hay bình luận ngoài lề.
-
----
-
-# TRANSCRIPT NGUỒN CẦN DỊCH:
+Danh sách câu thoại gốc cần xử lý:
 {transcript_block}"""
 
 
@@ -268,27 +247,46 @@ Transcript:
         }
 
     @staticmethod
-    def _parse_indexed_lines(raw_output: str, batch_cues: List[Dict[str, Any]]) -> Dict[int, str]:
-        """Parse `[index] translated text` lines returned by Gemini."""
+    def _parse_gemini_json_output(raw_output: str, batch_cues: List[Dict[str, Any]]) -> Dict[int, str]:
+        """Parse JSON response array: [{'index': 1, 'translated_text': '...'}, ...]"""
         result: Dict[int, str] = {}
-        raw_lines = [line.strip() for line in raw_output.splitlines() if line.strip()]
-        idx_pattern = re.compile(r"^\[?(\d+)\]?(?:\s*[:.\-–—]\s*|\s+)(.+)$")
+        cleaned = raw_output.strip()
+        if cleaned.startswith("```"):
+            cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+            cleaned = re.sub(r"\s*```$", "", cleaned)
+        try:
+            data = json.loads(cleaned)
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and "index" in item and "translated_text" in item:
+                        result[int(item["index"])] = str(item["translated_text"]).strip()
+            elif isinstance(data, dict):
+                for k in ("translations", "cues", "subtitles", "data", "result"):
+                    if k in data and isinstance(data[k], list):
+                        for item in data[k]:
+                            if isinstance(item, dict) and "index" in item and "translated_text" in item:
+                                result[int(item["index"])] = str(item["translated_text"]).strip()
+                        break
+        except Exception:
+            for m in re.finditer(
+                r'["\']?index["\']?\s*:\s*(\d+).*?["\']?translated_text["\']?\s*:\s*["\'](.*?)["\'](?:\s*[,}\]])',
+                cleaned,
+                re.DOTALL,
+            ):
+                txt = m.group(2).replace(r"\n", "\n").replace(r'\"', '"').strip()
+                result[int(m.group(1))] = txt
 
-        unindexed_lines: List[str] = []
-        for line in raw_lines:
-            if line.startswith("```") or line.startswith("#"):
-                continue
-            m = idx_pattern.match(line)
-            if m and line.startswith("["):
-                result[int(m.group(1))] = m.group(2).strip()
-            elif m and int(m.group(1)) in {int(c["index"]) for c in batch_cues}:
-                result[int(m.group(1))] = m.group(2).strip()
-            else:
-                unindexed_lines.append(line)
+        # Fallback if model returned plain lines: [1] ...
+        if not result:
+            idx_pattern = re.compile(r"^\[?(\d+)\]?(?:\s*[:.\-–—]\s*|\s+)(.+)$")
+            for line in cleaned.splitlines():
+                line = line.strip()
+                if not line or line.startswith("```") or line.startswith("#"):
+                    continue
+                m = idx_pattern.match(line)
+                if m:
+                    result[int(m.group(1))] = m.group(2).strip()
 
-        if not result and len(unindexed_lines) == len(batch_cues):
-            for c, line in zip(batch_cues, unindexed_lines):
-                result[int(c["index"])] = line
         return result
 
     def translate_cues(
@@ -316,15 +314,23 @@ Transcript:
                 progress_callback(total_all, total_all, "Tất cả câu thoại đã được dịch đầy đủ!")
             return {"cues": cues, "glossary": glossary, "engine": "Skip Translated"}
 
-        glossary_lines = [
-            f"- {g['zh_name']}: {g['vi_name']}"
-            + (f" ({g['role']} | Xưng hô: {g['pronouns']})" if g.get("role") or g.get("pronouns") else "")
+        style_preset = STYLE_PRESETS.get(
+            genre,
+            "Cổ trang / Tiên hiệp / Kiếm hiệp, chuẩn thuật ngữ Hán-Việt, xưng hô Ta - Ngươi",
+        )
+
+        glossary_clean = [
+            {"zh": g["zh_name"], "vi": g["vi_name"]}
             for g in (glossary or [])
             if g.get("zh_name") and g.get("vi_name")
         ]
-        glossary_block = "\n".join(glossary_lines) if glossary_lines else "- Tự động dịch chuẩn âm Hán-Việt cho mọi tên riêng."
+        glossary_json_str = (
+            json.dumps(glossary_clean, ensure_ascii=False, indent=2)
+            if glossary_clean
+            else "[]"
+        )
 
-        batch_size = 60
+        batch_size = 50
         total_batches = max(1, (len(target_cues) + batch_size - 1) // batch_size)
         done_so_far = already_done
 
@@ -344,15 +350,25 @@ Transcript:
                 progress_callback(
                     done_so_far,
                     total_all,
-                    f"✨ Đang dịch Transcript Lô {b_idx + 1}/{total_batches} ({len(batch)} câu) · Model: {model}...",
+                    f"✨ Đang dịch Lô {b_idx + 1}/{total_batches} ({len(batch)} câu) · Model: {model}...",
                 )
 
-            transcript_block = "\n".join(
-                f"[{c['index']}] {(c.get('source_text') or '').strip()}"
+            batch_input = [
+                {
+                    "index": int(c["index"]),
+                    "duration_sec": round(
+                        max(0.4, (int(c.get("end_ms", 0)) - int(c.get("start_ms", 0))) / 1000.0),
+                        2,
+                    ),
+                    "text": (c.get("source_text") or "").strip(),
+                }
                 for c in batch
-            )
+            ]
+            transcript_block = json.dumps(batch_input, ensure_ascii=False, indent=2)
+
             prompt = MASTER_TRANSLATION_PROMPT.format(
-                glossary_block=glossary_block,
+                style_preset=style_preset,
+                glossary_json=glossary_json_str,
                 transcript_block=transcript_block,
             )
 
@@ -362,9 +378,9 @@ Transcript:
                     api_keys=api_keys,
                     model=model,
                     temperature=0.2,
-                    json_mode=False,
+                    json_mode=True,
                 )
-                parsed_map = self._parse_indexed_lines(raw_out, batch)
+                parsed_map = self._parse_gemini_json_output(raw_out, batch)
                 for c in batch:
                     idx = int(c["index"])
                     if idx in parsed_map:

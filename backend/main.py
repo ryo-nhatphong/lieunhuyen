@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from backend.bilibili_service import bili_svc
-from backend.capcut_service import CapCutService, get_video_dimensions
+from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
@@ -976,7 +976,13 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
     if not text_to_speak:
         raise HTTPException(status_code=400, detail="Câu phụ đề chưa có nội dung để đọc")
 
-    slot_ms = max(400, int(target_cue["end_ms"]) - int(target_cue["start_ms"]))
+    target_idx = next((i for i, c in enumerate(cues) if c["id"] == payload.cue_id), -1)
+    if target_idx >= 0 and target_idx + 1 < len(cues):
+        next_start = int(cues[target_idx + 1]["start_ms"])
+        slot_ms = max(400, min(int(target_cue["end_ms"]) - int(target_cue["start_ms"]) + 200, next_start - int(target_cue["start_ms"]) - 50))
+    else:
+        slot_ms = max(400, int(target_cue["end_ms"]) - int(target_cue["start_ms"]) + 400)
+
     rel_file = f"tts/cue_{target_cue['index']:04d}_{int(time.time()*1000)%100000}.mp3"
     out_path = proj_dir / rel_file
 
@@ -987,7 +993,15 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             output_path=out_path,
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
+            max_speed=1.28,
+            hard_limit_slot=True,
         )
+        old_file = target_cue.get("tts_file")
+        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+            try:
+                (proj_dir / old_file).unlink()
+            except Exception:
+                pass
         target_cue["tts_file"] = rel_file
         target_cue["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
         target_cue["tts_duration_ms"] = res["duration_ms"]
@@ -1017,8 +1031,26 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             g["voice_type"] = single_voice
         proj["glossary"] = glossary
 
+    # Check for adjacent duplicate STT cues (e.g. split subtitles with identical text)
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        s1 = (c1.get("source_text") or "").strip()
+        s2 = (c2.get("source_text") or "").strip()
+        t1 = (c1.get("translated_text") or "").strip()
+        t2 = (c2.get("translated_text") or "").strip()
+        if (s1 and s1 == s2) or (t1 and t1 == t2):
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            cues.pop(i + 1)
+        else:
+            i += 1
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
+
     tasks = []
     for idx, c in enumerate(cues):
+        if c.get("is_merged_duplicate"):
+            continue
         if (
             payload.skip_existing
             and c.get("tts_file")
@@ -1032,8 +1064,17 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
 
         c["voice_type"] = single_voice
         voice = single_voice
-        next_start = int(cues[idx + 1]["start_ms"]) if idx + 1 < len(cues) else int(c["end_ms"]) + 800
-        slot_ms = max(400, min(int(c["end_ms"]) - int(c["start_ms"]) + 250, next_start - int(c["start_ms"]) - 60))
+        
+        # Next active speech cue start time
+        next_start = None
+        for j in range(idx + 1, len(cues)):
+            if not cues[j].get("is_merged_duplicate"):
+                next_start = int(cues[j]["start_ms"])
+                break
+        if next_start is None:
+            next_start = int(c["end_ms"]) + 800
+
+        slot_ms = max(400, next_start - int(c["start_ms"]) - 40)
         rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"
         out_path = proj_dir / rel_file
         tasks.append((idx, c, text_to_speak, voice, out_path, rel_file, slot_ms))
@@ -1049,7 +1090,15 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             output_path=out_path,
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
+            max_speed=1.28,
+            hard_limit_slot=True,
         )
+        old_file = c.get("tts_file")
+        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+            try:
+                (proj_dir / old_file).unlink()
+            except Exception:
+                pass
         c["tts_file"] = rel_file
         c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
         c["tts_duration_ms"] = res["duration_ms"]
@@ -1086,6 +1135,168 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     except Exception as exc:
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=f"Lỗi tạo TTS hàng loạt: {exc}") from exc
+
+
+@app.post("/api/projects/{project_id}/fix-overlaps")
+def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
+    """
+    Detect overlapping/colliding TTS audio and automatically re-fit speeds and soft-fade tails
+    so that 100% of speech cues fit neatly on the timeline without bleeding into each other!
+    """
+    proj = load_project(project_id)
+    proj_dir = PROJECTS_DIR / project_id
+    cues = proj.get("cues") or []
+    fixed_count = 0
+    voice = proj.get("default_voice", "BV074_streaming")
+
+    # 1. First, detect and properly merge adjacent duplicate STT cues
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        s1 = (c1.get("source_text") or "").strip()
+        s2 = (c2.get("source_text") or "").strip()
+        t1 = (c1.get("translated_text") or "").strip()
+        t2 = (c2.get("translated_text") or "").strip()
+        if (s1 and s1 == s2) or (t1 and t1 == t2):
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            if (c2.get("tts_duration_ms") or 0) > (c1.get("tts_duration_ms") or 0):
+                c1["tts_duration_ms"] = c2["tts_duration_ms"]
+                c1["tts_file"] = c2.get("tts_file") or c1.get("tts_file")
+                c1["tts_audio_url"] = c2.get("tts_audio_url") or c1.get("tts_audio_url")
+                c1["tts_speed"] = c2.get("tts_speed") or c1.get("tts_speed")
+            cues.pop(i + 1)
+            fixed_count += 1
+        else:
+            i += 1
+
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
+
+    for idx, c in enumerate(cues):
+        if c.get("is_merged_duplicate"):
+            continue
+
+        # Find next active speech cue start time
+        next_start = None
+        for j in range(idx + 1, len(cues)):
+            if not cues[j].get("is_merged_duplicate"):
+                next_start = int(cues[j]["start_ms"])
+                break
+        if next_start is None:
+            next_start = int(c["end_ms"]) + 800
+
+        slot_ms = max(400, next_start - int(c["start_ms"]) - 40)
+        cur_dur = c.get("tts_duration_ms") or 0
+        is_overflow = cur_dur > (next_start - int(c["start_ms"]) - 10)
+
+        if not is_overflow or not c.get("tts_file"):
+            continue
+
+        old_rel = c.get("tts_file")
+        old_path = (proj_dir / old_rel) if old_rel else None
+        rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"
+        out_path = proj_dir / rel_file
+
+        # 1. If audio file exists on disk, fast-reprocess locally using FFmpeg in 0.05s without network!
+        if old_path and old_path.exists():
+            try:
+                ratio = cur_dur / float(slot_ms)
+                cur_speed = float(c.get("tts_speed") or 1.0)
+                max_add = 1.28 / cur_speed if cur_speed < 1.28 else 1.0
+                speed_factor = min(max(ratio, 1.02), max_add)
+
+                CapCutService._normalize_and_resample_audio(
+                    in_path=old_path,
+                    out_path=out_path,
+                    speed=speed_factor,
+                    sample_rate=24000,
+                    target_slot_ms=slot_ms,
+                    raw_duration_ms=cur_dur,
+                )
+                if old_path != out_path and old_path.exists():
+                    try:
+                        old_path.unlink()
+                    except Exception:
+                        pass
+                new_dur = get_media_duration_ms(out_path) or slot_ms
+                c["tts_file"] = rel_file
+                c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
+                c["tts_duration_ms"] = new_dur
+                c["tts_speed"] = round(cur_speed * speed_factor, 2)
+                fixed_count += 1
+                continue
+            except Exception:
+                pass
+
+        # 2. Fallback to generating fresh TTS audio from CapCut
+        text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
+        if not text_to_speak:
+            continue
+        try:
+            res = capcut_svc.generate_tts_file(
+                text=text_to_speak,
+                voice_type=c.get("voice_type") or voice,
+                output_path=out_path,
+                target_slot_ms=slot_ms,
+                auto_speed_fit=True,
+                max_speed=1.28,
+                hard_limit_slot=True,
+            )
+            if old_path and old_path != out_path and old_path.exists():
+                try:
+                    old_path.unlink()
+                except Exception:
+                    pass
+            c["tts_file"] = rel_file
+            c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
+            c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_speed"] = res["applied_speed"]
+            fixed_count += 1
+        except Exception:
+            pass
+
+    save_project(project_id, proj)
+    return {"project": proj, "fixed_count": fixed_count}
+
+
+@app.post("/api/projects/{project_id}/merge-speaker-cues")
+def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
+    """
+    Automatically merge fragmented adjacent speech cues spoken by the same character
+    (e.g. phrases split with 0-250ms pauses) into complete, natural sentences.
+    Eliminates speech clipping and inter-cue collisions.
+    """
+    proj = load_project(project_id)
+    cues = proj.get("cues") or []
+    merged_count = 0
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        spk1 = (c1.get("speaker") or "").strip()
+        spk2 = (c2.get("speaker") or "").strip()
+        gap = c2["start_ms"] - c1["end_ms"]
+        total_dur = c2["end_ms"] - c1["start_ms"]
+        
+        # Merge if same speaker and small gap and total length is manageable
+        if spk1 and spk1 == spk2 and gap <= 250 and total_dur <= 5500:
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            j_zh = "" if any("\u4e00" <= ch <= "\u9fff" for ch in (c1.get("source_text","") + c2.get("source_text",""))) else " "
+            c1["source_text"] = f"{c1.get('source_text','').strip()}{j_zh}{c2.get('source_text','').strip()}".strip()
+            c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
+            c1["tts_file"] = None
+            c1["tts_audio_url"] = None
+            c1["tts_duration_ms"] = 0
+            c1["tts_speed"] = 1.0
+            cues.pop(i + 1)
+            merged_count += 1
+        else:
+            i += 1
+            
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
+        
+    save_project(project_id, proj)
+    return {"project": proj, "merged_count": merged_count}
 
 
 @app.post("/api/projects/{project_id}/upload-bgm")

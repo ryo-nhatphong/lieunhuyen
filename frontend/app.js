@@ -1024,7 +1024,10 @@ function renderVideoOverlays() {
   }
 
   const activeCue =
-    (state.project.cues || []).find((c) => curMs >= c.start_ms && curMs <= c.end_ms) ||
+    (state.project.cues || []).find((c) => {
+      const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+      return curMs >= c.start_ms && curMs <= Math.max(c.end_ms, c.start_ms + dur);
+    }) ||
     (state.project.cues || []).find((c) => c.id === state.selectedCueId);
 
   if (!activeCue) {
@@ -1198,11 +1201,26 @@ function syncPlaybackLoop() {
 
   renderVideoOverlays();
 
-  // Synchronize live TTS audio & Smart Audio Ducking while playing
+  // Synchronize live TTS audio & Smart Audio Ducking while playing with Ripple Scheduling
   const audSettings = state.project.audio_settings || {};
   const tracksState = state.project.tracks_state || {};
-  const activeCue = (state.project.cues || []).find(
-    (c) => curMs >= c.start_ms && curMs <= c.end_ms
+  const cues = state.project.cues || [];
+
+  // Compute non-overlapping ripple playback schedule for all cues
+  let ttsPlayheadMs = 0;
+  const schedCues = cues.map((c) => {
+    if (c.is_merged_duplicate) {
+      return { ...c, sched_start_ms: -1, sched_end_ms: -1 };
+    }
+    const origStart = c.start_ms;
+    const schedStart = Math.max(origStart, ttsPlayheadMs + 30);
+    const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+    ttsPlayheadMs = schedStart + dur;
+    return { ...c, sched_start_ms: schedStart, sched_end_ms: schedStart + dur };
+  });
+
+  const activeCue = schedCues.find(
+    (c) => c.sched_start_ms >= 0 && curMs >= c.sched_start_ms && curMs < c.sched_end_ms
   );
 
   const ttsAudio = el("ttsPreviewAudio");
@@ -1221,7 +1239,7 @@ function syncPlaybackLoop() {
       state.activeTtsCueId = activeCue.id;
       ttsAudio.src = activeCue.tts_audio_url;
       ttsAudio.volume = Math.min(1.0, (audSettings.tts_volume ?? 1.0) * (activeCue.volume ?? 1.0));
-      const offsetSec = Math.max(0, (curMs - activeCue.start_ms) / 1000.0);
+      const offsetSec = Math.max(0, (curMs - activeCue.sched_start_ms) / 1000.0);
       ttsAudio.currentTime = offsetSec;
       ttsAudio.play().catch(() => {});
     }
@@ -1229,10 +1247,8 @@ function syncPlaybackLoop() {
     const duckRatio = audSettings.auto_ducking !== false ? (audSettings.ducking_ratio ?? 0.2) : 1.0;
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol * duckRatio));
   } else {
-    if (state.activeTtsCueId && video.paused) {
+    if (state.activeTtsCueId && (video.paused || !activeCue)) {
       ttsAudio.pause();
-      state.activeTtsCueId = null;
-    } else if (!activeCue) {
       state.activeTtsCueId = null;
     }
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol));
@@ -1414,6 +1430,17 @@ function renderTimeline() {
   const winStartMs = winStartSec * 1000;
   const winEndMs = winEndSec * 1000;
 
+  // Pre-calculate sequential non-overlapping ripple schedules for all TTS clips
+  let curTtsPlayhead = 0;
+  const cueSchedStarts = cues.map((c) => {
+    if (c.is_merged_duplicate) return -1;
+    const origStart = c.start_ms;
+    const schedStart = Math.max(origStart, curTtsPlayhead + 15);
+    const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+    curTtsPlayhead = schedStart + dur;
+    return schedStart;
+  });
+
   cues.forEach((c, cIdx) => {
     if (c.end_ms < winStartMs || c.start_ms > winEndMs) return;
     const leftPx = ((c.start_ms - winStartMs) / 1000.0) * state.pxPerSec;
@@ -1436,23 +1463,28 @@ function renderTimeline() {
     sClip.dataset.idx = cIdx;
     rowSub.appendChild(sClip);
 
-    // CapCut TTS block
-    const tClip = document.createElement("div");
-    const ttsDur = c.tts_duration_ms || (c.end_ms - c.start_ms);
-    const isOverflow = c.tts_duration_ms && c.tts_duration_ms > (c.end_ms - c.start_ms) + 120;
-    tClip.className =
-      "tl-clip tl-clip-tts" +
-      (isTtsSel ? " selected target-selected" : "") +
-      (isOverflow ? " overflow-warn" : "");
-    tClip.style.left = `${leftPx}px`;
-    tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
-    const statusIcon = c.tts_audio_url ? (isOverflow ? "⚠️ " : "🔊 ") : "⚪ (Chưa TTS) ";
-    const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
-    const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
-    tClip.innerHTML = `<span>${statusIcon}${c.voice_type}${speedBadge}${volBadge}</span>`;
-    tClip.dataset.tlAction = "tts-move";
-    tClip.dataset.idx = cIdx;
-    rowTts.appendChild(tClip);
+    // CapCut TTS block with Ripple Scheduling (Zero Overlap Guaranteed)
+    const schedStartMs = cueSchedStarts[cIdx];
+    if (schedStartMs >= 0) {
+      const tClip = document.createElement("div");
+      const ttsDur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+      const driftMs = schedStartMs - c.start_ms;
+      const isSevereDrift = driftMs > 850;
+      tClip.className =
+        "tl-clip tl-clip-tts" +
+        (isTtsSel ? " selected target-selected" : "") +
+        (isSevereDrift ? " overflow-warn" : "");
+      const ttsLeftPx = ((schedStartMs - winStartMs) / 1000.0) * state.pxPerSec;
+      tClip.style.left = `${ttsLeftPx}px`;
+      tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
+      const statusIcon = c.tts_audio_url ? (isSevereDrift ? "⚠️ " : "🔊 ") : "⚪ (Chưa TTS) ";
+      const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
+      const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
+      tClip.innerHTML = `<span>${statusIcon}${c.voice_type}${speedBadge}${volBadge}</span>`;
+      tClip.dataset.tlAction = "tts-move";
+      tClip.dataset.idx = cIdx;
+      rowTts.appendChild(tClip);
+    }
   });
 
   // Update Track Header Mute/Lock Toggle Visuals
@@ -1747,6 +1779,62 @@ function setupTimelineInteractions() {
   if (el("btnClearTrackTts")) {
     el("btnClearTrackTts").addEventListener("click", () => clearEntireTrack("tts"));
   }
+
+  const handleFixOverlaps = async () => {
+    if (!state.project) return;
+    const btn = el("btnFixOverlaps");
+    const btnTab = el("btnFixOverlapsTab");
+    if (btn) btn.disabled = true;
+    if (btnTab) { btnTab.disabled = true; btnTab.textContent = "⏳..."; }
+    try {
+      showToast("🛡️ Đang tự động quét & khử đè chồng giọng...");
+      const res = await fetch(`/api/projects/${state.project.id}/fix-overlaps`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi khử đè giọng");
+      state.project = data.project;
+      renderAllViews();
+      if (data.fixed_count > 0) {
+        showToast(`🎉 Đã tự động khử đè chồng giọng thành công ${data.fixed_count} câu thoại!`);
+      } else {
+        showToast("✅ Toàn bộ câu thoại đã vừa khít, không có câu nào bị đè chồng giọng!");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (btnTab) { btnTab.disabled = false; btnTab.textContent = "🛡️ Khử Đè Giọng"; }
+    }
+  };
+  if (el("btnFixOverlaps")) el("btnFixOverlaps").addEventListener("click", handleFixOverlaps);
+  if (el("btnFixOverlapsTab")) el("btnFixOverlapsTab").addEventListener("click", handleFixOverlaps);
+
+  const handleMergeSpeakerCues = async () => {
+    if (!state.project) return;
+    const btn = el("btnMergeSpeakerCues");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳..."; }
+    try {
+      showToast("🔗 Đang tự động gộp các câu thoại ngắn cùng nhân vật...");
+      const res = await fetch(`/api/projects/${state.project.id}/merge-speaker-cues`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi gộp câu cùng nhân vật");
+      state.project = data.project;
+      renderAllViews();
+      if (data.merged_count > 0) {
+        showToast(`🎉 Đã gộp thành công ${data.merged_count} cặp câu thoại bị ngắt quãng! Hãy nhấn Lồng Tiếng lại để nghe mượt mà.`);
+      } else {
+        showToast("✅ Các câu thoại đã ở cấu trúc tự nhiên, không cần gộp thêm!");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "🔗 Gộp Câu Cùng Nhân Vật"; }
+    }
+  };
+  if (el("btnMergeSpeakerCues")) el("btnMergeSpeakerCues").addEventListener("click", handleMergeSpeakerCues);
 
   // Track Lock / Mute Buttons
   const toggleTrackProp = (key) => {
@@ -2367,7 +2455,8 @@ function setupTopbarActions() {
         body: JSON.stringify({
           narration_mode: "single_narrator",
           default_voice: state.project.default_voice || "BV074_streaming",
-          auto_speed_fit: el("chkAutoSpeedFit").checked,
+          auto_speed_fit: el("chkAutoSpeedFit") ? el("chkAutoSpeedFit").checked : true,
+          skip_existing: el("chkSkipExistingTts") ? el("chkSkipExistingTts").checked : false,
         }),
       });
       const data = await res.json();

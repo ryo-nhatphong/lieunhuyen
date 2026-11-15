@@ -233,6 +233,12 @@
               <input type="checkbox" id="chkSkipExistingTts" />
               <span>⏭️ Bỏ qua câu đã có TTS</span>
             </label>
+            <button class="btn btn-sm btn-emerald" id="btnFixOverlapsTab" style="padding: 2px 10px; font-size: 11px; margin-left: auto;" title="Tự động co giãn tốc độ & khử đè chồng giọng cho toàn bộ câu">
+              🛡️ Khử Đè Giọng
+            </button>
+            <button class="btn btn-sm btn-outline" id="btnMergeSpeakerCues" style="padding: 2px 10px; font-size: 11px; margin-left: 6px;" title="Tự động gộp các câu thoại ngắn bị ngắt quãng của cùng một nhân vật">
+              🔗 Gộp Câu Cùng Nhân Vật
+            </button>
           </div>
         </div>
 
@@ -607,6 +613,7 @@
         <div class="track-header">
           <span>🔊 Giọng CapCut</span>
           <div class="track-header-controls">
+            <button class="icon-toggle" id="btnFixOverlaps" title="Tự động co ngắn & khử đè chồng giọng đọc cho toàn bộ câu">🛡️</button>
             <button class="icon-toggle" id="btnMuteTts" title="Tắt/Bật âm giọng đọc TTS">🔊</button>
             <button class="icon-toggle" id="btnLockTts" title="Khoá lớp TTS">🔒</button>
             <button class="icon-toggle icon-danger" id="btnClearTrackTts" title="Xoá toàn bộ dòng Giọng đọc TTS">🗑️</button>
