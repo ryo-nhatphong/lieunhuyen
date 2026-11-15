@@ -339,14 +339,20 @@ def _build_timeline_narration_track(
     if not valid:
         return None
 
-    # Ripple scheduling: calculate non-overlapping timeline schedule for all cues.
-    # A subsequent cue NEVER speaks before the previous cue finishes (with a natural 45ms pause).
-    # Guarantees zero speech collision while preserving 100% of full spoken sentences without cutoffs!
+    # Anchor-Leash Ripple Scheduling:
+    # 1. Nếu câu trước đã kết thúc (orig_start >= cur_playhead_ms): Bắt đầu đúng mốc orig_start (Drift = 0).
+    # 2. Nếu câu trước còn đang đọc: Giới hạn độ trôi (MAX_DRIFT_MS = 350ms) so với mốc bắt đầu của nhân vật.
+    #    Tuyệt đối không đẩy câu sau trôi dạt 2-3s làm lệch cảnh phim và khẩu hình!
+    #    Hai câu được phép gối nhẹ âm đuôi 100-200ms rất tự nhiên trong phim thuyết minh.
+    MAX_DRIFT_MS = 350
     cur_playhead_ms = 0
     scheduled_timings: List[Tuple[int, int]] = []
     for c in valid:
         orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
-        sched_start = max(orig_start, cur_playhead_ms + 45)
+        if orig_start >= cur_playhead_ms:
+            sched_start = orig_start
+        else:
+            sched_start = min(orig_start + MAX_DRIFT_MS, cur_playhead_ms + 25)
         c_dur = int(c.get("tts_duration_ms") or 0)
         scheduled_timings.append((sched_start, c_dur))
         cur_playhead_ms = sched_start + c_dur

@@ -1153,7 +1153,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             output_path=out_path,
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
-            max_speed=1.28,
+            max_speed=1.38,
             hard_limit_slot=False,
         )
         old_file = target_cue.get("tts_file")
@@ -1251,7 +1251,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 output_path=out_path,
                 target_slot_ms=slot_ms,
                 auto_speed_fit=payload.auto_speed_fit,
-                max_speed=1.28,
+                max_speed=1.38,
                 hard_limit_slot=False,
             )
             old_file = c.get("tts_file")
@@ -1367,7 +1367,7 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
             try:
                 ratio = cur_dur / float(slot_ms)
                 cur_speed = float(c.get("tts_speed") or 1.0)
-                max_add = 1.28 / cur_speed if cur_speed < 1.28 else 1.0
+                max_add = 1.38 / cur_speed if cur_speed < 1.38 else 1.0
                 speed_factor = min(max(ratio, 1.02), max_add)
 
                 CapCutService._normalize_and_resample_audio(
@@ -1404,7 +1404,7 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
                 output_path=out_path,
                 target_slot_ms=slot_ms,
                 auto_speed_fit=True,
-                max_speed=1.28,
+                max_speed=1.38,
                 hard_limit_slot=False,
             )
             if old_path and old_path != out_path and old_path.exists():

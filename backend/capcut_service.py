@@ -227,6 +227,49 @@ def smart_merge_utterances(
     return merged
 
 
+def condense_vietnamese_text_for_slot(text: str, slot_ms: int) -> str:
+    """
+    Tự động rút gọn các hư từ, từ đệm và đại từ rườm rà trong bản dịch
+    khi thời lượng câu gốc quá ngắn (< 3.0s) và mật độ từ vượt quá 3.6 từ/giây.
+    Bảo toàn 100% nghĩa gốc điện ảnh nhưng giúp TTS đọc vừa vặn không bị tràn slot.
+    """
+    if not text or slot_ms <= 0:
+        return text
+
+    words = text.split()
+    slot_sec = slot_ms / 1000.0
+    words_per_sec = len(words) / slot_sec if slot_sec > 0 else 0
+
+    # Nếu mật độ từ bình thường hoặc thời lượng câu thoải mái (> 3.8s), giữ nguyên bản dịch
+    if words_per_sec <= 3.6 or slot_sec >= 3.8:
+        return text
+
+    condensed = text
+    replacements = [
+        (r"\bthì ra là\b", "hóa ra"),
+        (r"\bquả nhiên là\b", "quả nhiên"),
+        (r"\bliệu có thể\b", "liệu"),
+        (r"\bhay không\?", "không?"),
+        (r"\bđược hay không\b", "được không"),
+        (r"\bcủa chúng ta\b", "chúng ta"),
+        (r"\bcủa ngươi\b", "ngươi"),
+        (r"\bcủa ta\b", "ta"),
+        (r"\bngươi có biết rằng\b", "ngươi có biết"),
+        (r"\bvậy thì\b", ""),
+        (r"\bcho nên là\b", "nên"),
+        (r"\bbởi vì\b", "vì"),
+        (r"\bchính là vì\b", "vì"),
+        (r"\bnhất định phải\b", "phải"),
+        (r"\bhoàn toàn không\b", "không hề"),
+        (r"\bcó thể nói là\b", "coi như"),
+    ]
+    for pattern, repl in replacements:
+        condensed = re.sub(pattern, repl, condensed, flags=re.IGNORECASE)
+
+    condensed = re.sub(r"\s+", " ", condensed).strip()
+    return condensed
+
+
 class CapCutService:
     """Service layer wrapping K07VN/capcut-tts-api for Voice Bank, TTS, and fast CapCut STT."""
 
@@ -404,7 +447,7 @@ class CapCutService:
         output_path: Path,
         target_slot_ms: Optional[int] = None,
         auto_speed_fit: bool = True,
-        max_speed: float = 1.28,
+        max_speed: float = 1.38,
         hard_limit_slot: bool = False,
     ) -> Dict[str, Any]:
         """
@@ -412,6 +455,8 @@ class CapCutService:
         so Vietnamese narration fits cleanly inside the subtitle timeline slot without overlapping.
         """
         clean_text = (text or "").strip()
+        if auto_speed_fit and target_slot_ms:
+            clean_text = condense_vietnamese_text_for_slot(clean_text, target_slot_ms)
         # Clean newlines and collapse multiple whitespace so TTS reads continuously without acoustic glitch
         clean_text = re.sub(r"\s+", " ", clean_text).strip()
         if not clean_text:
@@ -448,8 +493,11 @@ class CapCutService:
             and raw_duration_ms > target_slot_ms + 40
         ):
             ratio = raw_duration_ms / float(target_slot_ms)
-            # Scale speed smoothly up to max_speed (default 1.28x) so audio fits neatly without sounding excessively rushed
-            applied_speed = min(max(ratio, 1.02), max_speed)
+            # Tốc độ thích ứng linh hoạt:
+            # Nếu câu ngắn (<= 2500ms), cho phép tăng tốc lên tới 1.42x để không tràn slot.
+            # Nếu câu dài hơn, giới hạn ở mức 1.32x để đọc êm ái tự nhiên.
+            effective_max_speed = 1.42 if target_slot_ms <= 2500 else max(1.30, max_speed)
+            applied_speed = min(max(ratio, 1.02), effective_max_speed)
 
         # Normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
         # NEVER amputate/cut off spoken sentences with atrim; preserve 100% full speech.

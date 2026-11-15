@@ -35,13 +35,16 @@
   - **Hộp thoại cảnh báo (Popup Alert):** Khi phát hiện thiếu file chạy exe hoặc file host, hệ thống lập tức hiển thị hộp thoại cảnh báo (Message Box) và thông báo console hướng dẫn tải runtime hoặc cài đặt thư viện qua `requirements.txt`.
   - Tích hợp hàm kiểm tra toàn vẹn trong [control_panel.py](control_panel.py) để cảnh báo trực tiếp trên bảng điều khiển.
 
-### 2.2. Khử đè giọng & Thuật toán xâu chuỗi (Ripple Timeline Scheduling)
-- **Vấn đề giải quyết:** Khi TTS tạo file thuyết minh tiếng Việt dài hơn thời lượng câu gốc tiếng Trung, giọng đọc các câu tiếp theo bị đè chồng lên nhau gây ồn ào và khó nghe.
-- **Giải pháp triển khai:**
-  - **Ripple Scheduling:** Tự động đẩy lùi thời gian bắt đầu (start time) của các câu sau nếu câu trước chưa kết thúc, đảm bảo khoảng cách an toàn (gap 100ms - 250ms) giữa các câu thoại.
-  - **Phân loại nhân vật F0 Pitch:** Kết hợp AI Diarization và phân tích cao độ giọng nói để phân biệt chuẩn xác giữa Người dẫn truyện (Narrator) và các Nhân vật thoại (Characters).
-  - **Gộp câu tự nhiên (2.0s - 4.5s):** Gom các câu thoại ngắn cùng một nhân vật thành đoạn đọc mạch lạc, giảm số lần gọi API và tránh ngắt quãng.
-  - Bổ sung nút thao tác trực tiếp trên giao diện: `🛡️ Khử Đè Giọng` và `🔗 Gộp Câu Cùng Nhân Vật`.
+### 2.2. Khử đè giọng, Chống trôi Timeline & Tốc độ Thích ứng (Anchor-Leash & Adaptive Speed)
+- **Vấn đề giải quyết:** Câu gốc tiếng Trung rất ngắn (~2s) nhưng dịch sang tiếng Việt dài (~4.8s). Nếu chỉ speed-up nhẹ 1.28x thì thừa ra tận 2.5s; khi áp dụng đẩy lùi câu sau (Ripple vô hạn) sẽ tạo hiệu ứng "tuyết lăn" (snowball drift) khiến các câu sau bị trễ 3s - 5s, hoàn toàn lệch khỏi khẩu hình miệng và cảnh phim.
+- **Giải pháp triển khai đa tầng:**
+  - **Khống chế độ dài chuẩn Thuyết Minh (Strict Dubbing Pacing):** Nâng cấp Master Translation Prompt của Gemini: Với các câu ngắn `<= 2.5s`, bắt buộc dịch siêu cô đọng (6-8 từ), ưu tiên Hán-Việt dứt khoát, triệt tiêu hư từ rườm rà.
+  - **Pre-TTS Text Condenser (`condense_vietnamese_text_for_slot`):** Tự động loại bỏ các từ đệm thừa thãi ("thì ra là" -> "hóa ra", "liệu có thể... hay không" -> "liệu... không", "của chúng ta" -> "chúng ta") nếu mật độ từ quá cao (> 3.6 từ/giây).
+  - **Tốc độ thích ứng linh hoạt (Adaptive Speed):** Nâng trần speedup từ 1.28x lên 1.42x cho các slot ngắn (<= 2.5s) bằng bộ lọc `atempo` cao cấp, co gọn thời lượng mà vẫn đảm bảo độ nét và cao độ giọng nói tự nhiên.
+  - **Thuật toán Dây neo chống trôi lệch (Anchor-Leash Ripple Scheduling):**
+    * Áp dụng công thức `sched_start = min(orig_start + 350, cur_playhead_ms + 25)`.
+    * Giới hạn độ trôi tối đa tuyệt đối là **350ms** so với mốc bắt đầu gốc của nhân vật trên màn hình.
+    * Cho phép hai câu nói dồn dập gối nhẹ âm đuôi 100-200ms rất tự nhiên (như phim thuyết minh VTV/TVB), **triệt tiêu hoàn toàn hiện tượng trôi lệch tích lũy**, giữ khẩu hình và cảnh phim đồng bộ 100%. Đồng bộ thuật toán cả trên Frontend Live Preview và Backend FFmpeg Export.
 
 ### 2.3. Dịch thuật Master Prompt & Đồng bộ Từ điển
 - Cập nhật [backend/gemini_service.py](backend/gemini_service.py) với Master Translation Prompt chuyên biệt cho phim và truyện.

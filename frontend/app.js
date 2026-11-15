@@ -1227,14 +1227,17 @@ function syncPlaybackLoop() {
   const tracksState = state.project.tracks_state || {};
   const cues = state.project.cues || [];
 
-  // Compute non-overlapping ripple playback schedule for all cues
+  // Compute Anchor-Leash ripple playback schedule for all cues (Max drift capped at 350ms)
+  const MAX_DRIFT_MS = 350;
   let ttsPlayheadMs = 0;
   const schedCues = cues.map((c) => {
     if (c.is_merged_duplicate) {
       return { ...c, sched_start_ms: -1, sched_end_ms: -1 };
     }
     const origStart = c.start_ms;
-    const schedStart = Math.max(origStart, ttsPlayheadMs + 30);
+    const schedStart = origStart >= ttsPlayheadMs
+      ? origStart
+      : Math.min(origStart + MAX_DRIFT_MS, ttsPlayheadMs + 20);
     const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
     ttsPlayheadMs = schedStart + dur;
     return { ...c, sched_start_ms: schedStart, sched_end_ms: schedStart + dur };
@@ -1451,12 +1454,15 @@ function renderTimeline() {
   const winStartMs = winStartSec * 1000;
   const winEndMs = winEndSec * 1000;
 
-  // Pre-calculate sequential non-overlapping ripple schedules for all TTS clips
+  // Pre-calculate Anchor-Leash ripple schedules for all TTS clips (Max drift capped at 350ms)
+  const MAX_TL_DRIFT_MS = 350;
   let curTtsPlayhead = 0;
   const cueSchedStarts = cues.map((c) => {
     if (c.is_merged_duplicate) return -1;
     const origStart = c.start_ms;
-    const schedStart = Math.max(origStart, curTtsPlayhead + 15);
+    const schedStart = origStart >= curTtsPlayhead
+      ? origStart
+      : Math.min(origStart + MAX_TL_DRIFT_MS, curTtsPlayhead + 15);
     const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
     curTtsPlayhead = schedStart + dur;
     return schedStart;
