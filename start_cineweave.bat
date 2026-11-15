@@ -10,7 +10,7 @@ if exist "F:\Trash" (
 )
 
 echo ======================================================================
-echo          CineWeave Studio - Tu Dong Kiem Tra & Khoi Chay
+echo          CineWeave Studio - Tu Dong Kiem Tra va Khoi Chay
 echo ======================================================================
 
 REM ----------------------------------------------------------------------
