@@ -2609,6 +2609,148 @@ function setupTopbarActions() {
     });
   }
 
+  // Hardsub OCR Scanner Modal bindings
+  const openOcrModal = async () => {
+    const modal = el("ocrModal");
+    if (!modal) return;
+    if (!state.project || !state.project.id) {
+      showToast("Vui lòng tải hoặc chọn một dự án có video trước khi quét Hardsub!", true);
+      return;
+    }
+    modal.classList.add("active");
+    try {
+      const infoRes = await fetch("/api/system/ocr-info").then(r => r.json());
+      const badge = el("ocrHardwareBadge");
+      if (badge) {
+        badge.textContent = infoRes.provider || "CPU ONNX";
+        if (infoRes.is_gpu) {
+          badge.style.background = "#064e3b";
+          badge.style.color = "#6ee7b7";
+          badge.style.borderColor = "#059669";
+        }
+      }
+    } catch (e) {}
+  };
+  const closeOcrModal = () => {
+    const modal = el("ocrModal");
+    if (modal) modal.classList.remove("active");
+  };
+  if (el("btnOpenOcrModal")) el("btnOpenOcrModal").addEventListener("click", openOcrModal);
+  if (el("btnCloseOcrModal")) el("btnCloseOcrModal").addEventListener("click", closeOcrModal);
+  if (el("btnCancelOcrModal")) el("btnCancelOcrModal").addEventListener("click", closeOcrModal);
+
+  // Preview OCR ROI frame
+  if (el("btnPreviewOcrRoi")) {
+    el("btnPreviewOcrRoi").addEventListener("click", async () => {
+      if (!state.project || !state.project.id) return;
+      const x = (parseFloat(el("ocrRoiX").value) || 5) / 100.0;
+      const y = (parseFloat(el("ocrRoiY").value) || 78) / 100.0;
+      const w = (parseFloat(el("ocrRoiW").value) || 90) / 100.0;
+      const h = (parseFloat(el("ocrRoiH").value) || 20) / 100.0;
+      const curMs = Math.round((el("mainVideo") ? el("mainVideo").currentTime : 1.0) * 1000);
+      try {
+        const res = await fetch(`/api/projects/${state.project.id}/ocr-preview-frame`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ time_ms: curMs, roi: [x, y, w, h] })
+        });
+        if (!res.ok) throw new Error("Không thể trích xuất khung hình");
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const img = el("ocrRoiPreviewImg");
+        const box = el("ocrRoiPreviewContainer");
+        if (img && box) {
+          img.src = url;
+          box.style.display = "block";
+        }
+      } catch (err) {
+        showToast("Lỗi xem thử vùng quét: " + err.message, true);
+      }
+    });
+  }
+
+  // Confirm start OCR scan
+  if (el("btnConfirmStartOcr")) {
+    el("btnConfirmStartOcr").addEventListener("click", async () => {
+      if (!state.project || !state.project.id) return;
+      const x = (parseFloat(el("ocrRoiX").value) || 5) / 100.0;
+      const y = (parseFloat(el("ocrRoiY").value) || 78) / 100.0;
+      const w = (parseFloat(el("ocrRoiW").value) || 90) / 100.0;
+      const h = (parseFloat(el("ocrRoiH").value) || 20) / 100.0;
+      const fps = parseFloat(el("ocrFpsSample") ? el("ocrFpsSample").value : "4.0") || 4.0;
+      const conf = parseFloat(el("ocrMinConfidence") ? el("ocrMinConfidence").value : "0.65") || 0.65;
+      const sim = parseFloat(el("ocrSimThreshold") ? el("ocrSimThreshold").value : "0.85") || 0.85;
+      const mode = el("ocrSaveMode") ? el("ocrSaveMode").value : "replace";
+
+      const pBox = el("ocrProgressBox");
+      const pBar = el("ocrProgressBar");
+      const pTitle = el("ocrProgressTitle");
+      const pPct = el("ocrProgressPct");
+      const btnStart = el("btnConfirmStartOcr");
+
+      if (pBox) pBox.style.display = "block";
+      if (btnStart) btnStart.disabled = true;
+
+      try {
+        const res = await fetch(`/api/projects/${state.project.id}/ocr-scan`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            roi: [x, y, w, h],
+            fps_sample: fps,
+            min_confidence: conf,
+            similarity_threshold: sim,
+            min_duration_ms: 300,
+            mode: mode
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi khởi động quét OCR");
+        showToast("🔍 Đang quét phụ đề Hardsub bằng RapidOCR ONNX...");
+
+        // Polling progress
+        const pollTimer = setInterval(async () => {
+          try {
+            const progRes = await fetch(`/api/projects/${state.project.id}/progress`).then(r => r.json());
+            if (progRes.active && progRes.task_type === "ocr") {
+              const pct = Math.round(progRes.percent || 0);
+              if (pBar) pBar.style.width = pct + "%";
+              if (pPct) pPct.textContent = pct + "%";
+              if (pTitle) pTitle.textContent = progRes.title || "Đang quét phụ đề...";
+            } else {
+              clearInterval(pollTimer);
+              if (pBox) pBox.style.display = "none";
+              if (btnStart) btnStart.disabled = false;
+              closeOcrModal();
+              await loadProject(state.project.id);
+              showToast("✅ Đã quét xong phụ đề Hardsub từ video và nạp vào dự án!");
+            }
+          } catch (e) {
+            clearInterval(pollTimer);
+            if (pBox) pBox.style.display = "none";
+            if (btnStart) btnStart.disabled = false;
+          }
+        }, 1200);
+
+      } catch (err) {
+        showToast("Lỗi quét OCR: " + err.message, true);
+        if (pBox) pBox.style.display = "none";
+        if (btnStart) btnStart.disabled = false;
+      }
+    });
+  }
+
+  // Cancel OCR scan button
+  if (el("btnCancelOcrScan")) {
+    el("btnCancelOcrScan").addEventListener("click", async () => {
+      if (!state.project || !state.project.id) return;
+      try {
+        await fetch(`/api/projects/${state.project.id}/cancel-job`, { method: "POST" });
+        showToast("Đã gửi lệnh dừng quét Hardsub.", false);
+      } catch (e) {}
+    });
+  }
+
   if (el("btnBrowseExportPath")) {
     el("btnBrowseExportPath").addEventListener("click", async () => {
       if (!state.project) return;

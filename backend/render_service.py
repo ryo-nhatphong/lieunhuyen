@@ -709,7 +709,15 @@ def export_project_video(
 
             step_counter += 1
             next_v = f"[v_blur_{step_counter}]"
-            if mode == "dark_bar":
+            if mode == "delogo":
+                dbx = max(2, min(vw - 6, bx))
+                dby = max(2, min(vh - 6, by))
+                dbw = max(4, min(vw - 2 - dbx, bw))
+                dbh = max(4, min(vh - 2 - dby, bh))
+                v_filters.append(
+                    f"{cur_v}delogo=x={dbx}:y={dby}:w={dbw}:h={dbh}:show=0:enable='between(t,{b_start:.2f},{b_end:.2f})'{next_v}"
+                )
+            elif mode == "dark_bar":
                 v_filters.append(
                     f"{cur_v}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=black@0.72:t=fill:enable='between(t,{b_start:.2f},{b_end:.2f})'{next_v}"
                 )

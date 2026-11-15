@@ -19,8 +19,10 @@ from backend.capcut_service import CapCutService, get_media_duration_ms, get_vid
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
+from backend.ocr_service import ocr_engine
 from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video
+from backend.smudge_service import smudge_engine
 from capcut_tts_api.models import SubtitleResult, Utterance
 
 app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc")
@@ -821,6 +823,164 @@ async def import_srt_file(
     proj["cues"] = cues
     save_project(project_id, proj)
     return {"project": proj, "imported_count": len(cues)}
+
+
+class ImportSRTPathPayload(BaseModel):
+    srt_path: str
+    target_field: str = "source_text"  # "source_text" or "translated_text"
+
+
+@app.post("/api/projects/{project_id}/import-srt-path")
+def import_srt_from_path(project_id: str, payload: ImportSRTPathPayload) -> Dict[str, Any]:
+    """Import file phụ đề .srt trực tiếp từ đường dẫn ổ cứng (Dành cho Desktop IPC / Electron)."""
+    proj = load_project(project_id)
+    p = Path(payload.srt_path)
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy file SRT: {payload.srt_path}")
+
+    try:
+        sub_res = SubtitleResult.from_srt(p)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"File SRT không hợp lệ: {exc}") from exc
+
+    cues = []
+    for idx, u in enumerate(sub_res.utterances, 1):
+        cues.append(
+            {
+                "id": f"cue-{idx:04d}",
+                "index": idx,
+                "start_ms": int(u.start_time),
+                "end_ms": max(int(u.start_time) + 400, int(u.end_time)),
+                "source_text": u.text if payload.target_field == "source_text" else "",
+                "translated_text": u.text if payload.target_field == "translated_text" else "",
+                "speaker": "",
+                "voice_type": proj.get("default_voice", "BV074_streaming"),
+                "tts_file": None,
+                "tts_audio_url": None,
+                "tts_duration_ms": 0,
+                "tts_speed": 1.0,
+                "volume": 1.0,
+            }
+        )
+    proj["cues"] = cues
+    save_project(project_id, proj)
+    return {"project": proj, "imported_count": len(cues)}
+
+
+class OCRScanPayload(BaseModel):
+    roi: List[float] = [0.05, 0.78, 0.90, 0.20]
+    fps_sample: float = 4.0
+    min_confidence: float = 0.65
+    similarity_threshold: float = 0.85
+    min_duration_ms: int = 300
+    start_ms: Optional[int] = None
+    end_ms: Optional[int] = None
+    mode: str = "replace"  # "replace" or "append"
+
+
+@app.get("/api/system/ocr-info")
+def get_ocr_info() -> Dict[str, Any]:
+    """Trả về thông tin phần cứng chạy OCR (CUDA, DirectML hoặc CPU)."""
+    return {
+        "provider": ocr_engine.provider_name,
+        "is_gpu": "CUDA" in ocr_engine.provider_name or "Dml" in ocr_engine.provider_name,
+    }
+
+
+class OCRPreviewPayload(BaseModel):
+    time_ms: int = 1000
+    roi: List[float] = [0.05, 0.78, 0.90, 0.20]
+
+
+@app.post("/api/projects/{project_id}/ocr-preview-frame")
+def preview_ocr_roi_frame(project_id: str, payload: OCRPreviewPayload) -> Any:
+    """Trả về ảnh JPEG xem trước vùng quét ROI tại một mốc thời gian."""
+    proj = load_project(project_id)
+    vid_file = proj.get("video_file")
+    if not vid_file:
+        raise HTTPException(status_code=400, detail="Dự án chưa có video")
+
+    vid_path = PROJECTS_DIR / project_id / vid_file
+    if not vid_path.exists():
+        raise HTTPException(status_code=404, detail="File video gốc không tồn tại")
+
+    import cv2
+    roi_tuple = (payload.roi[0], payload.roi[1], payload.roi[2], payload.roi[3]) if len(payload.roi) == 4 else (0.05, 0.78, 0.90, 0.20)
+    cropped = ocr_engine.preview_roi_frame(vid_path, payload.time_ms, roi=roi_tuple)
+    if cropped is None or cropped.size == 0:
+        raise HTTPException(status_code=400, detail="Không thể trích xuất khung hình")
+
+    ret, buf = cv2.imencode(".jpg", cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+    if not ret:
+        raise HTTPException(status_code=500, detail="Lỗi mã hóa ảnh JPEG")
+
+    return StreamingResponse(iter([buf.tobytes()]), media_type="image/jpeg")
+
+
+@app.post("/api/projects/{project_id}/ocr-scan")
+def start_ocr_scan_endpoint(project_id: str, payload: OCRScanPayload) -> Dict[str, Any]:
+    """Khởi chạy quét phụ đề cứng Hardsub OCR từ video thành danh sách câu thoại (cues)."""
+    proj = load_project(project_id)
+    vid_file = proj.get("video_file")
+    if not vid_file:
+        raise HTTPException(status_code=400, detail="Dự án chưa có file video để quét")
+
+    vid_path = PROJECTS_DIR / project_id / vid_file
+    if not vid_path.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file video trên ổ cứng")
+
+    roi_tuple = (payload.roi[0], payload.roi[1], payload.roi[2], payload.roi[3]) if len(payload.roi) == 4 else (0.05, 0.78, 0.90, 0.20)
+
+    _start_job(project_id, "ocr", f"🔍 Đang quét phụ đề Hardsub OCR ({ocr_engine.provider_name})...", 100)
+
+    def _worker():
+        try:
+            def _progress(pct: int, curr_ms: int, count: int):
+                s_curr = curr_ms / 1000.0
+                _update_job(
+                    project_id,
+                    pct,
+                    100,
+                    f"🔍 Đang quét phụ đề Hardsub: {pct}% ({s_curr:.1f}s) — Đã nhận dạng {count} câu",
+                )
+
+            scanned_cues = ocr_engine.scan_video(
+                video_path=vid_path,
+                roi=roi_tuple,
+                fps_sample=payload.fps_sample,
+                min_confidence=payload.min_confidence,
+                similarity_threshold=payload.similarity_threshold,
+                min_duration_ms=payload.min_duration_ms,
+                start_ms=payload.start_ms,
+                end_ms=payload.end_ms,
+                progress_callback=_progress,
+                cancel_check=lambda: _is_job_cancelled(project_id),
+            )
+
+            p_data = load_project(project_id)
+            if payload.mode == "append":
+                existing = p_data.get("cues") or []
+                start_idx = len(existing) + 1
+                for i, c in enumerate(scanned_cues):
+                    c["id"] = f"cue-{start_idx + i:04d}"
+                    c["index"] = start_idx + i
+                p_data["cues"] = existing + scanned_cues
+            else:
+                p_data["cues"] = scanned_cues
+
+            # Lưu file srt quét được vào thư mục dự án
+            srt_path = PROJECTS_DIR / project_id / "scanned_hardsub.srt"
+            ocr_engine.export_cues_to_srt(p_data["cues"], srt_path)
+
+            save_project(project_id, p_data)
+            _finish_job(project_id)
+        except Exception as exc:
+            import logging
+            logging.error(f"[Hardsub OCR Error] {exc}", exc_info=True)
+            _finish_job(project_id)
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"status": "started", "project_id": project_id, "provider": ocr_engine.provider_name}
 
 
 @app.get("/api/projects/{project_id}/export-srt")

@@ -20,6 +20,8 @@
 | **Bảng Điều Khiển (Control Panel & Fast Launch)** | ✅ Đã hoàn tất | Giao diện quản lý trạng thái Server, silent launcher VBS, shortcut Desktop |
 | **Quy ước ADR-0001** | ✅ Đã hoàn tất | Quy định nhánh `lieunhulong`, Fast Direct Push và kiểm tra tính toàn vẹn khi tải về |
 | **Kiến trúc Tự khởi chạy (Self-Bootstrapping)** | ✅ Đã hoàn tất | Chuỗi ưu tiên Runtime Fallback, tự tạo venv và cài requirements 1-click khi clone về |
+| **Quét Hardsub OCR (RapidOCR ONNX)** | ✅ Đã hoàn tất | Trích xuất chữ ăn chết từ video ra .SRT, Keyframe diffing, gộp câu chuẩn mốc thời gian |
+| **Xóa Mờ Phụ Đề Gốc (Adaptive Smudge)** | ✅ Đã hoàn tất | FFmpeg Delogo siêu tốc và Inpainting Telea, chỉ xử lý frame có phụ đề |
 
 ---
 
@@ -66,6 +68,17 @@
     4. Kiểm tra Python hệ thống (`PATH`, `py`, `AppData\Programs\Python`, `Program Files\Python`).
   - Nếu thiếu thư viện: Script tự động gọi `python -m venv venv` và tự động cài đặt `pip install -r requirements.txt` một lần duy nhất, sau đó khởi chạy ứng dụng trơn tru.
   - Người dùng không cần kiến thức lập trình hay thao tác dòng lệnh phức tạp.
+
+### 2.7. Module Quét Hardsub OCR & Xóa Mờ Phụ Đề Gốc (HardsubOCREngine & AdaptiveSmudgeEngine)
+- Phát triển [backend/ocr_service.py](backend/ocr_service.py):
+  - **Quét phụ đề cứng trực tiếp từ khung hình video** bằng mô hình `PP-OCRv4` chuẩn ONNX nhẹ (`RapidOCR`).
+  - Thuật toán **Scan ROI Cropping:** Khoanh vùng quét dải đáy video (mặc định 78% - 98% chiều cao) giúp tăng tốc 5–8 lần.
+  - **Keyframe Diffing (MSE / Histogram Delta):** Bỏ qua hoàn toàn các frame tĩnh có chữ đứng yên, chỉ nhận diện khi có biến thiên khung hình mới.
+  - **Gộp câu thông minh (Clustering & Deduplication):** So sánh chuỗi Levenshtein >= 85%, hợp nhất các frame liên tiếp thành 1 câu thoại `(start_ms, end_ms)` chuẩn mốc thời gian và lưu ra file `.srt`.
+  - Hỗ trợ tải nạp trực tiếp đường dẫn file SRT trên ổ cứng qua API `/api/projects/{id}/import-srt-path` (chuẩn bị cho Desktop IPC).
+- Phát triển [backend/smudge_service.py](backend/smudge_service.py):
+  - Hỗ trợ chế độ siêu tốc **FFmpeg Delogo** nội suy 4 cạnh và chế độ mịn **OpenCV Inpainting Telea**.
+  - Tích hợp Time-Range Bypass: Chỉ kích hoạt bộ lọc làm mờ tại các mốc thời gian có phụ đề gốc.
 
 ---
 
