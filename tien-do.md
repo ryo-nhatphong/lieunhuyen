@@ -22,6 +22,7 @@
 | **Kiến trúc Tự khởi chạy (Self-Bootstrapping)** | ✅ Đã hoàn tất | Chuỗi ưu tiên Runtime Fallback, tự tạo venv và cài requirements 1-click khi clone về |
 | **Quét Hardsub OCR (RapidOCR ONNX)** | ✅ Đã hoàn tất | Trích xuất chữ ăn chết từ video ra .SRT, Keyframe diffing, gộp câu chuẩn mốc thời gian |
 | **Xóa Mờ Phụ Đề Gốc (Adaptive Smudge)** | ✅ Đã hoàn tất | FFmpeg Delogo siêu tốc và Inpainting Telea, chỉ xử lý frame có phụ đề |
+| **Bộ Cài Đặt 1-Click & Kiểm Định Hệ Thống** | ✅ Đã hoàn tất | `Cai_Dat_Tat_Ca.bat` tự động dò Python, tạo venv, cài packages, test 8 module & tạo shortcut Desktop |
 
 ---
 
@@ -82,6 +83,15 @@
 - Phát triển [backend/smudge_service.py](backend/smudge_service.py):
   - Hỗ trợ chế độ siêu tốc **FFmpeg Delogo** nội suy 4 cạnh và chế độ mịn **OpenCV Inpainting Telea**.
   - Tích hợp Time-Range Bypass: Chỉ kích hoạt bộ lọc làm mờ tại các mốc thời gian có phụ đề gốc.
+
+### 2.8. Bộ Cài Đặt Tự Động 1-Click & Kiểm Định Môi Trường (One-Click Installer Suite)
+- Phát triển [Cai_Dat_Tat_Ca.bat](Cai_Dat_Tat_Ca.bat):
+  - Tự động dò tìm Python (3.10+) từ biến môi trường `PATH`, thư mục `runtime/`, bản `v1` hoặc các thư mục mặc định của Windows.
+  - Tự động khởi tạo môi trường ảo `venv` cô lập và nâng cấp `pip`.
+  - Tự động cài đặt 100% gói phụ thuộc từ `requirements.txt`.
+  - Tự động gọi [check_env.py](check_env.py) để kiểm tra tính toàn vẹn của cả 8 module lõi của hệ thống (FastAPI, CapCut/Edge TTS, Gemini AI, FFmpeg Render, RapidOCR, Adaptive Smudge, Từ điển Hán-Việt, Control Panel GUI).
+  - Tự động tạo Shortcut Desktop trực quan qua [Tao_Shortcut_Desktop.vbs](Tao_Shortcut_Desktop.vbs).
+- Toàn bộ source code chỉ nặng ~18.3MB (đáp ứng 100% tiêu chí < 40MB).
 
 ---
 
