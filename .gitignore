@@ -30,6 +30,12 @@ wheels/
 cache/
 exports/
 *.log
+data/settings.json
+data/projects/
+data/voice_previews/
+*.mp3
+*.mp4
+*.webm
 
 # Environments
 .env

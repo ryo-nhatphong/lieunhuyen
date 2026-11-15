@@ -14,7 +14,8 @@ from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from backend.capcut_service import CapCutService, get_video_dimensions
+from backend.bilibili_service import bili_svc
+from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
@@ -148,10 +149,10 @@ class ExtractCharsPayload(BaseModel):
 
 class TranslatePayload(BaseModel):
     api_keys: List[str] = []
-    model: str = "gemini-3-flash-preview"
+    model: str = "gemini-3.5-flash"
     genre: str = "tien_hiep"
     condense_for_dubbing: bool = True
-    mode: str = "hybrid"  # "hybrid", "neural_qt_unlimited", or "qt_only"
+    mode: str = "gemini"
     skip_translated: bool = False
     stop_on_quota_exhausted: bool = True
 
@@ -176,7 +177,7 @@ class SingleTTSPayload(BaseModel):
 
 
 class BatchTTSPayload(BaseModel):
-    narration_mode: str = "multi_character"  # "single_narrator" or "multi_character"
+    narration_mode: str = "single_narrator"
     default_voice: str = "BV074_streaming"
     auto_speed_fit: bool = True
     skip_existing: bool = False
@@ -349,8 +350,8 @@ async def create_project_from_video(
         "height": dims["height"],
         "fps": dims["fps"],
         "duration_ms": dims["duration_ms"],
-        "gemini_model": "gemini-2.5-flash",
-        "narration_mode": "multi_character",
+        "gemini_model": "gemini-3.5-flash",
+        "narration_mode": "single_narrator",
         "default_voice": "BV074_streaming",
         "auto_speed_fit": True,
         "condense_for_dubbing": True,
@@ -406,6 +407,124 @@ async def create_project_from_video(
     }
     _ensure_webm_preview_async(proj_dir, video_path)
     return save_project(proj_id, proj_data)
+
+
+class BilibiliImportPayload(BaseModel):
+    input: str
+    qn: int = 32
+    page: int = 1
+    auto_stt: bool = True
+    genre: str = "tien_hiep"
+
+
+@app.post("/api/projects/import-bilibili")
+def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, Any]:
+    proj_id = f"bili-{uuid.uuid4().hex[:7]}"
+    proj_dir = PROJECTS_DIR / proj_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    video_filename = "source_bilibili.mp4"
+    video_path = proj_dir / video_filename
+
+    _start_job(proj_id, "bilibili", "📺 Đang tải video & phụ đề từ Bilibili...", 100)
+    try:
+        bili_res = bili_svc.download_bilibili_video(
+            raw_input=payload.input,
+            output_mp4=video_path,
+            page=payload.page,
+            qn=payload.qn,
+            progress_callback=lambda c, t, d: _update_job(proj_id, c, t, d),
+        )
+        cues = bili_res.get("cc_cues") or []
+        stt_source = "bilibili_cc" if cues else "none"
+
+        if not cues and payload.auto_stt:
+            _update_job(proj_id, 92, 100, "⚡ Đang tách phụ đề .SRT tự động bằng CapCut ASR...")
+            try:
+                stt_res = capcut_svc.transcribe_video_fast(
+                    media_path=video_path,
+                    lang="zh-CN",
+                    default_voice="BV074_streaming",
+                )
+                cues = stt_res.get("cues") or []
+                stt_source = "capcut_stt"
+            except Exception:
+                pass
+
+        dims = get_video_dimensions(video_path)
+        proj_data = {
+            "id": proj_id,
+            "name": f"[Bilibili] {bili_res['title'][:48]}",
+            "bvid": bili_res["bvid"],
+            "genre": payload.genre,
+            "video_file": video_filename,
+            "video_url": f"/api/projects/{proj_id}/media/{video_filename}",
+            "width": dims["width"],
+            "height": dims["height"],
+            "fps": dims["fps"],
+            "duration_ms": dims["duration_ms"],
+            "gemini_model": "gemini-3.5-flash",
+            "narration_mode": "single_narrator",
+            "default_voice": "BV074_streaming",
+            "auto_speed_fit": True,
+            "condense_for_dubbing": True,
+            "cues": cues,
+            "glossary": [],
+            "blur_regions": [
+                {
+                    "id": "blur-1",
+                    "name": "Che Hardsub Tiếng Trung",
+                    "enabled": True,
+                    "x_pct": 8.0,
+                    "y_pct": 81.0,
+                    "w_pct": 84.0,
+                    "h_pct": 8.0,
+                    "sigma": 22,
+                    "mode": "gaussian",
+                    "start_ms": 0,
+                    "end_ms": dims["duration_ms"],
+                }
+            ],
+            "subtitle_style": {
+                "font_family": "Segoe UI",
+                "font_size": 44,
+                "text_color": "#FFFFFF",
+                "secondary_color": "#FFD54F",
+                "stroke_color": "#000000",
+                "stroke_width": 3,
+                "shadow_opacity": 0.65,
+                "bg_color": "#090D16",
+                "bg_opacity": 0.65,
+                "pos_x_pct": 50.0,
+                "pos_y_pct": 84.0,
+                "display_mode": "vi",
+            },
+            "audio_settings": {
+                "original_volume": 0.25,
+                "tts_volume": 1.25,
+                "bgm_volume": 0.20,
+                "auto_ducking": True,
+                "ducking_ratio": 0.20,
+                "vocal_reduction": False,
+            },
+            "tracks_state": {
+                "video_locked": False,
+                "blur_locked": False,
+                "blur_muted": False,
+                "sub_locked": False,
+                "sub_muted": False,
+                "tts_locked": False,
+                "tts_muted": False,
+            },
+            "exports": [],
+        }
+        _ensure_webm_preview_async(proj_dir, video_path)
+        saved = save_project(proj_id, proj_data)
+        _finish_job(proj_id)
+        return {"project": saved, "stt_source": stt_source, "cues_count": len(cues)}
+    except Exception as exc:
+        _finish_job(proj_id)
+        shutil.rmtree(proj_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail=f"Lỗi tải Bilibili: {exc}") from exc
 
 
 _WEBM_BUILDING: set[str] = set()
@@ -662,12 +781,23 @@ async def import_srt_file(
 ) -> Dict[str, Any]:
     proj = load_project(project_id)
     raw_bytes = await file.read()
-    tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
+    trash_temp = Path("F:/Trash/Temp")
+    if trash_temp.exists() or Path("F:/Trash").exists():
+        trash_temp.mkdir(parents=True, exist_ok=True)
+        tmp_srt = trash_temp / f"imported_{project_id}_{int(time.time()*1000)}.srt"
+    else:
+        tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
     tmp_srt.write_bytes(raw_bytes)
     try:
         sub_res = SubtitleResult.from_srt(tmp_srt)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"File SRT không hợp lệ: {exc}") from exc
+    finally:
+        if tmp_srt.exists():
+            try:
+                tmp_srt.unlink()
+            except Exception:
+                pass
 
     cues = []
     for idx, u in enumerate(sub_res.utterances, 1):
@@ -769,21 +899,10 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
     _start_job(
         project_id,
         "translate",
-        "✨ Đang dịch phim (Phương án 1: Gemini 3.x + Từ điển QT + Lưới Bảo Hiểm Kép)...",
+        "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)...",
         max(1, len(cues_list)),
     )
     try:
-        if not proj.get("glossary"):
-            _update_job(project_id, 0, max(1, len(cues_list)), "👤 Đang chuẩn hoá từ điển nhân vật Hán-Việt...")
-            char_res = gemini_svc.extract_characters_and_glossary(
-                cues=cues_list,
-                api_keys=keys,
-                model=payload.model,
-                genre=payload.genre,
-            )
-            proj["glossary"] = char_res["glossary"]
-            proj["cues"] = char_res["cues"]
-
         def _checkpoint_save(updated_cues: List[Dict[str, Any]]) -> None:
             proj["cues"] = updated_cues
             save_project(project_id, proj)
@@ -849,15 +968,21 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
 
     if payload.text is not None:
         target_cue["translated_text"] = payload.text
-    if payload.voice_type:
-        target_cue["voice_type"] = payload.voice_type
+
+    voice = payload.voice_type or proj.get("default_voice", "BV074_streaming")
+    target_cue["voice_type"] = voice
 
     text_to_speak = (target_cue.get("translated_text") or target_cue.get("source_text") or "").strip()
     if not text_to_speak:
         raise HTTPException(status_code=400, detail="Câu phụ đề chưa có nội dung để đọc")
 
-    voice = target_cue.get("voice_type") or proj.get("default_voice", "BV074_streaming")
-    slot_ms = max(400, int(target_cue["end_ms"]) - int(target_cue["start_ms"]))
+    target_idx = next((i for i, c in enumerate(cues) if c["id"] == payload.cue_id), -1)
+    if target_idx >= 0 and target_idx + 1 < len(cues):
+        next_start = int(cues[target_idx + 1]["start_ms"])
+        slot_ms = max(400, min(int(target_cue["end_ms"]) - int(target_cue["start_ms"]) + 200, next_start - int(target_cue["start_ms"]) - 50))
+    else:
+        slot_ms = max(400, int(target_cue["end_ms"]) - int(target_cue["start_ms"]) + 400)
+
     rel_file = f"tts/cue_{target_cue['index']:04d}_{int(time.time()*1000)%100000}.mp3"
     out_path = proj_dir / rel_file
 
@@ -868,7 +993,15 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             output_path=out_path,
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
+            max_speed=1.28,
+            hard_limit_slot=True,
         )
+        old_file = target_cue.get("tts_file")
+        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+            try:
+                (proj_dir / old_file).unlink()
+            except Exception:
+                pass
         target_cue["tts_file"] = rel_file
         target_cue["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
         target_cue["tts_duration_ms"] = res["duration_ms"]
@@ -887,33 +1020,61 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     proj_dir = PROJECTS_DIR / project_id
     cues = proj.get("cues") or []
     glossary = proj.get("glossary") or []
-    char_voice_map = {
-        (g.get("vi_name") or "").lower(): g.get("voice_type")
-        for g in glossary
-        if g.get("vi_name") and g.get("voice_type")
-    }
-
-    proj["narration_mode"] = payload.narration_mode
-    proj["default_voice"] = payload.default_voice
+    single_voice = payload.default_voice or proj.get("default_voice", "BV074_streaming")
+    proj["narration_mode"] = "single_narrator"
+    proj["default_voice"] = single_voice
     proj["auto_speed_fit"] = payload.auto_speed_fit
+
+    # Unify all glossary characters to the single narrator voice
+    if glossary:
+        for g in glossary:
+            g["voice_type"] = single_voice
+        proj["glossary"] = glossary
+
+    # Check for adjacent duplicate STT cues (e.g. split subtitles with identical text)
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        s1 = (c1.get("source_text") or "").strip()
+        s2 = (c2.get("source_text") or "").strip()
+        t1 = (c1.get("translated_text") or "").strip()
+        t2 = (c2.get("translated_text") or "").strip()
+        if (s1 and s1 == s2) or (t1 and t1 == t2):
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            cues.pop(i + 1)
+        else:
+            i += 1
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
 
     tasks = []
     for idx, c in enumerate(cues):
-        if payload.skip_existing and c.get("tts_file") and (proj_dir / c["tts_file"]).exists():
+        if c.get("is_merged_duplicate"):
+            continue
+        if (
+            payload.skip_existing
+            and c.get("tts_file")
+            and (proj_dir / c["tts_file"]).exists()
+            and c.get("voice_type") == single_voice
+        ):
             continue
         text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
         if not text_to_speak:
             continue
 
-        if payload.narration_mode == "single_narrator":
-            voice = payload.default_voice
-        else:
-            sp = (c.get("speaker") or "").lower()
-            voice = char_voice_map.get(sp) or c.get("voice_type") or payload.default_voice
+        c["voice_type"] = single_voice
+        voice = single_voice
+        
+        # Next active speech cue start time
+        next_start = None
+        for j in range(idx + 1, len(cues)):
+            if not cues[j].get("is_merged_duplicate"):
+                next_start = int(cues[j]["start_ms"])
+                break
+        if next_start is None:
+            next_start = int(c["end_ms"]) + 800
 
-        c["voice_type"] = voice
-        next_start = int(cues[idx + 1]["start_ms"]) if idx + 1 < len(cues) else int(c["end_ms"]) + 800
-        slot_ms = max(400, min(int(c["end_ms"]) - int(c["start_ms"]) + 250, next_start - int(c["start_ms"]) - 60))
+        slot_ms = max(400, next_start - int(c["start_ms"]) - 40)
         rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"
         out_path = proj_dir / rel_file
         tasks.append((idx, c, text_to_speak, voice, out_path, rel_file, slot_ms))
@@ -929,7 +1090,15 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             output_path=out_path,
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
+            max_speed=1.28,
+            hard_limit_slot=True,
         )
+        old_file = c.get("tts_file")
+        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+            try:
+                (proj_dir / old_file).unlink()
+            except Exception:
+                pass
         c["tts_file"] = rel_file
         c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
         c["tts_duration_ms"] = res["duration_ms"]
@@ -966,6 +1135,168 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     except Exception as exc:
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=f"Lỗi tạo TTS hàng loạt: {exc}") from exc
+
+
+@app.post("/api/projects/{project_id}/fix-overlaps")
+def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
+    """
+    Detect overlapping/colliding TTS audio and automatically re-fit speeds and soft-fade tails
+    so that 100% of speech cues fit neatly on the timeline without bleeding into each other!
+    """
+    proj = load_project(project_id)
+    proj_dir = PROJECTS_DIR / project_id
+    cues = proj.get("cues") or []
+    fixed_count = 0
+    voice = proj.get("default_voice", "BV074_streaming")
+
+    # 1. First, detect and properly merge adjacent duplicate STT cues
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        s1 = (c1.get("source_text") or "").strip()
+        s2 = (c2.get("source_text") or "").strip()
+        t1 = (c1.get("translated_text") or "").strip()
+        t2 = (c2.get("translated_text") or "").strip()
+        if (s1 and s1 == s2) or (t1 and t1 == t2):
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            if (c2.get("tts_duration_ms") or 0) > (c1.get("tts_duration_ms") or 0):
+                c1["tts_duration_ms"] = c2["tts_duration_ms"]
+                c1["tts_file"] = c2.get("tts_file") or c1.get("tts_file")
+                c1["tts_audio_url"] = c2.get("tts_audio_url") or c1.get("tts_audio_url")
+                c1["tts_speed"] = c2.get("tts_speed") or c1.get("tts_speed")
+            cues.pop(i + 1)
+            fixed_count += 1
+        else:
+            i += 1
+
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
+
+    for idx, c in enumerate(cues):
+        if c.get("is_merged_duplicate"):
+            continue
+
+        # Find next active speech cue start time
+        next_start = None
+        for j in range(idx + 1, len(cues)):
+            if not cues[j].get("is_merged_duplicate"):
+                next_start = int(cues[j]["start_ms"])
+                break
+        if next_start is None:
+            next_start = int(c["end_ms"]) + 800
+
+        slot_ms = max(400, next_start - int(c["start_ms"]) - 40)
+        cur_dur = c.get("tts_duration_ms") or 0
+        is_overflow = cur_dur > (next_start - int(c["start_ms"]) - 10)
+
+        if not is_overflow or not c.get("tts_file"):
+            continue
+
+        old_rel = c.get("tts_file")
+        old_path = (proj_dir / old_rel) if old_rel else None
+        rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"
+        out_path = proj_dir / rel_file
+
+        # 1. If audio file exists on disk, fast-reprocess locally using FFmpeg in 0.05s without network!
+        if old_path and old_path.exists():
+            try:
+                ratio = cur_dur / float(slot_ms)
+                cur_speed = float(c.get("tts_speed") or 1.0)
+                max_add = 1.28 / cur_speed if cur_speed < 1.28 else 1.0
+                speed_factor = min(max(ratio, 1.02), max_add)
+
+                CapCutService._normalize_and_resample_audio(
+                    in_path=old_path,
+                    out_path=out_path,
+                    speed=speed_factor,
+                    sample_rate=24000,
+                    target_slot_ms=slot_ms,
+                    raw_duration_ms=cur_dur,
+                )
+                if old_path != out_path and old_path.exists():
+                    try:
+                        old_path.unlink()
+                    except Exception:
+                        pass
+                new_dur = get_media_duration_ms(out_path) or slot_ms
+                c["tts_file"] = rel_file
+                c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
+                c["tts_duration_ms"] = new_dur
+                c["tts_speed"] = round(cur_speed * speed_factor, 2)
+                fixed_count += 1
+                continue
+            except Exception:
+                pass
+
+        # 2. Fallback to generating fresh TTS audio from CapCut
+        text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
+        if not text_to_speak:
+            continue
+        try:
+            res = capcut_svc.generate_tts_file(
+                text=text_to_speak,
+                voice_type=c.get("voice_type") or voice,
+                output_path=out_path,
+                target_slot_ms=slot_ms,
+                auto_speed_fit=True,
+                max_speed=1.28,
+                hard_limit_slot=True,
+            )
+            if old_path and old_path != out_path and old_path.exists():
+                try:
+                    old_path.unlink()
+                except Exception:
+                    pass
+            c["tts_file"] = rel_file
+            c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
+            c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_speed"] = res["applied_speed"]
+            fixed_count += 1
+        except Exception:
+            pass
+
+    save_project(project_id, proj)
+    return {"project": proj, "fixed_count": fixed_count}
+
+
+@app.post("/api/projects/{project_id}/merge-speaker-cues")
+def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
+    """
+    Automatically merge fragmented adjacent speech cues spoken by the same character
+    (e.g. phrases split with 0-250ms pauses) into complete, natural sentences.
+    Eliminates speech clipping and inter-cue collisions.
+    """
+    proj = load_project(project_id)
+    cues = proj.get("cues") or []
+    merged_count = 0
+    i = 0
+    while i < len(cues) - 1:
+        c1, c2 = cues[i], cues[i + 1]
+        spk1 = (c1.get("speaker") or "").strip()
+        spk2 = (c2.get("speaker") or "").strip()
+        gap = c2["start_ms"] - c1["end_ms"]
+        total_dur = c2["end_ms"] - c1["start_ms"]
+        
+        # Merge if same speaker and small gap and total length is manageable
+        if spk1 and spk1 == spk2 and gap <= 250 and total_dur <= 5500:
+            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            j_zh = "" if any("\u4e00" <= ch <= "\u9fff" for ch in (c1.get("source_text","") + c2.get("source_text",""))) else " "
+            c1["source_text"] = f"{c1.get('source_text','').strip()}{j_zh}{c2.get('source_text','').strip()}".strip()
+            c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
+            c1["tts_file"] = None
+            c1["tts_audio_url"] = None
+            c1["tts_duration_ms"] = 0
+            c1["tts_speed"] = 1.0
+            cues.pop(i + 1)
+            merged_count += 1
+        else:
+            i += 1
+            
+    for idx, c in enumerate(cues, 1):
+        c["index"] = idx
+        
+    save_project(project_id, proj)
+    return {"project": proj, "merged_count": merged_count}
 
 
 @app.post("/api/projects/{project_id}/upload-bgm")

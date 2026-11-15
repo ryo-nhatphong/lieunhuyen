@@ -174,7 +174,7 @@ function setWorkspace(wsMode) {
     const audTab = document.querySelector('[data-right-tab="rtab-audio"]');
     if (voiceTab) voiceTab.click();
     if (audTab) audTab.click();
-  } else if (wsMode === "color_sub") {
+  } else if (wsMode === "color_sub" || wsMode === "effects") {
     document.body.classList.add("ws-hide-left");
     const subStyleTab = document.querySelector('[data-right-tab="rtab-substyle"]');
     if (subStyleTab) subStyleTab.click();
@@ -182,8 +182,12 @@ function setWorkspace(wsMode) {
     // Both left and right panels visible
   }
 
-  document.querySelectorAll("[data-ws]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.ws === wsMode);
+  document.querySelectorAll("[data-ws], [data-workspace]").forEach((btn) => {
+    const mode = btn.dataset.ws || btn.dataset.workspace;
+    btn.classList.toggle(
+      "active",
+      mode === wsMode || (wsMode === "color_sub" && mode === "effects") || (wsMode === "effects" && mode === "color_sub")
+    );
   });
   syncWorkspaceToggleButtons();
   setTimeout(() => {
@@ -252,6 +256,7 @@ async function initApp() {
   setupVideoOverlayDragging();
   setupTimelineInteractions();
   setupTopbarActions();
+  setupPaneResizers();
   setupKeyboardShortcuts();
 
   try {
@@ -324,7 +329,7 @@ async function loadProject(projectId) {
   el("projectSelect").value = proj.id;
   el("genreSelect").value = proj.genre || "tien_hiep";
   el("chkCondenseDub").checked = proj.condense_for_dubbing !== false;
-  el("narrationModeSelect").value = proj.narration_mode || "multi_character";
+  if (el("narrationModeSelect")) el("narrationModeSelect").value = "single_narrator";
   el("chkAutoSpeedFit").checked = proj.auto_speed_fit !== false;
 
   const video = el("mainVideo");
@@ -380,7 +385,8 @@ function renderCueList() {
   const pageItems = indexedCues.slice(startOffset, startOffset + state.cuePageSize);
 
   if (el("cuePageInfo")) {
-    el("cuePageInfo").textContent = `Trang ${state.cuePage} / ${totalPages} (${indexedCues.length} câu)`;
+    el("cuePageInfo").textContent = `${state.cuePage}/${totalPages}`;
+    el("cuePageInfo").title = `Trang ${state.cuePage} / ${totalPages} (${indexedCues.length} câu)`;
   }
   if (el("btnCuePrevPage")) el("btnCuePrevPage").disabled = state.cuePage <= 1;
   if (el("btnCueNextPage")) el("btnCueNextPage").disabled = state.cuePage >= totalPages;
@@ -399,51 +405,33 @@ function renderCueList() {
     card.className = "cue-item" + (cue.id === state.selectedCueId ? " active" : "");
     const hasTts = Boolean(cue.tts_audio_url);
     const speedTag = cue.tts_speed && cue.tts_speed > 1.01 ? ` (${cue.tts_speed}x)` : "";
+    const activeVoiceCode = cue.voice_type || state.project.default_voice;
+    const matchedVoice = viVoices.find((v) => v.voice_type === activeVoiceCode);
+    const shortVoiceName = matchedVoice
+      ? matchedVoice.display_name.replace(/^🇻🇳\s*/, "").split(" (")[0]
+      : activeVoiceCode;
+    const speakerLabel = (cue.speaker || "").trim() || "Nhân vật";
 
     card.innerHTML = `
       <div class="cue-header">
-        <div>
+        <div style="display:flex; align-items:center; gap:5px;">
           <span class="cue-badge">#${idx + 1}</span>
-          <span style="margin-left:4px; cursor:pointer; color:#93c5fd;" data-seek="${cue.start_ms}">
+          <span style="cursor:pointer; color:#93c5fd; font-family:Consolas,monospace;" data-seek="${cue.start_ms}">
             ${formatTimeMs(cue.start_ms)} → ${formatTimeMs(cue.end_ms)}
           </span>
         </div>
-        <div style="display:flex; gap:4px; align-items:center;">
-          <input type="text" value="${cue.speaker || ""}" placeholder="Nhân vật..." data-speaker-idx="${idx}"
-            style="width:95px; padding:2px 6px; font-size:11px;" title="Tên nhân vật nói câu này" />
-          <select data-voice-idx="${idx}" style="width:115px; padding:2px 4px; font-size:11px;" title="Giọng CapCut cho câu này">
-            ${voiceOptionsHtml(cue.voice_type || state.project.default_voice)}
-          </select>
-          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" title="Tạo/Nghe giọng đọc CapCut cho câu này">
-            ${hasTts ? "🔊" + speedTag : "🎙️ TTS"}
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Tạo hoặc nghe thử giọng đọc cho câu này">
+            ${hasTts ? "🔊 Nghe" + speedTag : "🎙️ Thử TTS"}
           </button>
         </div>
       </div>
-      <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
-        placeholder="Phụ đề gốc tiếng Trung..." data-zh-idx="${idx}" />
-      ${
-        cue.qt_vocab_hints && cue.qt_vocab_hints.length
-          ? `<div style="font-size:10.5px; color:#67e8f9; background:#09101f; padding:3px 6px; border-radius:4px; border-left:2px solid #06b6d4;"><b>📚 Từ vựng QT nạp cho Gemini:</b> ${cue.qt_vocab_hints.join(" · ")}</div>`
-          : cue.qt_han_viet
-          ? `<div style="font-size:10.5px; color:#67e8f9; padding:0 2px;"><b>📚 Hán-Việt QT:</b> ${cue.qt_han_viet}</div>`
-          : ""
-      }
-      ${
-        cue.auto_learned_names && cue.auto_learned_names.length
-          ? `<div style="font-size:10.5px; color:#fde68a; background:rgba(245,158,11,0.12); padding:2px 6px; border-radius:4px; border-left:2px solid #f59e0b;"><b>🆕 Tự thêm vào Thư viện (Names2):</b> ${cue.auto_learned_names.join(" · ")}</div>`
-          : ""
-      }
-      ${
-        cue.verified_names && cue.verified_names.length
-          ? `<div style="font-size:10.5px; color:#6ee7b7; background:rgba(16,185,129,0.1); padding:2px 6px; border-radius:4px; border-left:2px solid #10b981;"><b>✅ Đã kiểm tra chuẩn Hán-Việt:</b> ${cue.verified_names.join(" · ")}${
-              cue.han_viet_fixes && cue.han_viet_fixes.length
-                ? ` <span style="color:#fcd34d;">(🔧 ${cue.han_viet_fixes.join("; ")})</span>`
-                : ""
-            }</div>`
-          : ""
-      }
-      <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
-        placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
+      <div class="cue-text-pair">
+        <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
+          placeholder="Phụ đề gốc tiếng Trung..." data-zh-idx="${idx}" />
+        <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
+          placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
+      </div>
     `;
 
     card.addEventListener("click", (e) => {
@@ -459,25 +447,6 @@ function renderCueList() {
     sp.addEventListener("click", () => {
       const ms = parseInt(sp.dataset.seek, 10);
       el("mainVideo").currentTime = ms / 1000.0;
-    });
-  });
-
-  container.querySelectorAll("[data-speaker-idx]").forEach((inp) => {
-    inp.addEventListener("change", () => {
-      pushUndoSnapshot();
-      const idx = parseInt(inp.dataset.speakerIdx, 10);
-      state.project.cues[idx].speaker = inp.value.trim();
-      scheduleSaveProject();
-      renderTimeline();
-    });
-  });
-
-  container.querySelectorAll("[data-voice-idx]").forEach((sel) => {
-    sel.addEventListener("change", () => {
-      pushUndoSnapshot();
-      const idx = parseInt(sel.dataset.voiceIdx, 10);
-      state.project.cues[idx].voice_type = sel.value;
-      scheduleSaveProject();
     });
   });
 
@@ -612,6 +581,14 @@ function renderVoiceList() {
   const query = (el("voiceSearchInput").value || "").toLowerCase().trim();
   const defVoice = state.project ? state.project.default_voice : "BV074_streaming";
 
+  const curVoiceObj = state.voices.find((v) => v.voice_type === defVoice);
+  const curBadge = el("currentNarratorBadge");
+  if (curBadge) {
+    curBadge.textContent = curVoiceObj
+      ? `🎙️ ${curVoiceObj.display_name}`
+      : `🎙️ ${defVoice}`;
+  }
+
   const filtered = state.voices.filter((v) => {
     if (langFilter === "vi-VN" && !v.is_vietnamese) return false;
     if (langFilter === "zh-CN" && !v.lang.toLowerCase().startsWith("zh")) return false;
@@ -669,11 +646,25 @@ function renderVoiceList() {
   container.querySelectorAll("[data-select-voice]").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (!state.project) return;
-      state.project.default_voice = btn.dataset.selectVoice;
+      const vCode = btn.dataset.selectVoice;
+      state.project.default_voice = vCode;
+      state.project.narration_mode = "single_narrator";
+      if (state.project.cues) {
+        state.project.cues.forEach((c) => {
+          c.voice_type = vCode;
+        });
+      }
+      if (state.project.glossary) {
+        state.project.glossary.forEach((g) => {
+          g.voice_type = vCode;
+        });
+      }
       renderVoiceList();
       renderCueList();
+      renderGlossaryList();
       scheduleSaveProject();
-      showToast(`Đã chọn giọng mặc định: ${btn.dataset.selectVoice}`);
+      const mv = state.voices.find((v) => v.voice_type === vCode);
+      showToast(`Đã đồng bộ toàn bộ câu đọc & nhân vật về giọng: ${mv ? mv.display_name : vCode}`);
     });
   });
 }
@@ -1033,7 +1024,10 @@ function renderVideoOverlays() {
   }
 
   const activeCue =
-    (state.project.cues || []).find((c) => curMs >= c.start_ms && curMs <= c.end_ms) ||
+    (state.project.cues || []).find((c) => {
+      const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+      return curMs >= c.start_ms && curMs <= Math.max(c.end_ms, c.start_ms + dur);
+    }) ||
     (state.project.cues || []).find((c) => c.id === state.selectedCueId);
 
   if (!activeCue) {
@@ -1207,11 +1201,26 @@ function syncPlaybackLoop() {
 
   renderVideoOverlays();
 
-  // Synchronize live TTS audio & Smart Audio Ducking while playing
+  // Synchronize live TTS audio & Smart Audio Ducking while playing with Ripple Scheduling
   const audSettings = state.project.audio_settings || {};
   const tracksState = state.project.tracks_state || {};
-  const activeCue = (state.project.cues || []).find(
-    (c) => curMs >= c.start_ms && curMs <= c.end_ms
+  const cues = state.project.cues || [];
+
+  // Compute non-overlapping ripple playback schedule for all cues
+  let ttsPlayheadMs = 0;
+  const schedCues = cues.map((c) => {
+    if (c.is_merged_duplicate) {
+      return { ...c, sched_start_ms: -1, sched_end_ms: -1 };
+    }
+    const origStart = c.start_ms;
+    const schedStart = Math.max(origStart, ttsPlayheadMs + 30);
+    const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+    ttsPlayheadMs = schedStart + dur;
+    return { ...c, sched_start_ms: schedStart, sched_end_ms: schedStart + dur };
+  });
+
+  const activeCue = schedCues.find(
+    (c) => c.sched_start_ms >= 0 && curMs >= c.sched_start_ms && curMs < c.sched_end_ms
   );
 
   const ttsAudio = el("ttsPreviewAudio");
@@ -1230,7 +1239,7 @@ function syncPlaybackLoop() {
       state.activeTtsCueId = activeCue.id;
       ttsAudio.src = activeCue.tts_audio_url;
       ttsAudio.volume = Math.min(1.0, (audSettings.tts_volume ?? 1.0) * (activeCue.volume ?? 1.0));
-      const offsetSec = Math.max(0, (curMs - activeCue.start_ms) / 1000.0);
+      const offsetSec = Math.max(0, (curMs - activeCue.sched_start_ms) / 1000.0);
       ttsAudio.currentTime = offsetSec;
       ttsAudio.play().catch(() => {});
     }
@@ -1238,10 +1247,8 @@ function syncPlaybackLoop() {
     const duckRatio = audSettings.auto_ducking !== false ? (audSettings.ducking_ratio ?? 0.2) : 1.0;
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol * duckRatio));
   } else {
-    if (state.activeTtsCueId && video.paused) {
+    if (state.activeTtsCueId && (video.paused || !activeCue)) {
       ttsAudio.pause();
-      state.activeTtsCueId = null;
-    } else if (!activeCue) {
       state.activeTtsCueId = null;
     }
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol));
@@ -1423,6 +1430,17 @@ function renderTimeline() {
   const winStartMs = winStartSec * 1000;
   const winEndMs = winEndSec * 1000;
 
+  // Pre-calculate sequential non-overlapping ripple schedules for all TTS clips
+  let curTtsPlayhead = 0;
+  const cueSchedStarts = cues.map((c) => {
+    if (c.is_merged_duplicate) return -1;
+    const origStart = c.start_ms;
+    const schedStart = Math.max(origStart, curTtsPlayhead + 15);
+    const dur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+    curTtsPlayhead = schedStart + dur;
+    return schedStart;
+  });
+
   cues.forEach((c, cIdx) => {
     if (c.end_ms < winStartMs || c.start_ms > winEndMs) return;
     const leftPx = ((c.start_ms - winStartMs) / 1000.0) * state.pxPerSec;
@@ -1445,23 +1463,28 @@ function renderTimeline() {
     sClip.dataset.idx = cIdx;
     rowSub.appendChild(sClip);
 
-    // CapCut TTS block
-    const tClip = document.createElement("div");
-    const ttsDur = c.tts_duration_ms || (c.end_ms - c.start_ms);
-    const isOverflow = c.tts_duration_ms && c.tts_duration_ms > (c.end_ms - c.start_ms) + 120;
-    tClip.className =
-      "tl-clip tl-clip-tts" +
-      (isTtsSel ? " selected target-selected" : "") +
-      (isOverflow ? " overflow-warn" : "");
-    tClip.style.left = `${leftPx}px`;
-    tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
-    const statusIcon = c.tts_audio_url ? (isOverflow ? "⚠️ " : "🔊 ") : "⚪ (Chưa TTS) ";
-    const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
-    const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
-    tClip.innerHTML = `<span>${statusIcon}${c.voice_type}${speedBadge}${volBadge}</span>`;
-    tClip.dataset.tlAction = "tts-move";
-    tClip.dataset.idx = cIdx;
-    rowTts.appendChild(tClip);
+    // CapCut TTS block with Ripple Scheduling (Zero Overlap Guaranteed)
+    const schedStartMs = cueSchedStarts[cIdx];
+    if (schedStartMs >= 0) {
+      const tClip = document.createElement("div");
+      const ttsDur = c.tts_duration_ms || (c.end_ms - c.start_ms);
+      const driftMs = schedStartMs - c.start_ms;
+      const isSevereDrift = driftMs > 850;
+      tClip.className =
+        "tl-clip tl-clip-tts" +
+        (isTtsSel ? " selected target-selected" : "") +
+        (isSevereDrift ? " overflow-warn" : "");
+      const ttsLeftPx = ((schedStartMs - winStartMs) / 1000.0) * state.pxPerSec;
+      tClip.style.left = `${ttsLeftPx}px`;
+      tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
+      const statusIcon = c.tts_audio_url ? (isSevereDrift ? "⚠️ " : "🔊 ") : "⚪ (Chưa TTS) ";
+      const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
+      const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
+      tClip.innerHTML = `<span>${statusIcon}${c.voice_type}${speedBadge}${volBadge}</span>`;
+      tClip.dataset.tlAction = "tts-move";
+      tClip.dataset.idx = cIdx;
+      rowTts.appendChild(tClip);
+    }
   });
 
   // Update Track Header Mute/Lock Toggle Visuals
@@ -1756,6 +1779,62 @@ function setupTimelineInteractions() {
   if (el("btnClearTrackTts")) {
     el("btnClearTrackTts").addEventListener("click", () => clearEntireTrack("tts"));
   }
+
+  const handleFixOverlaps = async () => {
+    if (!state.project) return;
+    const btn = el("btnFixOverlaps");
+    const btnTab = el("btnFixOverlapsTab");
+    if (btn) btn.disabled = true;
+    if (btnTab) { btnTab.disabled = true; btnTab.textContent = "⏳..."; }
+    try {
+      showToast("🛡️ Đang tự động quét & khử đè chồng giọng...");
+      const res = await fetch(`/api/projects/${state.project.id}/fix-overlaps`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi khử đè giọng");
+      state.project = data.project;
+      renderAllViews();
+      if (data.fixed_count > 0) {
+        showToast(`🎉 Đã tự động khử đè chồng giọng thành công ${data.fixed_count} câu thoại!`);
+      } else {
+        showToast("✅ Toàn bộ câu thoại đã vừa khít, không có câu nào bị đè chồng giọng!");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+      if (btnTab) { btnTab.disabled = false; btnTab.textContent = "🛡️ Khử Đè Giọng"; }
+    }
+  };
+  if (el("btnFixOverlaps")) el("btnFixOverlaps").addEventListener("click", handleFixOverlaps);
+  if (el("btnFixOverlapsTab")) el("btnFixOverlapsTab").addEventListener("click", handleFixOverlaps);
+
+  const handleMergeSpeakerCues = async () => {
+    if (!state.project) return;
+    const btn = el("btnMergeSpeakerCues");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳..."; }
+    try {
+      showToast("🔗 Đang tự động gộp các câu thoại ngắn cùng nhân vật...");
+      const res = await fetch(`/api/projects/${state.project.id}/merge-speaker-cues`, {
+        method: "POST",
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Lỗi gộp câu cùng nhân vật");
+      state.project = data.project;
+      renderAllViews();
+      if (data.merged_count > 0) {
+        showToast(`🎉 Đã gộp thành công ${data.merged_count} cặp câu thoại bị ngắt quãng! Hãy nhấn Lồng Tiếng lại để nghe mượt mà.`);
+      } else {
+        showToast("✅ Các câu thoại đã ở cấu trúc tự nhiên, không cần gộp thêm!");
+      }
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "🔗 Gộp Câu Cùng Nhân Vật"; }
+    }
+  };
+  if (el("btnMergeSpeakerCues")) el("btnMergeSpeakerCues").addEventListener("click", handleMergeSpeakerCues);
 
   // Track Lock / Mute Buttons
   const toggleTrackProp = (key) => {
@@ -2158,8 +2237,12 @@ function setupTopbarActions() {
     }
   };
 
-  el("btnExtractChars").addEventListener("click", triggerExtractChars);
-  el("btnScanCharsInTab").addEventListener("click", triggerExtractChars);
+  if (el("btnExtractChars")) {
+    el("btnExtractChars").addEventListener("click", triggerExtractChars);
+  }
+  if (el("btnScanCharsInTab")) {
+    el("btnScanCharsInTab").addEventListener("click", triggerExtractChars);
+  }
 
   el("btnAddChar").addEventListener("click", () => {
     if (!state.project) return;
@@ -2176,14 +2259,12 @@ function setupTopbarActions() {
     renderGlossaryList();
   });
 
-  // 3. Option 1 (Gemini 3.x 5-Model Pool + QT 498k RAG) + Double Safety Net + Stop on Free Quota Limit
-  const runTranslation = async (overrideMode = null, forceSkipTranslated = null) => {
+  // 3. Gemini AI Translation (Chỉ 1 chế độ duy nhất chuẩn Hán-Việt) + Stop on Free Quota Limit
+  const runTranslation = async (forceSkipTranslated = null) => {
     if (!state.project) return;
     hideQuotaCountdown();
     const btn = el("btnTranslateGemini");
     const origText = btn.textContent;
-    const selectedMode =
-      overrideMode || (el("translationModeSelect") ? el("translationModeSelect").value : "hybrid");
     const skipTranslated =
       forceSkipTranslated !== null
         ? forceSkipTranslated
@@ -2196,9 +2277,7 @@ function setupTopbarActions() {
     btn.textContent = "⏳ Đang dịch...";
     startProgressPolling(
       state.project.id,
-      selectedMode === "neural_qt_unlimited"
-        ? "⚡ Đang chạy Lưới Bảo Hiểm Kép (8 Luồng Neural + Khóa Tên QT 498k từ)..."
-        : "✨ Đang dịch Phương Án 1 (Gemini 3.x Pool + QT 498k từ) & Lưu Checkpoint..."
+      "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)..."
     );
     try {
       const keys = el("geminiApiKeysInput")
@@ -2213,7 +2292,7 @@ function setupTopbarActions() {
           model: el("geminiModelSelect").value,
           genre: el("genreSelect").value,
           condense_for_dubbing: el("chkCondenseDub").checked,
-          mode: selectedMode,
+          mode: "gemini",
           skip_translated: skipTranslated,
           stop_on_quota_exhausted: stopOnQuota,
         }),
@@ -2225,14 +2304,12 @@ function setupTopbarActions() {
 
       if (data.quota_paused || data.status === "paused_quota" || data.quota_exhausted) {
         stopProgressPolling(true);
-        showQuotaCountdown(data, () => runTranslation(null, true));
+        showQuotaCountdown(data, () => runTranslation(true));
         showToast(data.message || "⏸️ Đã dừng đúng lúc khi hết Free API & hiện đồng hồ đếm ngược Reset!");
       } else {
         stopProgressPolling(false);
-        const learnedInfo = data.auto_learned_count ? ` | 🆕 +${data.auto_learned_count} tên mới vào Names2` : "";
-        const hvFixInfo = data.han_viet_fixes_count ? ` | 🔧 Sửa ${data.han_viet_fixes_count} lỗi Hán-Việt` : "";
         showToast(
-          `🎉 Đã dịch xong ${data.translated_cues || state.project.cues.length}/${state.project.cues.length} câu (${data.engine})${learnedInfo}${hvFixInfo}!`
+          `🎉 Đã dịch xong ${data.translated_cues || state.project.cues.length}/${state.project.cues.length} câu bằng Gemini AI (${data.engine || "Gemini"})!`
         );
       }
     } catch (err) {
@@ -2244,20 +2321,14 @@ function setupTopbarActions() {
     }
   };
 
-  el("btnTranslateGemini").addEventListener("click", () => runTranslation(null, null));
+  el("btnTranslateGemini").addEventListener("click", () => runTranslation(null));
 
   // Quota Countdown Card Buttons
   if (el("btnCloseQuotaCard")) {
     el("btnCloseQuotaCard").addEventListener("click", hideQuotaCountdown);
   }
   if (el("btnQuotaResumeNow")) {
-    el("btnQuotaResumeNow").addEventListener("click", () => runTranslation(null, true));
-  }
-  if (el("btnQuotaSwitchSafetyNet")) {
-    el("btnQuotaSwitchSafetyNet").addEventListener("click", () => {
-      if (el("translationModeSelect")) el("translationModeSelect").value = "neural_qt_unlimited";
-      runTranslation("neural_qt_unlimited", true);
-    });
+    el("btnQuotaResumeNow").addEventListener("click", () => runTranslation(true));
   }
 
   // Pagination & Search controls for 50,000+ cues (60+ hour videos)
@@ -2382,9 +2453,10 @@ function setupTopbarActions() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          narration_mode: el("narrationModeSelect").value,
+          narration_mode: "single_narrator",
           default_voice: state.project.default_voice || "BV074_streaming",
-          auto_speed_fit: el("chkAutoSpeedFit").checked,
+          auto_speed_fit: el("chkAutoSpeedFit") ? el("chkAutoSpeedFit").checked : true,
+          skip_existing: el("chkSkipExistingTts") ? el("chkSkipExistingTts").checked : false,
         }),
       });
       const data = await res.json();
@@ -2397,7 +2469,7 @@ function setupTopbarActions() {
     } finally {
       stopProgressPolling(false);
       btn.disabled = false;
-      btn.textContent = "🎙️ 4. Lồng Tiếng";
+      btn.textContent = "🎙️ 3. Lồng Tiếng";
     }
   });
 
@@ -2452,9 +2524,69 @@ function setupTopbarActions() {
   };
 
   if (el("btnOpenExportModal")) el("btnOpenExportModal").addEventListener("click", openExportModal);
+  if (el("btnOpenExportFromTab")) el("btnOpenExportFromTab").addEventListener("click", openExportModal);
   if (el("btnRenderFull")) el("btnRenderFull").addEventListener("click", openExportModal);
   if (el("btnCloseExportModal")) el("btnCloseExportModal").addEventListener("click", closeExportModal);
   if (el("btnCancelExportModal")) el("btnCancelExportModal").addEventListener("click", closeExportModal);
+
+  // Bilibili Downloader Modal bindings
+  const openBiliModal = () => {
+    const modal = el("bilibiliModal");
+    if (modal) {
+      modal.classList.add("active");
+      if (el("biliInputUrl")) el("biliInputUrl").focus();
+    }
+  };
+  const closeBiliModal = () => {
+    const modal = el("bilibiliModal");
+    if (modal) modal.classList.remove("active");
+  };
+  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", openBiliModal);
+  if (el("btnCloseBiliModal")) el("btnCloseBiliModal").addEventListener("click", closeBiliModal);
+  if (el("btnCancelBiliModal")) el("btnCancelBiliModal").addEventListener("click", closeBiliModal);
+
+  if (el("btnConfirmImportBili")) {
+    el("btnConfirmImportBili").addEventListener("click", async () => {
+      const rawUrl = el("biliInputUrl") ? el("biliInputUrl").value.trim() : "";
+      if (!rawUrl) {
+        showToast("Vui lòng nhập link Bilibili hoặc mã BV (VD: BV1xx411c7mD)!", true);
+        return;
+      }
+      const btn = el("btnConfirmImportBili");
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tải video Bilibili...";
+      showToast("📺 Đang kết nối Bilibili CDN & tải luồng MP4 + phụ đề CC...");
+      try {
+        const res = await fetch("/api/projects/import-bilibili", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            url_or_bvid: rawUrl,
+            qn: el("biliQnSelect") ? parseInt(el("biliQnSelect").value, 10) : 64,
+            page: el("biliPageInput") ? parseInt(el("biliPageInput").value, 10) || 1 : 1,
+            genre: el("genreSelect") ? el("genreSelect").value : "tien_hiep",
+            auto_capcut_stt: el("chkBiliAutoStt") ? el("chkBiliAutoStt").checked : true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi tải video Bilibili");
+        closeBiliModal();
+        const listRes = await fetch("/api/projects").then((r) => r.json());
+        state.projects = listRes.projects || [];
+        renderProjectSelector();
+        if (data.project && data.project.id) {
+          await loadProject(data.project.id);
+        }
+        showToast(data.message || "🎉 Đã tải video Bilibili thành công!");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    });
+  }
 
   if (el("btnBrowseExportPath")) {
     el("btnBrowseExportPath").addEventListener("click", async () => {
@@ -2568,7 +2700,13 @@ function setupTopbarActions() {
     el("btnConfirmStartExport").addEventListener("click", () => {
       const qMode = el("exportQualityModeSelect") ? el("exportQualityModeSelect").value : "original_crf16";
       const customPath = el("customExportPathInput") ? el("customExportPathInput").value.trim() : "";
+      const sMin = el("renderStartMin") ? parseFloat(el("renderStartMin").value) : NaN;
+      const eMin = el("renderEndMin") ? parseFloat(el("renderEndMin").value) : NaN;
+      const startSec = !isNaN(sMin) && sMin > 0 ? sMin * 60 : null;
+      const endSec = !isNaN(eMin) && eMin > 0 ? eMin * 60 : null;
       triggerRender({
+        startSec,
+        endSec,
         qualityMode: qMode,
         fastSoftsub: qMode === "original_stream_copy",
         customOutputPath: customPath || null,
@@ -2645,6 +2783,78 @@ function performRedo() {
   syncInspectorFromProject();
   renderAllViews();
   scheduleSaveProject();
+}
+
+function setupPaneResizers() {
+  const resizerLeft = el("resizerLeft");
+  const resizerRight = el("resizerRight");
+  const resizerTimeline = el("resizerTimeline");
+
+  if (resizerLeft) {
+    resizerLeft.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerLeft.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newW = Math.max(290, Math.min(680, ev.clientX));
+        document.documentElement.style.setProperty("--left-pane-w", `${newW}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerLeft.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  if (resizerRight) {
+    resizerRight.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerRight.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newW = Math.max(260, Math.min(540, window.innerWidth - ev.clientX));
+        document.documentElement.style.setProperty("--right-pane-w", `${newW}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerRight.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
+  if (resizerTimeline) {
+    resizerTimeline.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      resizerTimeline.classList.add("dragging");
+      document.body.classList.add("is-resizing");
+      const onMove = (ev) => {
+        const newH = Math.max(150, Math.min(440, window.innerHeight - ev.clientY));
+        document.documentElement.style.setProperty("--timeline-dock-h", `${newH}px`);
+        renderVideoOverlays();
+      };
+      const onUp = () => {
+        resizerTimeline.classList.remove("dragging");
+        document.body.classList.remove("is-resizing");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        renderTimeline();
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
 }
 
 function setupKeyboardShortcuts() {
