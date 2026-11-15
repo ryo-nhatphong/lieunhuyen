@@ -421,9 +421,18 @@ function renderCueList() {
           </span>
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
-          <button class="btn btn-sm ${hasTts ? "btn-emerald" : ""}" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Tạo hoặc nghe thử giọng đọc cho câu này">
-            ${hasTts ? "🔊 Nghe" + speedTag : "🎙️ Thử TTS"}
-          </button>
+          ${hasTts ? `
+            <button class="btn btn-sm btn-emerald" data-play-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Nghe thử audio đã tạo">
+              🔊 Nghe${speedTag}
+            </button>
+            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 6px; font-size:11px;" title="Tạo lại giọng đọc cho câu này">
+              🔄
+            </button>
+          ` : `
+            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Tạo giọng đọc cho câu này">
+              🎙️ Thử TTS
+            </button>
+          `}
         </div>
       </div>
       <div class="cue-text-pair">
@@ -470,6 +479,18 @@ function renderCueList() {
     });
   });
 
+  container.querySelectorAll("[data-play-tts-idx]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = parseInt(btn.dataset.playTtsIdx, 10);
+      const cue = state.project.cues[idx];
+      if (cue && cue.tts_audio_url) {
+        const aud = el("ttsPreviewAudio");
+        aud.src = cue.tts_audio_url + "?t=" + Date.now();
+        aud.play();
+      }
+    });
+  });
+
   container.querySelectorAll("[data-tts-idx]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const idx = parseInt(btn.dataset.ttsIdx, 10);
@@ -484,7 +505,7 @@ function renderCueList() {
             cue_id: cue.id,
             text: cue.translated_text || cue.source_text,
             voice_type: cue.voice_type,
-            auto_speed_fit: el("chkAutoSpeedFit").checked,
+            auto_speed_fit: el("chkAutoSpeedFit") ? el("chkAutoSpeedFit").checked : true,
           }),
         });
         const data = await res.json();

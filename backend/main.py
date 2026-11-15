@@ -994,7 +994,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             target_slot_ms=slot_ms,
             auto_speed_fit=payload.auto_speed_fit,
             max_speed=1.28,
-            hard_limit_slot=True,
+            hard_limit_slot=False,
         )
         old_file = target_cue.get("tts_file")
         if old_file and old_file != rel_file and (proj_dir / old_file).exists():
@@ -1080,33 +1080,38 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         tasks.append((idx, c, text_to_speak, voice, out_path, rel_file, slot_ms))
 
     total_tasks = max(1, len(tasks))
-    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS (6 luồng)...", total_tasks)
+    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS (4 luồng)...", total_tasks)
 
     def _run_one_tts(task_tuple):
         idx, c, text_to_speak, voice, out_path, rel_file, slot_ms = task_tuple
-        res = capcut_svc.generate_tts_file(
-            text=text_to_speak,
-            voice_type=voice,
-            output_path=out_path,
-            target_slot_ms=slot_ms,
-            auto_speed_fit=payload.auto_speed_fit,
-            max_speed=1.28,
-            hard_limit_slot=True,
-        )
-        old_file = c.get("tts_file")
-        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
-            try:
-                (proj_dir / old_file).unlink()
-            except Exception:
-                pass
-        c["tts_file"] = rel_file
-        c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
-        c["tts_duration_ms"] = res["duration_ms"]
-        c["tts_speed"] = res["applied_speed"]
-        return True
+        try:
+            res = capcut_svc.generate_tts_file(
+                text=text_to_speak,
+                voice_type=voice,
+                output_path=out_path,
+                target_slot_ms=slot_ms,
+                auto_speed_fit=payload.auto_speed_fit,
+                max_speed=1.28,
+                hard_limit_slot=False,
+            )
+            old_file = c.get("tts_file")
+            if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+                try:
+                    (proj_dir / old_file).unlink()
+                except Exception:
+                    pass
+            c["tts_file"] = rel_file
+            c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
+            c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_speed"] = res["applied_speed"]
+            return True
+        except Exception as err:
+            import logging
+            logging.error(f"[TTS Error] Không thể tạo audio cho câu #{c.get('index')}: {err}")
+            return False
 
     generated_count = 0
-    chunk_size = 24
+    chunk_size = 16
     try:
         for start_i in range(0, len(tasks), chunk_size):
             if _is_job_cancelled(project_id):
@@ -1118,7 +1123,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 total_tasks,
                 f"🎙️ Đang tạo giọng CapCut TTS: {generated_count}/{total_tasks} câu...",
             )
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 results = list(pool.map(_run_one_tts, batch))
                 generated_count += sum(1 for r in results if r)
             _update_job(
@@ -1240,7 +1245,7 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
                 target_slot_ms=slot_ms,
                 auto_speed_fit=True,
                 max_speed=1.28,
-                hard_limit_slot=True,
+                hard_limit_slot=False,
             )
             if old_path and old_path != out_path and old_path.exists():
                 try:

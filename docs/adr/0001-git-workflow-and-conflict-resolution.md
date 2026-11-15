@@ -31,7 +31,14 @@ Dự án được phát triển song song theo mô hình cộng tác trên GitHu
 * Kho lưu trữ chỉ chứa mã nguồn (code, script, tài liệu, template), tuyệt đối không commit thư mục nhị phân runtime (`runtime/`), file tạm (`cache/`, `exports/`, `data/projects/`) hoặc file sinh tự động (`.mp3`, `.mp4`).
 * Tuân thủ giới hạn file của GitHub (không chứa bất kỳ file nào vượt quá 100MB).
 
-### 2.5. Quy tắc duy trì và bổ sung luật (Living Document & Rule Updates)
+### 2.5. Quy tắc kiểm tra tính toàn vẹn môi trường khi tải về (Runtime & Host Integrity Check)
+* **Bối cảnh:** Do kho lưu trữ tuân thủ quy chuẩn Source-Only (loại bỏ thư mục binary runtime >800MB để đảm bảo giới hạn <100MB của GitHub), khi người dùng clone hoặc tải repository này về máy mới, máy tính có thể chưa có sẵn môi trường Python hoặc file thực thi.
+* **Quy chuẩn bắt buộc:**
+  1. Mọi entry point khởi chạy (`start_cineweave.bat`, `CineWeave_Panel.bat`, `control_panel.py`) bắt buộc phải tích hợp bước kiểm tra tính toàn vẹn (Integrity Check) trước khi chạy.
+  2. **Kiểm tra file chạy exe (Python Runtime):** Phải tìm kiếm lần lượt runtime di động nội bộ (`runtime\python\pythonw.exe`), runtime chia sẻ (`..\CineWeaveStudio_v1\runtime\python\pythonw.exe`) và Python hệ thống (`pythonw` / `python`). Nếu không tìm thấy, **bắt buộc phải hiển thị cảnh báo (Warning Popup / MessageBox)** thông báo cho người dùng biết cần cài Python hoặc copy runtime, tuyệt đối không được tắt âm thầm.
+  3. **Kiểm tra file host chạy được:** Phải kiểm tra sự tồn tại của file host máy chủ (`backend/main.py`) và giao diện (`frontend/index.html`). Nếu thiếu file host cốt lõi, phải cảnh báo người dùng kiểm tra lại mã nguồn.
+
+### 2.6. Quy tắc duy trì và bổ sung luật (Living Document & Rule Updates)
 * Tài liệu ADR này là **văn bản quy ước cố định** của dự án.
 * Mọi luật mới, chỉ thị vận hành, quy chuẩn kỹ thuật hoặc điều chỉnh quy trình từ Người dùng trong tương lai sẽ được **bổ sung trực tiếp vào ADR này**.
 * AI Assistant có trách nhiệm tham chiếu và tuân thủ nghiêm ngặt các quy tắc đã ghi nhận trong tài liệu này trong toàn bộ các phiên làm việc tiếp theo.

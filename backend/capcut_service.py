@@ -405,13 +405,15 @@ class CapCutService:
         target_slot_ms: Optional[int] = None,
         auto_speed_fit: bool = True,
         max_speed: float = 1.28,
-        hard_limit_slot: bool = True,
+        hard_limit_slot: bool = False,
     ) -> Dict[str, Any]:
         """
         Generate speech using K07VN/capcut-tts-api and time-stretch (`atempo`)
         so Vietnamese narration fits cleanly inside the subtitle timeline slot without overlapping.
         """
         clean_text = (text or "").strip()
+        # Clean newlines and collapse multiple whitespace so TTS reads continuously without acoustic glitch
+        clean_text = re.sub(r"\s+", " ", clean_text).strip()
         if not clean_text:
             raise ValueError("Nội dung lồng tiếng trống")
 
@@ -446,17 +448,16 @@ class CapCutService:
             and raw_duration_ms > target_slot_ms + 40
         ):
             ratio = raw_duration_ms / float(target_slot_ms)
-            # Scale speed smoothly up to max_speed (default 1.55x) so audio fits cleanly inside slot without bleeding into next sentence
+            # Scale speed smoothly up to max_speed (default 1.28x) so audio fits neatly without sounding excessively rushed
             applied_speed = min(max(ratio, 1.02), max_speed)
 
-        # Always normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
-        # If stretched duration still exceeds target_slot_ms, apply smooth anti-collision tail fade.
+        # Normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
+        # NEVER amputate/cut off spoken sentences with atrim; preserve 100% full speech.
         self._normalize_and_resample_audio(
             in_path=raw_path,
             out_path=output_path,
             speed=applied_speed,
             sample_rate=24000,
-            target_slot_ms=target_slot_ms if (hard_limit_slot and auto_speed_fit) else None,
             raw_duration_ms=raw_duration_ms,
         )
         try:
@@ -504,16 +505,6 @@ class CapCutService:
             s = max(0.5, min(2.0, float(speed)))
             filters.append(f"atempo={s:.3f}")
 
-        target_slot_ms = kwargs.get("target_slot_ms")
-        raw_duration_ms = kwargs.get("raw_duration_ms") or 1000
-        if target_slot_ms and target_slot_ms > 350:
-            est_ms = (raw_duration_ms / float(speed)) if speed > 0 else raw_duration_ms
-            if est_ms > (target_slot_ms + 30):
-                slot_s = float(target_slot_ms) / 1000.0
-                fade_start = max(0.25, slot_s - 0.08)
-                filters.append(f"afade=t=out:st={fade_start:.3f}:d=0.08")
-                filters.append(f"atrim=0:{slot_s:.3f}")
-
         filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
 
         cmd = [
@@ -541,9 +532,6 @@ class CapCutService:
             if abs(speed - 1.0) > 0.01:
                 s = max(0.5, min(2.0, float(speed)))
                 fb_filters.append(f"atempo={s:.3f}")
-            if target_slot_ms and target_slot_ms > 400:
-                limit_s = max(0.35, target_slot_ms / 1000.0)
-                fb_filters.append(f"atrim=0:{limit_s:.3f}")
             fb_filters.append("volume=1.2")
             fb_cmd = [
                 FFMPEG_EXE,

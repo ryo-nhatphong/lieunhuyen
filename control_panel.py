@@ -34,8 +34,43 @@ CONFIG_FILE = BASE_DIR / "data" / "panel_config.json"
 
 RUNTIME_PYTHON = BASE_DIR / "runtime" / "python" / "python.exe"
 RUNTIME_PYTHONW = BASE_DIR / "runtime" / "python" / "pythonw.exe"
-PYTHON_EXE = str(RUNTIME_PYTHON) if RUNTIME_PYTHON.exists() else sys.executable
-PYTHONW_EXE = str(RUNTIME_PYTHONW) if RUNTIME_PYTHONW.exists() else (sys.executable.replace("python.exe", "pythonw.exe"))
+V1_RUNTIME_PYTHON = BASE_DIR.parent / "CineWeaveStudio_v1" / "runtime" / "python" / "python.exe"
+V1_RUNTIME_PYTHONW = BASE_DIR.parent / "CineWeaveStudio_v1" / "runtime" / "python" / "pythonw.exe"
+
+if RUNTIME_PYTHON.exists():
+    PYTHON_EXE = str(RUNTIME_PYTHON)
+elif V1_RUNTIME_PYTHON.exists():
+    PYTHON_EXE = str(V1_RUNTIME_PYTHON)
+else:
+    PYTHON_EXE = sys.executable
+
+if RUNTIME_PYTHONW.exists():
+    PYTHONW_EXE = str(RUNTIME_PYTHONW)
+elif V1_RUNTIME_PYTHONW.exists():
+    PYTHONW_EXE = str(V1_RUNTIME_PYTHONW)
+else:
+    PYTHONW_EXE = sys.executable.replace("python.exe", "pythonw.exe")
+
+
+def check_environment_integrity() -> tuple[bool, list[str]]:
+    """Kiểm tra xem file host và môi trường chạy có đầy đủ không."""
+    warnings = []
+    host_file = BASE_DIR / "backend" / "main.py"
+    if not host_file.exists():
+        warnings.append("Thiếu file host máy chủ: backend/main.py")
+
+    index_file = BASE_DIR / "frontend" / "index.html"
+    if not index_file.exists():
+        warnings.append("Thiếu file giao diện: frontend/index.html")
+
+    desktop_file = BASE_DIR / "desktop_app.py"
+    if not desktop_file.exists():
+        warnings.append("Thiếu file ứng dụng Desktop: desktop_app.py")
+
+    if not Path(PYTHON_EXE).exists():
+        warnings.append(f"Không tìm thấy file chạy Python: {PYTHON_EXE}")
+
+    return (len(warnings) == 0, warnings)
 
 
 def load_panel_config() -> dict:
@@ -147,8 +182,20 @@ class ControlPanelWindow(QMainWindow):
 
         self.check_server_status()
 
+        # Kiểm tra tính toàn vẹn môi trường (Integrity Check)
+        is_intact, missing_items = check_environment_integrity()
+        if not is_intact:
+            msg = "\n".join(f"• {item}" for item in missing_items)
+            self.append_log(f"[{time.strftime('%H:%M:%S')}] ⚠️ CẢNH BÁO TÍNH TOÀN VẸN MÔI TRƯỜNG:\n{msg}")
+            QTimer.singleShot(600, lambda: QMessageBox.warning(
+                self,
+                "Cảnh Báo Thiếu File Chạy",
+                f"Phát hiện thiếu thành phần môi trường:\n\n{msg}\n\n"
+                "Do repo GitHub là Source-Only (<100MB), vui lòng đảm bảo bạn đã cài Python hoặc copy runtime trước khi khởi chạy."
+            ))
+
         # Auto start server on launch if configured
-        if self.cfg.get("auto_start_on_launch") and not is_server_alive(PORT):
+        if is_intact and self.cfg.get("auto_start_on_launch") and not is_server_alive(PORT):
             QTimer.singleShot(400, self.start_server_background)
 
     def init_ui(self):
@@ -430,6 +477,13 @@ class ControlPanelWindow(QMainWindow):
     def start_server_background(self):
         if is_server_alive(PORT):
             self.append_log(f"[{time.strftime('%H:%M:%S')}] Server đã đang chạy.")
+            return
+
+        host_main = BASE_DIR / "backend" / "main.py"
+        if not host_main.exists():
+            self.append_log(f"[{time.strftime('%H:%M:%S')}] ❌ Lỗi: Không tìm thấy file host backend/main.py!")
+            self.status_badge.setText("❌ THIẾU FILE HOST")
+            QMessageBox.critical(self, "Lỗi File Host", "Không tìm thấy file backend/main.py!\nVui lòng kiểm tra lại mã nguồn.")
             return
 
         self.append_log(f"[{time.strftime('%H:%M:%S')}] ⏳ Đang khởi chạy Server...")

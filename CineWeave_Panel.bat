@@ -9,14 +9,34 @@ if exist "F:\Trash" (
     set "TMP=F:\Trash\Temp"
 )
 
-echo Dang khoi chay CineWeave Studio...
-
-if exist "%~dp0runtime\python\pythonw.exe" (
-    start "" "%~dp0runtime\python\pythonw.exe" "%~dp0control_panel.py"
-) else if exist "%~dp0..\CineWeaveStudio_v1\runtime\python\pythonw.exe" (
-    start "" "%~dp0..\CineWeaveStudio_v1\runtime\python\pythonw.exe" "%~dp0control_panel.py"
-) else (
-    start "" pythonw "%~dp0control_panel.py"
+REM 1. Kiem tra file host
+if not exist "%~dp0backend\main.py" (
+    mshta "javascript:alert('CANH BAO CINEWEAVE STUDIO:\n\nKhong tim thay file host server: backend\\main.py!\nVui long kiem tra lai ma nguon tai ve.');close();"
+    exit /b 1
 )
 
-exit
+REM 2. Kiem tra file chay exe (Python Runtime)
+set "PY_RUN="
+if exist "%~dp0runtime\python\pythonw.exe" (
+    set "PY_RUN=%~dp0runtime\python\pythonw.exe"
+) else if exist "%~dp0..\CineWeaveStudio_v1\runtime\python\pythonw.exe" (
+    set "PY_RUN=%~dp0..\CineWeaveStudio_v1\runtime\python\pythonw.exe"
+) else (
+    where pythonw >nul 2>nul
+    if %errorlevel% equ 0 (
+        set "PY_RUN=pythonw"
+    ) else (
+        where python >nul 2>nul
+        if %errorlevel% equ 0 (
+            set "PY_RUN=python"
+        )
+    )
+)
+
+if "%PY_RUN%"=="" (
+    mshta "javascript:alert('CANH BAO CINEWEAVE STUDIO:\n\nChua tim thay file chay Python Runtime (python.exe / pythonw.exe)!\n\nDo repo tren GitHub chi chua ma nguon (Source-Only < 100MB), ban can:\n1. Copy thu muc runtime di dong vao runtime\\python\nHOAC\n2. Cai dat Python 3.10+ tren may va chay: pip install -r requirements.txt');close();"
+    exit /b 1
+)
+
+start "" "%PY_RUN%" "%~dp0control_panel.py"
+exit /b 0

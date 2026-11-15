@@ -1,0 +1,65 @@
+# BÁO CÁO TIẾN ĐỘ & NHẬT KÝ NÂNG CẤP DỰ ÁN CINEWEAVE STUDIO
+
+> **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
+> **Nhánh phát triển:** `lieunhulong`  
+> **Cập nhật lần cuối:** 2026-11-15  
+> **Trạng thái:** Hoàn tất đồng bộ mã nguồn, tối ưu hóa giao diện và tích hợp cơ chế tự kiểm tra toàn vẹn.
+
+---
+
+## 1. TỔNG QUAN TIẾN ĐỘ THỰC HIỆN
+
+| Hạng mục | Trạng thái | Ghi chú |
+| :--- | :---: | :--- |
+| **Kiến trúc Source-Only (<100MB)** | ✅ Đã hoàn tất | Đã loại bỏ runtime nặng 825MB, dọn cache mp3, đáp ứng 100% giới hạn GitHub |
+| **Kiểm tra toàn vẹn & Cảnh báo (Integrity Check)** | ✅ Đã hoàn tất | Tự động kiểm tra file chạy exe và file host, cảnh báo popup trực quan nếu thiếu |
+| **Chống đè giọng (Anti-Collision Narration)** | ✅ Đã hoàn tất | Thuật toán Ripple Scheduling đẩy timeline mượt mà, khử đè giọng 100% |
+| **Gộp câu nhân vật thông minh (Smart Utterance Merge)** | ✅ Đã hoàn tất | Gom câu theo ngưỡng điện ảnh (2.0s - 4.5s), phân loại nhân vật F0 Pitch |
+| **Master Translation Prompt & Từ điển Hán-Việt** | ✅ Đã hoàn tất | Ép từ điển `Names2.txt`, dịch văn phong tiểu thuyết/phim mượt mà |
+| **Tái cấu trúc Giao diện (Frontend UI Refactoring)** | ✅ Đã hoàn tất | Gom cụm quy trình 3 bước, thanh Narrator đồng nhất, dọn các khối vuông vụn vặt |
+| **Bảng Điều Khiển (Control Panel & Fast Launch)** | ✅ Đã hoàn tất | Giao diện quản lý trạng thái Server, silent launcher VBS, shortcut Desktop |
+| **Quy ước ADR-0001** | ✅ Đã hoàn tất | Quy định nhánh `lieunhulong`, Fast Direct Push và kiểm tra tính toàn vẹn khi tải về |
+
+---
+
+## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+### 2.1. Kiểm tra tính toàn vẹn môi trường (Integrity Check & Warnings)
+- **Vấn đề giải quyết:** Do kho lưu trữ tuân thủ chuẩn *Source-Only* (loại bỏ thư mục binary `runtime/` nặng >800MB để không vượt quá giới hạn 100MB của GitHub), người dùng khi mới tải repository về sẽ không có sẵn runtime Python nếu chưa cài đặt.
+- **Giải pháp triển khai:**
+  - Cập nhật [start_cineweave.bat](start_cineweave.bat) và [CineWeave_Panel.bat](CineWeave_Panel.bat): Tự động tìm kiếm runtime (`runtime/python`, `../CineWeaveStudio_v1/runtime/python`, hoặc Python hệ thống).
+  - Tự động kiểm tra tính hợp lệ của file host máy chủ (`backend/main.py`) và file giao diện (`frontend/index.html`).
+  - **Hộp thoại cảnh báo (Popup Alert):** Khi phát hiện thiếu file chạy exe hoặc file host, hệ thống lập tức hiển thị hộp thoại cảnh báo (Message Box) và thông báo console hướng dẫn tải runtime hoặc cài đặt thư viện qua `requirements.txt`.
+  - Tích hợp hàm kiểm tra toàn vẹn trong [control_panel.py](control_panel.py) để cảnh báo trực tiếp trên bảng điều khiển.
+
+### 2.2. Khử đè giọng & Thuật toán xâu chuỗi (Ripple Timeline Scheduling)
+- **Vấn đề giải quyết:** Khi TTS tạo file thuyết minh tiếng Việt dài hơn thời lượng câu gốc tiếng Trung, giọng đọc các câu tiếp theo bị đè chồng lên nhau gây ồn ào và khó nghe.
+- **Giải pháp triển khai:**
+  - **Ripple Scheduling:** Tự động đẩy lùi thời gian bắt đầu (start time) của các câu sau nếu câu trước chưa kết thúc, đảm bảo khoảng cách an toàn (gap 100ms - 250ms) giữa các câu thoại.
+  - **Phân loại nhân vật F0 Pitch:** Kết hợp AI Diarization và phân tích cao độ giọng nói để phân biệt chuẩn xác giữa Người dẫn truyện (Narrator) và các Nhân vật thoại (Characters).
+  - **Gộp câu tự nhiên (2.0s - 4.5s):** Gom các câu thoại ngắn cùng một nhân vật thành đoạn đọc mạch lạc, giảm số lần gọi API và tránh ngắt quãng.
+  - Bổ sung nút thao tác trực tiếp trên giao diện: `🛡️ Khử Đè Giọng` và `🔗 Gộp Câu Cùng Nhân Vật`.
+
+### 2.3. Dịch thuật Master Prompt & Đồng bộ Từ điển
+- Cập nhật [backend/gemini_service.py](backend/gemini_service.py) với Master Translation Prompt chuyên biệt cho phim và truyện.
+- Tự động áp dụng từ điển Hán-Việt (`data/qt_dict/`), cập nhật thêm các danh từ riêng mới trong `Names2.txt` (Tôn Phụ, Thiển Nhân, Huyện Kỳ Môn, Kim Liêu).
+
+### 2.4. Tối ưu hóa Giao diện Người dùng (Frontend UI)
+- Tái thiết kế [frontend/index.html](frontend/index.html) và [frontend/app.js](frontend/app.js) theo phong cách hiện đại:
+  1. **Quy trình 3 bước (3-Step Pipeline):** Bước 1: Nhập video/phụ đề -> Bước 2: Dịch thuật & Đọc giọng -> Bước 3: Xuất video & Xuất phụ đề.
+  2. **Thanh Người đọc (Narrator Bar) tập trung:** Gom cụm cấu hình giọng đọc chính, tốc độ và chế độ gộp thành một thanh điều khiển trực quan.
+  3. **Loại bỏ các khối hộp vuông rời rạc:** Hợp nhất các thẻ vụn vặt thành các cụm chức năng liền mạch, tăng tối đa không gian xem phụ đề và timeline.
+  4. **Ripple Audio-Visual Preview:** Trình nghe thử trực tiếp trên timeline đồng bộ hoàn toàn với thuật toán chống đè giọng.
+
+### 2.5. Bảng Điều Khiển & Công Cụ Khởi Chạy (Control Panel & Desktop Shortcut)
+- Phát triển [control_panel.py](control_panel.py): Quản lý toàn diện vòng đời ứng dụng (Khởi chạy, Dừng server, Cập nhật lại, xem log thời gian thực, mở thư mục dự án).
+- Hỗ trợ khởi chạy không hiện cửa sổ console đen qua [CineWeave_Panel.vbs](CineWeave_Panel.vbs).
+- Script tạo Shortcut ra màn hình Desktop chỉ với 1 click: [Tao_Shortcut_Desktop.bat](Tao_Shortcut_Desktop.bat), [Tao_Shortcut_Desktop.vbs](Tao_Shortcut_Desktop.vbs), [tao_shortcut.ps1](tao_shortcut.ps1).
+
+---
+
+## 3. KẾ HOẠCH BƯỚC TIẾP THEO
+
+1. **Đóng gói bộ cài đặt / Runtime di động tự giải nén:** Tạo script tự động tải gói `runtime-portable.zip` khi người dùng chạy lần đầu trên máy trắng.
+2. **Hỗ trợ thêm các model TTS phụ trợ:** Mở rộng kết nối các engine TTS chất lượng cao khác ngoài CapCut và Edge TTS.
+3. **Kiểm thử quy trình xuất video toàn diện:** Đảm bảo xuất video MP4 với phụ đề hardsub và thuyết minh đa kênh hoạt động ổn định trên các cấu hình máy khác nhau.
