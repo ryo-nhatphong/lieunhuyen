@@ -2,6 +2,7 @@ import shutil
 import subprocess
 import textwrap
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
