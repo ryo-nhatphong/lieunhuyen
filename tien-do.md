@@ -2,7 +2,7 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
 > **Nhánh phát triển:** `lieunhulong`  
-> **Cập nhật lần cuối:** 2026-11-15  
+> **Cập nhật lần cuối:** 2026-11-23  
 > **Trạng thái:** Hoàn tất đồng bộ mã nguồn, tối ưu hóa giao diện và tích hợp cơ chế tự kiểm tra toàn vẹn.
 
 ---
@@ -11,6 +11,7 @@
 
 | Hạng mục | Trạng thái | Ghi chú |
 | :--- | :---: | :--- |
+| **Tối ưu Timeline NLE & CapCut Export** | ✅ Đã hoàn tất | Tối ưu hóa vòng lặp sync timeline, tương tác chuột/phím tắt, xử lý track CapCut đa kênh, gom cụm Source-Only (<18MB) |
 | **Kiến trúc Source-Only (<100MB)** | ✅ Đã hoàn tất | Đã loại bỏ runtime nặng 825MB, dọn cache mp3, đáp ứng 100% giới hạn GitHub |
 | **Kiểm tra toàn vẹn & Cảnh báo (Integrity Check)** | ✅ Đã hoàn tất | Tự động kiểm tra file chạy exe và file host, cảnh báo popup trực quan nếu thiếu |
 | **Chống đè giọng (Anti-Collision Narration)** | ✅ Đã hoàn tất | Thuật toán Ripple Scheduling đẩy timeline mượt mà, khử đè giọng 100% |

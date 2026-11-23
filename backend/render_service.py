@@ -700,6 +700,18 @@ def export_project_video(
     cur_v = "[0:v]"
     step_counter = 0
 
+    # Apply Color Adjustments (Brightness, Contrast, Saturation) & Video FX
+    vid_settings = project.get("video_settings") or audio_settings.get("video_settings") or {}
+    b_val = float(vid_settings.get("brightness", 1.0))
+    c_val = float(vid_settings.get("contrast", 1.0))
+    s_val = float(vid_settings.get("saturation", 1.0))
+    if abs(b_val - 1.0) > 0.02 or abs(c_val - 1.0) > 0.02 or abs(s_val - 1.0) > 0.02:
+        step_counter += 1
+        next_v = f"[v_color_{step_counter}]"
+        ff_b = round(b_val - 1.0, 3)
+        v_filters.append(f"{cur_v}eq=brightness={ff_b}:contrast={c_val:.2f}:saturation={s_val:.2f}{next_v}")
+        cur_v = next_v
+
     if show_blur and blur_regions:
         for b_idx, b in enumerate(blur_regions):
             bx = max(0, min(vw - 16, int(round((float(b.get("x_pct", 8.0)) / 100.0) * vw))))

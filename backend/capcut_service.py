@@ -490,13 +490,13 @@ class CapCutService:
             auto_speed_fit
             and target_slot_ms
             and target_slot_ms > 350
-            and raw_duration_ms > target_slot_ms + 40
+            and raw_duration_ms > target_slot_ms + 30
         ):
             ratio = raw_duration_ms / float(target_slot_ms)
-            # Tốc độ thích ứng linh hoạt:
-            # Nếu câu ngắn (<= 2500ms), cho phép tăng tốc lên tới 1.42x để không tràn slot.
-            # Nếu câu dài hơn, giới hạn ở mức 1.32x để đọc êm ái tự nhiên.
-            effective_max_speed = 1.42 if target_slot_ms <= 2500 else max(1.30, max_speed)
+            # Khớp khung thông minh không mất chữ:
+            # Cho phép tăng tốc tối đa 1.65x với atempo (bảo toàn cao độ F0, phát âm rõ từng chữ)
+            # Nếu câu ngắn (<= 2500ms), giới hạn 1.60x để đọc vừa vặn slot
+            effective_max_speed = 1.65 if target_slot_ms <= 3000 else max(1.40, max_speed)
             applied_speed = min(max(ratio, 1.02), effective_max_speed)
 
         # Normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
@@ -550,10 +550,14 @@ class CapCutService:
         """
         filters = []
         if abs(speed - 1.0) > 0.01:
-            s = max(0.5, min(2.0, float(speed)))
+            s = max(0.5, min(2.5, float(speed)))
             filters.append(f"atempo={s:.3f}")
 
-        filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
+        # Bảo vệ audio ngắn (< 3500ms) khỏi lỗi nuốt âm cuối của bộ đệm FFmpeg loudnorm
+        if raw_duration_ms and raw_duration_ms < 3500:
+            filters.append("volume=1.15,alimiter=limit=0.98")
+        else:
+            filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
 
         cmd = [
             FFMPEG_EXE,
@@ -618,11 +622,13 @@ class CapCutService:
         subprocess.run(cmd, capture_output=True, check=True, timeout=30)
 
     @staticmethod
-    def _run_edge_tts_fallback(text: str, voice: str, out_path: Path) -> None:
+    def _run_edge_tts_fallback(text: str, voice: str, out_path: Path, rate_percent: int = 0) -> None:
         import edge_tts
 
+        rate_str = f"+{rate_percent}%" if rate_percent >= 0 else f"{rate_percent}%"
+
         async def _save():
-            comm = edge_tts.Communicate(text, voice)
+            comm = edge_tts.Communicate(text, voice, rate=rate_str)
             await comm.save(str(out_path))
 
         asyncio.run(_save())

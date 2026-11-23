@@ -1,21 +1,20 @@
-﻿$WshShell = New-Object -ComObject WScript.Shell
+$WshShell = New-Object -ComObject WScript.Shell
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $ScriptDir) {
-    $ScriptDir = 'E:\Ryo_work\ver2\CineWeaveStudio_v1'
+    $ScriptDir = $PSScriptRoot
+}
+if (-not $ScriptDir) {
+    $ScriptDir = (Get-Location).Path
 }
 
-$Pythonw = Join-Path $ScriptDir "runtime\python\pythonw.exe"
-if (-not (Test-Path $Pythonw)) {
-    $Pythonw = Join-Path $ScriptDir "..\CineWeaveStudio_v1\runtime\python\pythonw.exe"
-}
+$VenvPythonw = Join-Path $ScriptDir "venv\Scripts\pythonw.exe"
+$RuntimePythonw = Join-Path $ScriptDir "runtime\python\pythonw.exe"
 $ControlPanel = Join-Path $ScriptDir "control_panel.py"
 $Icon = Join-Path $ScriptDir "cineweave.ico"
 
 $DesktopLocations = @(
     [System.Environment]::GetFolderPath('Desktop'),
-    "C:\Users\Public\Desktop",
-    "C:\Users\lehoa\OneDrive\Máy tính",
-    "C:\Users\lehoa\Desktop"
+    [System.Environment]::GetFolderPath('CommonDesktopDirectory')
 ) | Select-Object -Unique
 
 $Created = 0
@@ -24,8 +23,11 @@ foreach ($Desktop in $DesktopLocations) {
         try {
             $ShortcutPath = Join-Path $Desktop "CineWeave Studio.lnk"
             $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
-            if (Test-Path $Pythonw) {
-                $Shortcut.TargetPath = $Pythonw
+            if (Test-Path $VenvPythonw) {
+                $Shortcut.TargetPath = $VenvPythonw
+                $Shortcut.Arguments = "`"$ControlPanel`""
+            } elseif (Test-Path $RuntimePythonw) {
+                $Shortcut.TargetPath = $RuntimePythonw
                 $Shortcut.Arguments = "`"$ControlPanel`""
             } else {
                 $Shortcut.TargetPath = Join-Path $ScriptDir "CineWeave_Panel.bat"

@@ -1271,8 +1271,10 @@ function syncPlaybackLoop() {
     const duckRatio = audSettings.auto_ducking !== false ? (audSettings.ducking_ratio ?? 0.2) : 1.0;
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol * duckRatio));
   } else {
-    if (state.activeTtsCueId && (video.paused || !activeCue)) {
+    if (state.activeTtsCueId && video.paused) {
       ttsAudio.pause();
+      state.activeTtsCueId = null;
+    } else if (state.activeTtsCueId && !activeCue && (ttsAudio.ended || ttsAudio.currentTime >= (ttsAudio.duration || 1) - 0.08)) {
       state.activeTtsCueId = null;
     }
     video.volume = Math.max(0, Math.min(1.0, baseOrigVol));
@@ -1488,6 +1490,7 @@ function renderTimeline() {
     `;
     sClip.dataset.tlAction = "cue-move";
     sClip.dataset.idx = cIdx;
+    sClip.addEventListener("contextmenu", (e) => showTimelineContextMenu(e, "sub", cIdx));
     rowSub.appendChild(sClip);
 
     // CapCut TTS block with Ripple Scheduling (Zero Overlap Guaranteed)
@@ -1510,7 +1513,8 @@ function renderTimeline() {
       tClip.innerHTML = `<span>${statusIcon}${c.voice_type}${speedBadge}${volBadge}</span>`;
       tClip.dataset.tlAction = "tts-move";
       tClip.dataset.idx = cIdx;
-      rowTts.appendChild(tClip);
+      tClip.addEventListener("contextmenu", (e) => showTimelineContextMenu(e, "tts", cIdx));
+    rowTts.appendChild(tClip);
     }
   });
 
@@ -1789,6 +1793,10 @@ function setupTimelineInteractions() {
   el("btnTlSplitCue").addEventListener("click", splitSelectedCueAtPlayhead);
   el("btnTlMergeCue").addEventListener("click", mergeSelectedCueWithNext);
   el("btnTlDeleteCue").addEventListener("click", deleteSelectedTarget);
+  if (el("btnTlRippleDelete")) el("btnTlRippleDelete").addEventListener("click", rippleDeleteSelectedTarget);
+  if (el("btnTlTrimHead")) el("btnTlTrimHead").addEventListener("click", rippleTrimHeadAtPlayhead);
+  if (el("btnTlTrimTail")) el("btnTlTrimTail").addEventListener("click", rippleTrimTailAtPlayhead);
+  if (el("btnTlDeleteGap")) el("btnTlDeleteGap").addEventListener("click", deleteGapAtPlayhead);
 
   // Clear Entire Track Row (1-Click Delete Entire Row on Timeline)
   if (el("btnTlClearTrack")) {
@@ -1994,6 +2002,14 @@ function mergeSelectedCueWithNext() {
   showToast("Đã gộp với câu phụ đề kế tiếp!");
 }
 
+// ---------------------------------------------------------------------------
+// NLE DELETION & TIMELINE EDITING SUITE (LIFT, RIPPLE, TRIM, GAP, CONTEXT MENU)
+// ---------------------------------------------------------------------------
+
+function liftDeleteSelectedTarget() {
+  deleteSelectedTarget();
+}
+
 function deleteSelectedTarget() {
   if (!state.project) return;
   const targets = state.selectedTargets || [];
@@ -2004,7 +2020,6 @@ function deleteSelectedTarget() {
     let deletedTts = 0;
     let deletedBlur = 0;
 
-    // 1. Clear TTS audio for targets where track === "tts" (and not deleting the whole cue)
     const subIndicesToDelete = new Set(targets.filter((t) => t.track === "sub").map((t) => t.idx));
     targets
       .filter((t) => t.track === "tts" && !subIndicesToDelete.has(t.idx))
@@ -2018,7 +2033,6 @@ function deleteSelectedTarget() {
         }
       });
 
-    // 2. Delete Blur regions where track === "blur" (in descending order of index)
     const blurIndices = targets
       .filter((t) => t.track === "blur")
       .map((t) => t.idx)
@@ -2030,7 +2044,6 @@ function deleteSelectedTarget() {
       }
     });
 
-    // 3. Delete Subtitle cues where track === "sub" (in descending order of index)
     const subIndicesDesc = Array.from(subIndicesToDelete).sort((a, b) => b - a);
     subIndicesDesc.forEach((cIdx) => {
       if (state.project.cues && state.project.cues[cIdx]) {
@@ -2051,15 +2064,14 @@ function deleteSelectedTarget() {
 
     const parts = [];
     if (deletedSub) parts.push(`${deletedSub} câu phụ đề`);
-    if (deletedTts) parts.push(`${deletedTts} giọng đọc TTS (giữ nguyên chữ)`);
+    if (deletedTts) parts.push(`${deletedTts} giọng đọc TTS`);
     if (deletedBlur) parts.push(`${deletedBlur} vùng che Blur`);
     if (parts.length) {
-      showToast(`🗑️ Đã xoá: ${parts.join(", ")}! (Ctrl+Z để hoàn tác)`);
+      showToast(`🗑️ Lift Delete (Giữ chỗ): Đã xoá ${parts.join(", ")}!`);
     }
     return;
   }
 
-  // Fallback: if no explicit target in selectedTargets, delete selectedCueId
   if (!state.selectedCueId) return;
   const cues = state.project.cues || [];
   const idx = cues.findIndex((c) => c.id === state.selectedCueId);
@@ -2070,12 +2082,232 @@ function deleteSelectedTarget() {
   state.selectedCueId = cues[idx] ? cues[idx].id : cues[idx - 1] ? cues[idx - 1].id : null;
   renderAllViews();
   scheduleSaveProject();
-  showToast("Đã xoá câu phụ đề!");
+  showToast("🗑️ Lift Delete: Đã xoá câu phụ đề (để lại gap)!");
 }
+
+function rippleDeleteSelectedTarget() {
+  if (!state.project) return;
+  const cues = state.project.cues || [];
+  const idx = cues.findIndex((c) => c.id === state.selectedCueId);
+  if (idx === -1) {
+    showToast("Hãy chọn một câu phụ đề để xóa dồn (Ripple Delete)!", true);
+    return;
+  }
+  const cue = cues[idx];
+  const deltaT = Math.max(100, (cue.end_ms || 0) - (cue.start_ms || 0));
+  const deleteEnd = cue.end_ms;
+
+  pushUndoSnapshot();
+  cues.splice(idx, 1);
+
+  // Magnetic ripple: shift all subsequent cues forward
+  cues.forEach((c) => {
+    if (c.start_ms >= deleteEnd) {
+      c.start_ms = Math.max(0, c.start_ms - deltaT);
+      c.end_ms = Math.max(c.start_ms + 100, c.end_ms - deltaT);
+    }
+  });
+  cues.forEach((item, i) => (item.index = i + 1));
+
+  if (state.project.blur_regions) {
+    state.project.blur_regions.forEach((b) => {
+      if ((b.start_ms || 0) >= deleteEnd) {
+        b.start_ms = Math.max(0, b.start_ms - deltaT);
+        b.end_ms = Math.max(b.start_ms + 100, b.end_ms - deltaT);
+      }
+    });
+  }
+
+  state.selectedCueId = cues[idx] ? cues[idx].id : cues[idx - 1] ? cues[idx - 1].id : null;
+  state.selectedTargets = [];
+  renderAllViews();
+  scheduleSaveProject();
+  showToast(`🧲 Ripple Delete: Đã xóa và dồn timeline lùi lại -${deltaT}ms!`);
+}
+
+function rippleTrimHeadAtPlayhead() {
+  if (!state.project) return;
+  const curMs = Math.round((el("mainVideo").currentTime || 0) * 1000);
+  const cues = state.project.cues || [];
+  const idx = cues.findIndex((c) => c.id === state.selectedCueId || (curMs >= c.start_ms && curMs <= c.end_ms));
+  if (idx === -1) {
+    showToast("Hãy chọn câu phụ đề hoặc đặt Playhead vào câu cần cắt đầu (Q)!", true);
+    return;
+  }
+  const c = cues[idx];
+  if (curMs <= c.start_ms + 80 || curMs >= c.end_ms - 80) return;
+  pushUndoSnapshot();
+  const trimmedMs = curMs - c.start_ms;
+  c.start_ms = curMs;
+
+  // Ripple shift this cue and all subsequent cues
+  cues.slice(idx).forEach((item) => {
+    item.start_ms = Math.max(0, item.start_ms - trimmedMs);
+    item.end_ms = Math.max(item.start_ms + 100, item.end_ms - trimmedMs);
+  });
+  renderAllViews();
+  scheduleSaveProject();
+  showToast(`⏪ Ripple Trim Head (Q): Đã cắt đầu và dồn -${trimmedMs}ms!`);
+}
+
+function rippleTrimTailAtPlayhead() {
+  if (!state.project) return;
+  const curMs = Math.round((el("mainVideo").currentTime || 0) * 1000);
+  const cues = state.project.cues || [];
+  const idx = cues.findIndex((c) => c.id === state.selectedCueId || (curMs >= c.start_ms && curMs <= c.end_ms));
+  if (idx === -1) {
+    showToast("Hãy chọn câu phụ đề hoặc đặt Playhead vào câu cần cắt đuôi (W)!", true);
+    return;
+  }
+  const c = cues[idx];
+  if (curMs <= c.start_ms + 80 || curMs >= c.end_ms - 80) return;
+  pushUndoSnapshot();
+  const trimmedMs = c.end_ms - curMs;
+  c.end_ms = curMs;
+
+  // Ripple shift all subsequent cues
+  cues.slice(idx + 1).forEach((item) => {
+    item.start_ms = Math.max(0, item.start_ms - trimmedMs);
+    item.end_ms = Math.max(item.start_ms + 100, item.end_ms - trimmedMs);
+  });
+  renderAllViews();
+  scheduleSaveProject();
+  showToast(`⏩ Ripple Trim Tail (W): Đã cắt đuôi và dồn -${trimmedMs}ms!`);
+}
+
+function deleteGapAtPlayhead() {
+  if (!state.project) return;
+  const curMs = Math.round((el("mainVideo").currentTime || 0) * 1000);
+  const cues = state.project.cues || [];
+  for (let i = 0; i < cues.length - 1; i++) {
+    const cur = cues[i];
+    const nxt = cues[i + 1];
+    if (nxt.start_ms > cur.end_ms && curMs >= cur.end_ms && curMs <= nxt.start_ms) {
+      const gapMs = nxt.start_ms - cur.end_ms;
+      pushUndoSnapshot();
+      cues.slice(i + 1).forEach((item) => {
+        item.start_ms = Math.max(cur.end_ms, item.start_ms - gapMs);
+        item.end_ms = Math.max(item.start_ms + 100, item.end_ms - gapMs);
+      });
+      renderAllViews();
+      scheduleSaveProject();
+      showToast(`🧲 Đã xóa khoảng trống Gap (-${gapMs}ms)!`);
+      return;
+    }
+  }
+  showToast("Không có khoảng trống đen tại vị trí Playhead!", true);
+}
+
+function showTimelineContextMenu(e, targetType, targetIdx) {
+  if (e) e.preventDefault();
+  if (targetIdx !== null && targetIdx !== undefined && state.project && state.project.cues[targetIdx]) {
+    state.selectedCueId = state.project.cues[targetIdx].id;
+    if (typeof selectTimelineTarget === "function") {
+      selectTimelineTarget(targetType || "sub", targetIdx);
+    }
+  }
+  let menu = el("tlContextMenu");
+  if (!menu) {
+    menu = document.createElement("div");
+    menu.id = "tlContextMenu";
+    menu.className = "tl-context-menu";
+    document.body.appendChild(menu);
+  }
+  menu.innerHTML = `
+    <div class="tl-menu-item" onclick="splitSelectedCueAtPlayhead()"><span>✂️ Cắt tại Playhead</span><span style="opacity:0.6">S</span></div>
+    <div class="tl-menu-item" onclick="liftDeleteSelectedTarget()"><span>🗑️ Xóa giữ chỗ (Lift Delete)</span><span style="opacity:0.6">Del</span></div>
+    <div class="tl-menu-item" onclick="rippleDeleteSelectedTarget()"><span>🧲 Xóa dồn (Ripple Delete)</span><span style="opacity:0.6">Shift+Del</span></div>
+    <div class="tl-menu-separator"></div>
+    <div class="tl-menu-item" onclick="rippleTrimHeadAtPlayhead()"><span>⏪ Cắt đầu dồn (Trim Head)</span><span style="opacity:0.6">Q</span></div>
+    <div class="tl-menu-item" onclick="rippleTrimTailAtPlayhead()"><span>⏩ Cắt đuôi dồn (Trim Tail)</span><span style="opacity:0.6">W</span></div>
+    <div class="tl-menu-item" onclick="deleteGapAtPlayhead()"><span>🧲 Xóa khoảng trống Gap</span><span style="opacity:0.6">Auto</span></div>
+  `;
+  menu.style.display = "block";
+  const clickX = e ? e.clientX : window.innerWidth / 2;
+  const clickY = e ? e.clientY : window.innerHeight / 2;
+  menu.style.left = `${Math.min(window.innerWidth - 240, Math.max(10, clickX))}px`;
+  menu.style.top = `${Math.min(window.innerHeight - 260, Math.max(10, clickY))}px`;
+}
+window.addEventListener("click", () => {
+  const menu = el("tlContextMenu");
+  if (menu) menu.style.display = "none";
+});
+
 
 // ---------------------------------------------------------------------------
 // TOPBAR, WORKSPACES, PROGRESS CANCEL & AI PIPELINE ACTIONS
 // ---------------------------------------------------------------------------
+
+  // Live Video & Color Filter Adjustments (Realtime CSS + Export Sync)
+  const applyLiveVideoFilters = () => {
+    const video = el("mainVideo");
+    if (!video) return;
+    const b = parseInt(el("fxBrightness") ? el("fxBrightness").value : 100, 10);
+    const c = parseInt(el("fxContrast") ? el("fxContrast").value : 100, 10);
+    const s = parseInt(el("fxSaturation") ? el("fxSaturation").value : 100, 10);
+    if (el("lblFxBrightness")) el("lblFxBrightness").textContent = b;
+    if (el("lblFxContrast")) el("lblFxContrast").textContent = c;
+    if (el("lblFxSaturation")) el("lblFxSaturation").textContent = s;
+    video.style.filter = `brightness(${b}%) contrast(${c}%) saturate(${s}%)`;
+    if (state.project) {
+      if (!state.project.video_settings) state.project.video_settings = {};
+      state.project.video_settings.brightness = b / 100.0;
+      state.project.video_settings.contrast = c / 100.0;
+      state.project.video_settings.saturation = s / 100.0;
+      scheduleSaveProject();
+    }
+  };
+
+  ["fxBrightness", "fxContrast", "fxSaturation"].forEach((id) => {
+    if (el(id)) el(id).addEventListener("input", applyLiveVideoFilters);
+  });
+
+  if (el("btnResetVideoFx")) {
+    el("btnResetVideoFx").addEventListener("click", () => {
+      if (el("fxBrightness")) el("fxBrightness").value = 100;
+      if (el("fxContrast")) el("fxContrast").value = 100;
+      if (el("fxSaturation")) el("fxSaturation").value = 100;
+      applyLiveVideoFilters();
+      showToast("Đã đặt lại màu sắc video về mặc định!");
+    });
+  }
+
+  if (el("btnReverseSelectedClip")) {
+    el("btnReverseSelectedClip").addEventListener("click", () => {
+      if (!state.project) return;
+      const cues = state.project.cues || [];
+      const cue = cues.find((c) => c.id === state.selectedCueId);
+      if (!cue) {
+        showToast("Hãy chọn một câu/đoạn clip để đảo ngược (Reverse)!", true);
+        return;
+      }
+      pushUndoSnapshot();
+      cue.is_reversed = !cue.is_reversed;
+      renderTimeline();
+      scheduleSaveProject();
+      showToast(cue.is_reversed ? "⏪ Đã bật hiệu ứng Đảo Ngược (Reverse) cho clip!" : "Đã tắt hiệu ứng Đảo Ngược clip!");
+    });
+  }
+
+  // Fade In / Fade Out per clip
+  if (el("audioFadeIn")) {
+    el("audioFadeIn").addEventListener("input", (e) => {
+      const v = parseInt(e.target.value, 10);
+      if (el("lblFadeIn")) el("lblFadeIn").textContent = v;
+      const cue = (state.project && state.project.cues || []).find((c) => c.id === state.selectedCueId);
+      if (cue) { cue.fade_in_ms = v; scheduleSaveProject(); }
+    });
+  }
+  if (el("audioFadeOut")) {
+    el("audioFadeOut").addEventListener("input", (e) => {
+      const v = parseInt(e.target.value, 10);
+      if (el("lblFadeOut")) el("lblFadeOut").textContent = v;
+      const cue = (state.project && state.project.cues || []).find((c) => c.id === state.selectedCueId);
+      if (cue) { cue.fade_out_ms = v; scheduleSaveProject(); }
+    });
+  }
+
+
 function setupTopbarActions() {
   const video = el("mainVideo");
   video.addEventListener("timeupdate", syncPlaybackLoop);
@@ -3037,7 +3269,17 @@ function setupKeyboardShortcuts() {
       splitSelectedCueAtPlayhead();
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      deleteSelectedTarget();
+      if (e.shiftKey) {
+        rippleDeleteSelectedTarget();
+      } else {
+        deleteSelectedTarget();
+      }
+    } else if (e.key === "q" || e.key === "Q") {
+      e.preventDefault();
+      rippleTrimHeadAtPlayhead();
+    } else if (e.key === "w" || e.key === "W") {
+      e.preventDefault();
+      rippleTrimTailAtPlayhead();
     } else if (e.key === "[") {
       e.preventDefault();
       if (el("btnToggleLeftPane")) el("btnToggleLeftPane").click();

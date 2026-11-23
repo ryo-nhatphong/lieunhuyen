@@ -476,13 +476,13 @@
         </div>
       </div>
 
-      <!-- RIGHT TAB 3: UNIFIED AUDIO MIXER CONSOLE -->
+      <!-- RIGHT TAB 3: UNIFIED AUDIO & VIDEO FX CONSOLE -->
       <div class="tab-content" id="rtab-audio">
         <div class="cluster-box">
           <!-- Master Channels -->
           <div class="cluster-section">
             <div class="cluster-header">
-              <span>🎚️ Bộ Trộn Âm Tổng (Master Mixer)</span>
+              <span>🎚️ Bộ Trộn Âm Tổng (Master Audio Mixer)</span>
             </div>
             <div class="slider-row">
               <span class="field-label">🎬 Âm gốc phim: <b id="lblOrigVol">25</b>%</span>
@@ -500,10 +500,10 @@
 
           <div class="cluster-divider"></div>
 
-          <!-- Per-Clip Inspector -->
+          <!-- Per-Clip Inspector & Fade In/Out -->
           <div class="cluster-section">
             <div class="cluster-header">
-              <span>🎯 Khối Đang Chọn (Per-Clip)</span>
+              <span>🎯 Khối Đang Chọn (Per-Clip Audio & Fade)</span>
               <span class="cue-badge" id="lblSelectedClipBadge">Chưa chọn</span>
             </div>
             <div class="slider-row">
@@ -514,6 +514,37 @@
               <span class="field-label">Tốc độ đọc: <b id="lblSelectedCueSpeed">1.0</b>x</span>
               <input type="range" id="selectedCueSpeedRange" class="range-slider" min="0.7" max="2.0" step="0.05" value="1.0" />
             </div>
+            <div class="slider-row">
+              <span class="field-label">Fade In: <b id="lblFadeIn">0</b>ms</span>
+              <input type="range" id="audioFadeIn" class="range-slider" min="0" max="2000" step="100" value="0" />
+            </div>
+            <div class="slider-row">
+              <span class="field-label">Fade Out: <b id="lblFadeOut">0</b>ms</span>
+              <input type="range" id="audioFadeOut" class="range-slider" min="0" max="2000" step="100" value="0" />
+            </div>
+          </div>
+
+          <div class="cluster-divider"></div>
+
+          <!-- Video & Image FX: Brightness, Contrast, Saturation & Reverse -->
+          <div class="cluster-section">
+            <div class="cluster-header">
+              <span>🎨 Bộ Lọc Hình Ảnh / Video (Color FX)</span>
+              <button class="seg-btn" id="btnResetVideoFx" style="font-size:11px; padding:2px 8px;">Reset</button>
+            </div>
+            <div class="slider-row">
+              <span class="field-label">Độ sáng (Brightness): <b id="lblFxBrightness">100</b>%</span>
+              <input type="range" id="fxBrightness" class="range-slider" min="50" max="150" value="100" />
+            </div>
+            <div class="slider-row">
+              <span class="field-label">Độ tương phản (Contrast): <b id="lblFxContrast">100</b>%</span>
+              <input type="range" id="fxContrast" class="range-slider" min="50" max="150" value="100" />
+            </div>
+            <div class="slider-row">
+              <span class="field-label">Độ bão hòa (Saturation): <b id="lblFxSaturation">100</b>%</span>
+              <input type="range" id="fxSaturation" class="range-slider" min="0" max="200" value="100" />
+            </div>
+            <button class="seg-btn" id="btnReverseSelectedClip" style="width:100%; margin-top:8px; padding:7px; font-weight:600;">⏪ Đảo Ngược Đoạn Clip (Reverse)</button>
           </div>
 
           <div class="cluster-divider"></div>
@@ -533,7 +564,7 @@
             </div>
             <label class="chip-toggle" style="width:100%; justify-content:flex-start;">
               <input type="checkbox" id="chkVocalReduction" />
-              <span><b>Lọc giọng gốc:</b> Giảm tần số thoại Trung, giữ BGM</span>
+              <span><b>Lọc giọng gốc:</b> Giảm thoại Trung, giữ nhạc nền</span>
             </label>
           </div>
         </div>
@@ -552,7 +583,11 @@
           <button class="seg-btn" id="btnTlAddBlur" title="Thêm vùng làm mờ (Blur) mới tại vạch phát">🌫️ +Blur</button>
           <button class="seg-btn" id="btnTlSplitCue" title="Tách đôi khối đang chọn tại vạch phát (Phím S)">✂️ Tách (S)</button>
           <button class="seg-btn" id="btnTlMergeCue" title="Gộp câu đang chọn với câu kế tiếp">🔗 Gộp Kế</button>
-          <button class="seg-btn seg-danger" id="btnTlDeleteCue" title="Xoá mục tiêu đang chọn (Phím Delete)">🗑️ Xoá</button>
+          <button class="seg-btn seg-danger" id="btnTlDeleteCue" title="Xoá giữ chỗ (Phím Delete)">🗑️ Xoá</button>
+          <button class="seg-btn" id="btnTlRippleDelete" title="Xoá dồn Timeline (Phím Shift+Delete)">🧲 Xoá Dồn</button>
+          <button class="seg-btn" id="btnTlTrimHead" title="Cắt đầu dồn (Phím Q)">⏪ Q</button>
+          <button class="seg-btn" id="btnTlTrimTail" title="Cắt đuôi dồn (Phím W)">⏩ W</button>
+          <button class="seg-btn" id="btnTlDeleteGap" title="Xoá khoảng trống đen Gap">🧲 Gap</button>
         </div>
 
         <div class="segmented-group">
