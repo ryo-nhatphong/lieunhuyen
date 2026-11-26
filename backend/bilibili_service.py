@@ -1,7 +1,145 @@
+import concurrent.futures
 import re
+import threading
+import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
+from requests.adapters import HTTPAdapter
+
+
+def _build_pooled_session(
+    headers: Dict[str, str],
+    pool_size: int = 32,
+    cookiejar: Any = None,
+) -> requests.Session:
+    sess = requests.Session()
+    adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+    sess.mount("https://", adapter)
+    sess.mount("http://", adapter)
+    sess.headers.update(headers)
+    if cookiejar is not None:
+        try:
+            sess.cookies = cookiejar
+        except Exception:
+            pass
+    return sess
+
+
+def probe_range_total(session: requests.Session, url: str) -> Optional[int]:
+    try:
+        with session.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=12) as resp:
+            if resp.status_code != 206:
+                return None
+            cr = resp.headers.get("Content-Range", "")
+            m = re.search(r"/(\d+)$", cr)
+            return int(m.group(1)) if m else None
+    except Exception:
+        return None
+
+
+def parallel_range_download(
+    url: str,
+    headers: Dict[str, str],
+    output_path: Path,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    max_workers: int = 16,
+    part_size: int = 4 * 1024 * 1024,
+    label: str = "đa luồng",
+    cookiejar: Any = None,
+) -> bool:
+    """
+    Download any direct HTTP/HTTPS file using pooled multi-threaded HTTP Range requests.
+    Returns True if downloaded via Range or single-stream, False if Range wasn't supported and caller prefers fallback.
+    """
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    workers = max(1, min(32, int(max_workers or 16)))
+    sess = _build_pooled_session(headers, pool_size=max(32, workers * 2), cookiejar=cookiejar)
+    t0 = time.time()
+
+    def _report(done_bytes: int, total_bytes: int) -> None:
+        if total_bytes > 0 and progress_callback:
+            pct = 15 + int((done_bytes / total_bytes) * 73)
+            mb_done = done_bytes / (1024 * 1024)
+            mb_tot = total_bytes / (1024 * 1024)
+            elapsed = max(0.15, time.time() - t0)
+            spd_mb = (done_bytes / (1024 * 1024)) / elapsed
+            progress_callback(
+                min(90, pct),
+                100,
+                f"⚡ Tải nhanh ({label} · {workers} luồng): {mb_done:.1f} / {mb_tot:.1f} MB ({spd_mb:.1f} MB/s)",
+            )
+
+    total_bytes = probe_range_total(sess, url)
+    if not total_bytes or total_bytes < 1024 * 1024:
+        # Fallback single pooled stream if small (<1MB) or server ignores Range 206
+        with sess.get(url, stream=True, timeout=60) as dl:
+            dl.raise_for_status()
+            tot = int(dl.headers.get("Content-Length") or 0)
+            done = 0
+            with output_path.open("wb") as f:
+                for chunk in dl.iter_content(chunk_size=262144):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    done += len(chunk)
+                    if tot:
+                        _report(done, tot)
+        return True
+
+    ranges: List[Tuple[int, int]] = []
+    offset = 0
+    while offset < total_bytes:
+        end = min(total_bytes - 1, offset + part_size - 1)
+        ranges.append((offset, end))
+        offset = end + 1
+
+    with output_path.open("wb") as f:
+        f.truncate(total_bytes)
+
+    lock = threading.Lock()
+    downloaded = 0
+    last_report = 0
+
+    def _fetch_part(byte_range: Tuple[int, int]) -> None:
+        nonlocal downloaded, last_report
+        start, end = byte_range
+        cursor = start
+        for attempt in range(4):
+            try:
+                with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=30) as resp:
+                    if resp.status_code != 206:
+                        resp.raise_for_status()
+                        raise RuntimeError(f"Expected 206 Partial Content, got {resp.status_code}")
+                    with output_path.open("r+b") as fh:
+                        for block in resp.iter_content(chunk_size=262144):
+                            if not block:
+                                continue
+                            remain = end - cursor + 1
+                            if remain <= 0:
+                                break
+                            if len(block) > remain:
+                                block = block[:remain]
+                            with lock:
+                                fh.seek(cursor)
+                                fh.write(block)
+                                cursor += len(block)
+                                downloaded += len(block)
+                                if downloaded - last_report >= 512 * 1024 or downloaded >= total_bytes:
+                                    last_report = downloaded
+                                    _report(downloaded, total_bytes)
+                if cursor > end:
+                    return
+            except Exception:
+                if attempt == 3:
+                    raise
+                time.sleep(0.35 * (attempt + 1))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_fetch_part, r) for r in ranges]
+        for fut in concurrent.futures.as_completed(futures):
+            fut.result()
+    return True
 
 
 class BilibiliService:
@@ -167,25 +305,7 @@ class BilibiliService:
             raise RuntimeError("Không lấy được luồng MP4 trực tiếp từ Bilibili playurl API.")
 
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
-        with requests.get(cdn_url, headers=headers, stream=True, timeout=60) as dl:
-            dl.raise_for_status()
-            total_bytes = int(dl.headers.get("Content-Length") or 0)
-            downloaded = 0
-            with output_mp4.open("wb") as f:
-                for chunk in dl.iter_content(chunk_size=131072):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total_bytes > 0 and progress_callback:
-                        pct = 20 + int((downloaded / total_bytes) * 70)
-                        mb_done = downloaded / (1024 * 1024)
-                        mb_tot = total_bytes / (1024 * 1024)
-                        progress_callback(
-                            min(92, pct),
-                            100,
-                            f"⬇️ Đang tải Bilibili MP4: {mb_done:.1f} / {mb_tot:.1f} MB...",
-                        )
+        self._download_fast(cdn_url, headers, output_mp4, progress_callback)
 
         return {
             "bvid": bvid,
@@ -196,6 +316,75 @@ class BilibiliService:
             "cc_cues": cc_cues,
             "video_path": output_mp4,
         }
+
+    def _report_download_progress(
+        self,
+        downloaded: int,
+        total_bytes: int,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+    ) -> None:
+        if total_bytes > 0 and progress_callback:
+            pct = 20 + int((downloaded / total_bytes) * 70)
+            mb_done = downloaded / (1024 * 1024)
+            mb_tot = total_bytes / (1024 * 1024)
+            progress_callback(
+                min(92, pct),
+                100,
+                f"⚡ Đang tải Bilibili đa luồng: {mb_done:.1f} / {mb_tot:.1f} MB...",
+            )
+
+    def _probe_range_total(self, url: str, headers: Dict[str, str]) -> Optional[int]:
+        try:
+            probe_headers = {**headers, "Range": "bytes=0-0"}
+            with requests.get(url, headers=probe_headers, stream=True, timeout=12) as resp:
+                if resp.status_code != 206:
+                    return None
+                cr = resp.headers.get("Content-Range", "")
+                m = re.search(r"/(\d+)$", cr)
+                return int(m.group(1)) if m else None
+        except Exception:
+            return None
+
+    def _download_single_stream(
+        self,
+        url: str,
+        headers: Dict[str, str],
+        output_mp4: Path,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+    ) -> None:
+        with requests.get(url, headers=headers, stream=True, timeout=60) as dl:
+            dl.raise_for_status()
+            total_bytes = int(dl.headers.get("Content-Length") or 0)
+            downloaded = 0
+            with output_mp4.open("wb") as f:
+                for chunk in dl.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    f.write(chunk)
+                    downloaded += len(chunk)
+                    self._report_download_progress(downloaded, total_bytes, progress_callback)
+
+    def _download_fast(
+        self,
+        url: str,
+        headers: Dict[str, str],
+        output_mp4: Path,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+        max_workers: int = 16,
+        part_size: int = 4 * 1024 * 1024,
+    ) -> None:
+        try:
+            parallel_range_download(
+                url=url,
+                headers=headers,
+                output_path=output_mp4,
+                progress_callback=progress_callback,
+                max_workers=max_workers,
+                part_size=part_size,
+                label="Bilibili",
+            )
+        except Exception:
+            self._download_single_stream(url, headers, output_mp4, progress_callback)
 
 
 bili_svc = BilibiliService()

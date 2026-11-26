@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import shutil
 import subprocess
 import textwrap
@@ -5,6 +6,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from backend.config import FFMPEG_EXE, FONTS_DIR
@@ -69,6 +71,64 @@ def ms_to_ass_time(ms: int) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def _ass_rounded_rect_path(w: float, h: float, r: float) -> str:
+    """Build an ASS \\p1 Bezier path for a rounded rectangle of size w x h."""
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    if r <= 0.5:
+        return f"m 0 0 l {w:.1f} 0 {w:.1f} {h:.1f} 0 {h:.1f}"
+    k = 0.55228475 * r
+    return (
+        f"m {r:.1f} 0 "
+        f"l {w - r:.1f} 0 "
+        f"b {w - r + k:.1f} 0 {w:.1f} {r - k:.1f} {w:.1f} {r:.1f} "
+        f"l {w:.1f} {h - r:.1f} "
+        f"b {w:.1f} {h - r + k:.1f} {w - r + k:.1f} {h:.1f} {w - r:.1f} {h:.1f} "
+        f"l {r:.1f} {h:.1f} "
+        f"b {r - k:.1f} {h:.1f} 0 {h - r + k:.1f} 0 {h - r:.1f} "
+        f"l 0 {r:.1f} "
+        f"b 0 {r - k:.1f} {r - k:.1f} 0 {r:.1f} 0"
+    )
+
+
+def _estimate_ass_text_box(
+    lines: List[str],
+    font_family: str,
+    px_size: int,
+    letter_spacing: float,
+    line_height: float,
+    sec_lines: Optional[List[str]] = None,
+    sec_px_size: int = 16,
+) -> Tuple[float, float]:
+    """Estimate rendered text block width and height in PlayRes pixels."""
+    pil_font = _load_pil_font(font_family, px_size) if "_load_pil_font" in globals() else None
+    max_w = 0.0
+    for ln in lines:
+        if pil_font is not None:
+            bbox = pil_font.getbbox(ln)
+            w = float(bbox[2] - bbox[0])
+        else:
+            w = float(len(ln)) * px_size * 0.56
+        if letter_spacing and len(ln) > 1:
+            w += letter_spacing * (len(ln) - 1)
+        max_w = max(max_w, w)
+
+    total_h = len(lines) * (px_size * line_height)
+    if sec_lines:
+        sec_font = _load_pil_font(font_family, sec_px_size) if "_load_pil_font" in globals() else None
+        for ln in sec_lines:
+            if sec_font is not None:
+                bbox = sec_font.getbbox(ln)
+                w = float(bbox[2] - bbox[0])
+            else:
+                w = float(len(ln)) * sec_px_size * 0.56
+            if letter_spacing and len(ln) > 1:
+                w += letter_spacing * (len(ln) - 1)
+            max_w = max(max_w, w)
+        total_h += len(sec_lines) * (sec_px_size * line_height) + px_size * 0.15
+
+    return max(20.0, max_w), max(16.0, total_h)
+
+
 def write_ass_subtitles_for_long_video(
     ass_path: Path,
     cues: List[Dict[str, Any]],
@@ -78,26 +138,81 @@ def write_ass_subtitles_for_long_video(
     offset_ms: int = 0,
 ) -> Path:
     """
-    Generate a high-speed SubStation Alpha (.ass) file supporting 100,000+ subtitle lines
-    for 60+ hour videos without hitting Windows CLI argument limits.
+    Generate a SubStation Alpha (.ass) file supporting CapCut-style typography,
+    per-cue style_override, Hex->ABGR color conversion, and \\p1 rounded-corner boxes.
     """
-    font_family = style.get("font_family", "Segoe UI")
-    base_size = int(style.get("font_size", 44))
     scale_factor = max(0.45, vh / 1080.0) if vw >= vh else max(0.5, vw / 1080.0)
-    px_size = max(18, int(round(base_size * scale_factor)))
-    sec_px_size = max(14, int(round(px_size * 0.72)))
 
-    prim_col = hex_to_ass_color(style.get("text_color", "#FFFFFF"), 1.0)
-    sec_col_tag = hex_to_ass_color(style.get("secondary_color", "#FFD54F"), 0.95)
-    out_col = hex_to_ass_color(style.get("stroke_color", "#000000"), 1.0)
-    bg_opacity = float(style.get("bg_opacity", 0.65))
-    back_col = hex_to_ass_color(style.get("bg_color", "#090D16"), bg_opacity)
-    stroke_w = max(1, int(round(float(style.get("stroke_width", 3)) * scale_factor)))
-    border_style = 3 if bg_opacity > 0.15 else 1
+    def _normalize_style_dict(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        if not raw:
+            return {}
+        d = dict(raw)
+        alias_map = {
+            "displayMode": "display_mode",
+            "fontFamily": "font_family",
+            "fontSize": "font_size_pct",
+            "fontWeight": "font_weight",
+            "textTransform": "text_transform",
+            "letterSpacing": "letter_spacing",
+            "lineHeight": "line_height",
+            "textAlign": "text_align",
+            "color": "text_color",
+            "secondaryColor": "secondary_color",
+            "strokeEnabled": "stroke_enabled",
+            "strokeColor": "stroke_color",
+            "strokeWidth": "stroke_width",
+            "bgEnabled": "bg_enabled",
+            "bgColor": "bg_color",
+            "bgOpacity": "bg_opacity",
+            "bgPaddingX": "bg_padding_x",
+            "bgPaddingY": "bg_padding_y",
+            "bgBorderRadius": "bg_border_radius",
+            "shadowEnabled": "shadow_enabled",
+            "shadowColor": "shadow_color",
+            "shadowOpacity": "shadow_opacity",
+            "shadowBlur": "shadow_blur",
+            "posX": "pos_x_pct",
+            "posY": "pos_y_pct",
+        }
+        for camel, snake in alias_map.items():
+            if camel in d and d[camel] is not None and snake not in d:
+                d[snake] = d[camel]
+        for op_key in ("opacity", "bg_opacity", "shadow_opacity"):
+            if op_key in d and d[op_key] is not None:
+                val = float(d[op_key])
+                d[op_key] = val / 100.0 if val > 1.0 else val
+        return d
 
-    pos_x = int(round((float(style.get("pos_x_pct", 50.0)) / 100.0) * vw))
-    pos_y = int(round((float(style.get("pos_y_pct", 84.0)) / 100.0) * vh))
-    display_mode = style.get("display_mode", "vi")
+    def _resolve_style(base: Dict[str, Any], override: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        norm_base = _normalize_style_dict(base)
+        if not override:
+            return norm_base
+        norm_ov = _normalize_style_dict(override)
+        merged = dict(norm_base)
+        for k, v in norm_ov.items():
+            if v is not None:
+                merged[k] = v
+        return merged
+
+    style = _resolve_style(style, None)
+
+    def _px_font_for(st: Dict[str, Any]) -> int:
+        if "font_size_pct" in st and st["font_size_pct"] is not None:
+            raw = (float(st["font_size_pct"]) / 100.0) * vh
+        else:
+            raw = float(st.get("font_size", 44)) * scale_factor
+        return max(14, int(round(raw * float(st.get("scale", 1.0)))))
+
+    def_font = style.get("font_family", "Segoe UI")
+    def_px = _px_font_for(style)
+    def_prim = hex_to_ass_color(style.get("text_color", "#FFFFFF"), float(style.get("opacity", 1.0)))
+    def_out = hex_to_ass_color(style.get("stroke_color", "#000000"), float(style.get("opacity", 1.0)))
+    def_shad = hex_to_ass_color(style.get("shadow_color", "#000000"), float(style.get("shadow_opacity", 0.65)))
+    def_bold = -1 if style.get("font_weight", "bold") == "bold" else 0
+    def_italic = -1 if style.get("italic") else 0
+    def_under = -1 if style.get("underline") else 0
+    def_bord = max(0.0, float(style.get("stroke_width", 3)) * scale_factor) if style.get("stroke_enabled", True) else 0.0
+    def_shad_d = max(0.0, float(style.get("shadow_blur", 4)) * 0.35 * scale_factor) if style.get("shadow_enabled", True) else 0.0
 
     header = f"""[Script Info]
 ScriptType: v4.00+
@@ -108,18 +223,23 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_family},{px_size},{prim_col},{prim_col},{out_col},{back_col},-1,0,0,0,100,100,0,0,{border_style},{stroke_w},1,5,30,30,30,1
+Style: Default,{def_font},{def_px},{def_prim},{def_prim},{def_out},{def_shad},{def_bold},{def_italic},{def_under},0,100,100,0,0,1,{def_bord:.1f},{def_shad_d:.1f},5,30,30,30,1
+Style: BgBox,Arial,20,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    events = []
+    events: List[str] = []
     for c in cues:
         s_ms = max(0, int(c.get("start_ms", 0)) - offset_ms)
         e_ms = max(s_ms + 100, int(c.get("end_ms", 0)) - offset_ms)
-        vi_txt = (c.get("translated_text") or "").strip().replace("\n", "\\N")
-        zh_txt = (c.get("source_text") or "").strip().replace("\n", "\\N")
+        st = _resolve_style(style, c.get("style_override"))
+        display_mode = st.get("display_mode", "vi")
+        if display_mode == "hidden":
+            continue
 
+        vi_txt = (c.get("translated_text") or "").strip()
+        zh_txt = (c.get("source_text") or "").strip()
         if display_mode == "vi":
             main_t, sec_t = (vi_txt or zh_txt), ""
         elif display_mode == "bilingual":
@@ -130,13 +250,91 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         if not main_t:
             continue
 
+        if st.get("text_transform") == "uppercase":
+            main_t = main_t.upper()
+            if sec_t:
+                sec_t = sec_t.upper()
+
+        font_family = st.get("font_family", "Segoe UI")
+        px_size = _px_font_for(st)
+        sec_px_size = max(12, int(round(px_size * 0.78)))
+        text_op = float(st.get("opacity", 1.0))
+        prim_col = hex_to_ass_color(st.get("text_color", "#FFFFFF"), text_op)
+        sec_col = hex_to_ass_color(st.get("secondary_color", "#FFD54F"), text_op)
+        out_col = hex_to_ass_color(st.get("stroke_color", "#000000"), text_op)
+        shad_col = hex_to_ass_color(st.get("shadow_color", "#000000"), float(st.get("shadow_opacity", 0.65)))
+
+        bold_tag = 1 if st.get("font_weight", "bold") == "bold" else 0
+        italic_tag = 1 if st.get("italic") else 0
+        under_tag = 1 if st.get("underline") else 0
+        spacing = float(st.get("letter_spacing", 0.0)) * scale_factor
+        line_h = float(st.get("line_height", 1.25))
+        stroke_w = (
+            max(0.0, float(st.get("stroke_width", 3)) * scale_factor)
+            if st.get("stroke_enabled", True)
+            else 0.0
+        )
+        shad_d = (
+            max(0.0, float(st.get("shadow_blur", 4)) * 0.35 * scale_factor)
+            if st.get("shadow_enabled", True)
+            else 0.0
+        )
+
+        align_mode = st.get("text_align", "center")
+        an_code = 4 if align_mode == "left" else (6 if align_mode == "right" else 5)
+        pos_x = int(round((float(st.get("pos_x_pct", 50.0)) / 100.0) * vw))
+        pos_y = int(round((float(st.get("pos_y_pct", 84.0)) / 100.0) * vh))
+
+        start_str = ms_to_ass_time(s_ms)
+        end_str = ms_to_ass_time(e_ms)
+
+        # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing
+        bg_enabled = bool(st.get("bg_enabled", True))
+        bg_opacity = float(st.get("bg_opacity", 0.65))
+        if bg_enabled and bg_opacity > 0.01:
+            main_lines = [ln for ln in main_t.splitlines() if ln.strip()] or [main_t]
+            sec_lines = [ln for ln in sec_t.splitlines() if ln.strip()] if sec_t else []
+            text_w, text_h = _estimate_ass_text_box(
+                main_lines, font_family, px_size, spacing, line_h, sec_lines, sec_px_size
+            )
+            pad_x = float(st.get("bg_padding_x", 16)) * scale_factor * float(st.get("scale", 1.0))
+            pad_y = float(st.get("bg_padding_y", 8)) * scale_factor * float(st.get("scale", 1.0))
+            radius = float(st.get("bg_border_radius", 10)) * scale_factor * float(st.get("scale", 1.0))
+            box_w = text_w + pad_x * 2.0
+            box_h = text_h + pad_y * 2.0
+            if align_mode == "left":
+                box_left = float(pos_x) - pad_x
+            elif align_mode == "right":
+                box_left = float(pos_x) - box_w + pad_x
+            else:
+                box_left = float(pos_x) - box_w / 2.0
+            box_top = float(pos_y) - box_h / 2.0
+
+            bg_ass = hex_to_ass_color(st.get("bg_color", "#090D16"), bg_opacity)
+            bg_alpha = bg_ass[:4]
+            bg_bgr = "&H" + bg_ass[4:]
+            path_cmd = _ass_rounded_rect_path(box_w, box_h, radius)
+            events.append(
+                f"Dialogue: 0,{start_str},{end_str},BgBox,,0,0,0,,"
+                f"{{\\an7\\pos({box_left:.1f},{box_top:.1f})\\1c{bg_bgr}\\1a{bg_alpha}\\bord0\\shad0\\p1}}{path_cmd}{{\\p0}}"
+            )
+
+        # Layer 1: Styled Subtitle Text
+        tags = (
+            f"\\an{an_code}\\pos({pos_x},{pos_y})"
+            f"\\fn{font_family}\\fs{px_size}\\b{bold_tag}\\i{italic_tag}\\u{under_tag}"
+            f"\\fsp{spacing:.1f}\\1c{prim_col}\\3c{out_col}\\4c{shad_col}"
+            f"\\bord{stroke_w:.1f}\\shad{shad_d:.1f}"
+        )
+        main_ass = main_t.replace("\n", "\\N")
         if sec_t:
-            dialogue_txt = f"{{\\pos({pos_x},{pos_y})}}{main_t}\\N{{\\fs{sec_px_size}\\c{sec_col_tag}}}{sec_t}"
+            sec_ass = sec_t.replace("\n", "\\N")
+            dialogue_txt = f"{{{tags}}}{main_ass}\\N{{\\fs{sec_px_size}\\1c{sec_col}}}{sec_ass}"
         else:
-            dialogue_txt = f"{{\\pos({pos_x},{pos_y})}}{main_t}"
+            dialogue_txt = f"{{{tags}}}{main_ass}"
 
         events.append(
-            f"Dialogue: 0,{ms_to_ass_time(s_ms)},{ms_to_ass_time(e_ms)},Default,,0,0,0,,{dialogue_txt}"
+            f"Dialogue: 1,{start_str},{end_str},Default,,0,0,0,,{dialogue_txt}"
         )
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8-sig")
@@ -324,6 +522,33 @@ def _merge_ducking_intervals(
     return merged
 
 
+def _decode_tts_pcm(tts_abs: Path, volume: float) -> np.ndarray:
+    cmd = [
+        FFMPEG_EXE,
+        "-nostdin",
+        "-v",
+        "error",
+        "-i",
+        str(tts_abs),
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ar",
+        "24000",
+        "-ac",
+        "1",
+        "pipe:1",
+    ]
+    res = subprocess.run(cmd, capture_output=True, timeout=30)
+    if res.returncode != 0 or not res.stdout:
+        return np.empty(0, dtype=np.int32)
+    samples = np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32)
+    if abs(volume - 1.0) > 0.01:
+        samples *= volume
+    return np.rint(samples).astype(np.int32)
+
+
 def _build_timeline_narration_track(
     project_dir: Path,
     cues: List[Dict[str, Any]],
@@ -333,20 +558,17 @@ def _build_timeline_narration_track(
 ) -> Optional[Path]:
     """
     Assemble all dialogue cues on a unified timeline narration track with consistent volume.
-    Automatically batches long subtitle lists (hundreds of cues) in submixes so Windows CLI limits are never exceeded.
+    Decodes each TTS file in parallel to 24kHz mono PCM and mixes directly into a disk-backed
+    int32 memmap buffer so 3,000+ cues / multi-hour movies finish in seconds without OOM or CLI limits.
     """
     valid = [c for c in cues if c.get("tts_file") and (project_dir / c["tts_file"]).exists()]
     if not valid:
         return None
 
-    # Anchor-Leash Ripple Scheduling:
-    # 1. Nếu câu trước đã kết thúc (orig_start >= cur_playhead_ms): Bắt đầu đúng mốc orig_start (Drift = 0).
-    # 2. Nếu câu trước còn đang đọc: Giới hạn độ trôi (MAX_DRIFT_MS = 350ms) so với mốc bắt đầu của nhân vật.
-    #    Tuyệt đối không đẩy câu sau trôi dạt 2-3s làm lệch cảnh phim và khẩu hình!
-    #    Hai câu được phép gối nhẹ âm đuôi 100-200ms rất tự nhiên trong phim thuyết minh.
+    # Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350)
     MAX_DRIFT_MS = 350
     cur_playhead_ms = 0
-    scheduled_timings: List[Tuple[int, int]] = []
+    scheduled_items: List[Tuple[Path, int, float]] = []
     for c in valid:
         orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
         if orig_start >= cur_playhead_ms:
@@ -354,90 +576,87 @@ def _build_timeline_narration_track(
         else:
             sched_start = min(orig_start + MAX_DRIFT_MS, cur_playhead_ms + 25)
         c_dur = int(c.get("tts_duration_ms") or 0)
-        scheduled_timings.append((sched_start, c_dur))
         cur_playhead_ms = sched_start + c_dur
+        scheduled_items.append((project_dir / c["tts_file"], sched_start, float(c.get("volume", 1.0))))
 
+    sample_rate = 24000
+    total_samples = max(sample_rate, int(round(total_dur_sec * sample_rate)))
+    mix_pcm = temp_dir / "tts_mix_i32.pcm"
+    s16_pcm = temp_dir / "tts_master_s16.pcm"
     out_master = temp_dir / "tts_narration_master.m4a"
-    chunk_size = 25
-    chunks = [valid[i : i + chunk_size] for i in range(0, len(valid), chunk_size)]
-    submix_paths = []
 
-    for b_idx, batch in enumerate(chunks):
-        submix_file = temp_dir / f"tts_submix_{b_idx}.m4a"
-        inputs: List[str] = []
-        filter_parts: List[str] = []
-        labels: List[str] = []
-        for i, c in enumerate(batch):
-            overall_idx = b_idx * chunk_size + i
-            sched_start, c_dur = scheduled_timings[overall_idx]
-            tts_abs = project_dir / c["tts_file"]
-            inputs.extend(["-i", str(tts_abs)])
-            delay_ms = sched_start
-            cue_vol = float(c.get("volume", 1.0))
-            lbl = f"[cue_{i}]"
-            
-            cue_filters = [f"volume={cue_vol:.3f}", f"adelay={delay_ms}|{delay_ms}"]
-            filter_parts.append(f"[{i}:a]{','.join(cue_filters)}{lbl}")
-            labels.append(lbl)
+    mix_buf = np.memmap(mix_pcm, dtype=np.int32, mode="w+", shape=(total_samples,))
+    try:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            fut_map = {
+                pool.submit(_decode_tts_pcm, tts_abs, vol): sched_ms
+                for tts_abs, sched_ms, vol in scheduled_items
+            }
+            for fut in as_completed(fut_map):
+                sched_ms = fut_map[fut]
+                pcm = fut.result()
+                if pcm.size == 0:
+                    continue
+                start_idx = max(0, int(round((sched_ms / 1000.0) * sample_rate)))
+                if start_idx >= total_samples:
+                    continue
+                end_idx = min(total_samples, start_idx + pcm.size)
+                mix_buf[start_idx:end_idx] += pcm[: end_idx - start_idx]
 
-        if len(labels) > 1:
-            filter_parts.append(
-                f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:dropout_transition=0:normalize=0[a_sub]"
-            )
-        else:
-            filter_parts.append(f"{labels[0]}acopy[a_sub]")
+        mix_buf.flush()
+        chunk_samples = 4_000_000
+        with s16_pcm.open("wb") as out_f:
+            for pos in range(0, total_samples, chunk_samples):
+                sl = mix_buf[pos : min(total_samples, pos + chunk_samples)]
+                out_f.write(np.clip(sl, -32768, 32767).astype(np.int16).tobytes())
+    finally:
+        try:
+            if getattr(mix_buf, "_mmap", None) is not None:
+                mix_buf._mmap.close()
+        except Exception:
+            pass
+        del mix_buf
+        try:
+            mix_pcm.unlink(missing_ok=True)
+        except Exception:
+            pass
 
-        cmd = [
-            FFMPEG_EXE,
-            "-y",
-            *inputs,
-            "-filter_complex",
-            ";".join(filter_parts),
-            "-map",
-            "[a_sub]",
-            "-t",
-            f"{total_dur_sec:.3f}",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            str(submix_file),
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if res.returncode == 0 and submix_file.exists():
-            submix_paths.append(submix_file)
-
-    if not submix_paths:
-        return None
-
-    if len(submix_paths) == 1:
-        return submix_paths[0]
-
-    # Mix submixes together
-    mix_cmd = [FFMPEG_EXE, "-y"]
-    for sp in submix_paths:
-        mix_cmd.extend(["-i", str(sp)])
-    sub_labels = [f"[{i}:a]" for i in range(len(submix_paths))]
-    amix_filter = f"{''.join(sub_labels)}amix=inputs={len(submix_paths)}:duration=longest:dropout_transition=0:normalize=0[a_all]"
-    mix_cmd.extend(
-        [
-            "-filter_complex",
-            amix_filter,
-            "-map",
-            "[a_all]",
-            "-t",
-            f"{total_dur_sec:.3f}",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            str(out_master),
-        ]
-    )
-    res = subprocess.run(mix_cmd, capture_output=True, text=True, timeout=180)
+    enc_cmd = [
+        FFMPEG_EXE,
+        "-y",
+        "-nostdin",
+        "-f",
+        "s16le",
+        "-ar",
+        str(sample_rate),
+        "-ac",
+        "1",
+        "-i",
+        str(s16_pcm),
+        "-t",
+        f"{total_dur_sec:.3f}",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        str(out_master),
+    ]
+    res = subprocess.run(enc_cmd, capture_output=True, text=True, timeout=300)
+    s16_pcm.unlink(missing_ok=True)
     if res.returncode == 0 and out_master.exists():
         return out_master
-    return submix_paths[0]
+    return None
+
+
+def _resolve_custom_export_dest(custom_output_path: str, default_filename: str) -> Path:
+    """Normalize user-supplied export path (supports folder path, missing .mp4 ext, or full file path)."""
+    raw = (custom_output_path or "").strip()
+    dest = Path(raw)
+    if raw.endswith(("/", "\\")) or (dest.exists() and dest.is_dir()):
+        return dest / default_filename
+    if dest.suffix.lower() not in (".mp4", ".mkv", ".mov", ".avi"):
+        return dest.with_suffix(".mp4")
+    return dest
 
 
 def export_project_video(
@@ -448,16 +667,51 @@ def export_project_video(
     start_sec: Optional[float] = None,
     end_sec: Optional[float] = None,
     fast_softsub: bool = False,
-    quality_mode: str = "original_crf16",  # "original_crf16" (Hardsub + Original Quality), "original_stream_copy" (500x Lossless Copy)
+    quality_mode: str = "original_crf16",
+    custom_output_path: Optional[str] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
+) -> Dict[str, Any]:
+    """Assemble MP4 and always clean up temporary render artifacts."""
+    trash_temp = Path("F:/Trash/Temp")
+    if trash_temp.exists() or Path("F:/Trash").exists():
+        trash_temp.mkdir(parents=True, exist_ok=True)
+        temp_dir = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
+    else:
+        temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}"
+    temp_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        return _export_project_video_impl(
+            project=project,
+            project_dir=project_dir,
+            output_mp4=output_mp4,
+            temp_dir=temp_dir,
+            preview_seconds=preview_seconds,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            fast_softsub=fast_softsub,
+            quality_mode=quality_mode,
+            custom_output_path=custom_output_path,
+            progress_callback=progress_callback,
+        )
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _export_project_video_impl(
+    project: Dict[str, Any],
+    project_dir: Path,
+    output_mp4: Path,
+    temp_dir: Path,
+    preview_seconds: Optional[float] = None,
+    start_sec: Optional[float] = None,
+    end_sec: Optional[float] = None,
+    fast_softsub: bool = False,
+    quality_mode: str = "original_crf16",
     custom_output_path: Optional[str] = None,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """
-    Assemble MP4 optimized for both short clips and 60+ hour marathon videos:
-    - Supports `custom_output_path` to save directly to any user-specified folder/file on disk.
-    - Supports `quality_mode="original_stream_copy"` or `fast_softsub=True` (500x speed stream-copy `-c:v copy` keeping 100% original video bitrate + mixed TTS audio + softsub).
-    - Supports `quality_mode="original_crf16"` (superfast visually lossless CRF 16 hardsub + blur + mixed audio).
-    - Streams real-time progress (0% -> 100%) via `progress_callback`.
+    Assemble MP4 optimized for both short clips and 60+ hour marathon videos.
     """
     from capcut_tts_api.models import SubtitleResult, Utterance
 
@@ -476,9 +730,15 @@ def export_project_video(
     full_dur_sec = (dims["duration_ms"] or 10000) / 1000.0
 
     clip_start_s = max(0.0, float(start_sec or 0.0))
+    if clip_start_s >= full_dur_sec:
+        raise ValueError(
+            f"Thời gian bắt đầu ({clip_start_s / 60:.1f}p) vượt quá thời lượng video ({full_dur_sec / 60:.1f}p)."
+        )
     if preview_seconds:
         clip_end_s = min(full_dur_sec, clip_start_s + float(preview_seconds))
-    elif end_sec and float(end_sec) > clip_start_s:
+    elif end_sec is not None:
+        if float(end_sec) <= clip_start_s:
+            raise ValueError("Thời gian kết thúc (Đến phút) phải lớn hơn thời gian bắt đầu (Từ phút).")
         clip_end_s = min(full_dur_sec, float(end_sec))
     else:
         clip_end_s = full_dur_sec
@@ -496,13 +756,6 @@ def export_project_video(
         if int(c.get("end_ms", 0)) > offset_ms and int(c.get("start_ms", 0)) < limit_ms
     ]
 
-    trash_temp = Path("F:/Trash/Temp")
-    if trash_temp.exists() or Path("F:/Trash").exists():
-        trash_temp.mkdir(parents=True, exist_ok=True)
-        temp_dir = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
-    else:
-        temp_dir = project_dir / "_render_tmp"
-    temp_dir.mkdir(parents=True, exist_ok=True)
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     blur_regions: List[Dict[str, Any]] = [
@@ -559,37 +812,25 @@ def export_project_video(
     orig_filters = [f"volume={orig_vol:.3f}"]
     if vocal_reduction:
         orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
-    if auto_ducking and valid_tts_cues and orig_vol > 0.01:
-        duck_intervals = [
-            (
-                max(0.0, (float(c["start_ms"]) - offset_ms) / 1000.0),
-                max(
-                    0.1,
-                    (
-                        float(c["start_ms"])
-                        - offset_ms
-                        + max(400, float(c.get("tts_duration_ms") or (float(c["end_ms"]) - float(c["start_ms"]))))
-                    )
-                    / 1000.0,
-                ),
-            )
-            for c in valid_tts_cues
-        ]
-        merged_ducks = _merge_ducking_intervals(duck_intervals)
-        if merged_ducks:
-            between_exprs = [f"between(t,{s:.2f},{e:.2f})" for s, e in merged_ducks[:50]]
-            cond = "+".join(between_exprs)
-            orig_filters.append(f"volume='if(gt({cond},0),{ducking_ratio:.2f},1.0)':eval=frame")
+    filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig_raw]")
 
-    filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig]")
-    mix_labels = ["[a_orig]"]
-
-    if narration_track_path and narration_track_path.exists():
+    has_tts = bool(narration_track_path and narration_track_path.exists())
+    if has_tts:
         tts_idx = audio_inputs.count("-i")
         audio_inputs.extend(["-i", str(narration_track_path)])
-        lbl = "[a_tts]"
-        filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f}{lbl}")
-        mix_labels.append(lbl)
+        if auto_ducking and orig_vol > 0.01 and ducking_ratio > 0.01:
+            sc_ratio = max(1.0, min(20.0, 1.0 + ducking_ratio * 24.0))
+            filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f},asplit=2[a_tts_sc][a_tts]")
+            filter_parts.append(
+                f"[a_orig_raw][a_tts_sc]sidechaincompress=threshold=0.015:ratio={sc_ratio:.1f}:attack=40:release=250:makeup=1[a_orig]"
+            )
+        else:
+            filter_parts.append("[a_orig_raw]acopy[a_orig]")
+            filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f}[a_tts]")
+        mix_labels = ["[a_orig]", "[a_tts]"]
+    else:
+        filter_parts.append("[a_orig_raw]acopy[a_orig]")
+        mix_labels = ["[a_orig]"]
 
     bgm_rel = project.get("bgm_file")
     if bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01:
@@ -622,7 +863,7 @@ def export_project_video(
         "192k",
         str(mixed_audio_path),
     ]
-    audio_proc = subprocess.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    audio_proc = subprocess.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
 
     # -------------------------------------------------------------------------
@@ -673,7 +914,7 @@ def export_project_video(
         )
         saved_custom_path = None
         if custom_output_path:
-            dest = Path(custom_output_path)
+            dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(output_mp4, dest)
             saved_custom_path = str(dest)
@@ -750,42 +991,19 @@ def export_project_video(
 
     display_mode = sub_style.get("display_mode", "vi")
     if show_subs and cues:
-        if len(cues) > 20:
-            ass_file = temp_dir / "subtitles_render.ass"
-            write_ass_subtitles_for_long_video(ass_file, cues, sub_style, vw, vh, offset_ms=offset_ms)
-            step_counter += 1
-            next_v = f"[v_sub_{step_counter}]"
-            v_filters.append(f"{cur_v}ass=subtitles_render.ass{next_v}")
-            cur_v = next_v
-        else:
-            for c_idx, c in enumerate(cues):
-                start_s = max(0.0, (float(c.get("start_ms", 0)) - offset_ms) / 1000.0)
-                end_s = max(0.0, (float(c.get("end_ms", 0)) - offset_ms) / 1000.0)
-                if end_s <= start_s:
-                    continue
+        ass_file = temp_dir / "subtitles_render.ass"
+        write_ass_subtitles_for_long_video(ass_file, cues, sub_style, vw, vh, offset_ms=offset_ms)
+        step_counter += 1
+        next_v = f"[v_sub_{step_counter}]"
+        v_filters.append(f"{cur_v}ass=subtitles_render.ass{next_v}")
+        cur_v = next_v
 
-                vi_txt = (c.get("translated_text") or "").strip()
-                zh_txt = (c.get("source_text") or "").strip()
-                if display_mode == "vi":
-                    main_t, sec_t = (vi_txt or zh_txt), ""
-                elif display_mode == "bilingual":
-                    main_t, sec_t = (vi_txt or zh_txt), (zh_txt if vi_txt else "")
-                else:
-                    main_t, sec_t = zh_txt, ""
-
-                if not main_t:
-                    continue
-
-                png_path = temp_dir / f"sub_{c_idx:04d}.png"
-                ox, oy = render_subtitle_card_png(png_path, vw, vh, main_t, sec_t, sub_style)
-                input_idx = sum(1 for tok in video_inputs if tok == "-i")
-                video_inputs.extend(["-i", str(png_path)])
-                step_counter += 1
-                next_v = f"[v_sub_{step_counter}]"
-                v_filters.append(
-                    f"{cur_v}[{input_idx}:v]overlay={ox}:{oy}:enable='between(t,{start_s:.3f},{end_s:.3f})'{next_v}"
-                )
-                cur_v = next_v
+    # Ensure even dimensions for libx264 (yuv420p) when filters are active
+    if v_filters and (vw % 2 != 0 or vh % 2 != 0):
+        step_counter += 1
+        next_v = f"[v_even_{step_counter}]"
+        v_filters.append(f"{cur_v}pad=ceil(iw/2)*2:ceil(ih/2)*2{next_v}")
+        cur_v = next_v
 
     cmd = [FFMPEG_EXE, "-y", *video_inputs]
     if v_filters:
@@ -833,7 +1051,7 @@ def export_project_video(
 
     saved_custom_path = None
     if custom_output_path:
-        dest = Path(custom_output_path)
+        dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(output_mp4, dest)
         saved_custom_path = str(dest)

@@ -14,6 +14,7 @@ modules = [
     ("CapCut & Edge TTS Engine", "backend.capcut_service"),
     ("Gemini AI Translation", "backend.gemini_service"),
     ("FFmpeg Render Engine", "backend.render_service"),
+    ("Media Downloader (yt-dlp)", "backend.media_downloader"),
     ("Hardsub OCR (RapidOCR ONNX)", "backend.ocr_service"),
     ("Adaptive Smudge & Inpainting", "backend.smudge_service"),
     ("Từ điển Hán-Việt QuickConverter", "backend.qt_dictionary"),
@@ -31,7 +32,7 @@ for name, mod in modules:
         all_ok = False
 
 if all_ok:
-    print("\n[XÁC NHẬN] Toàn bộ 8/8 Module đã sẵn sàng và hoạt động hoàn hảo!")
+    print(f"\n[XÁC NHẬN] Toàn bộ {len(modules)}/{len(modules)} Module đã sẵn sàng và hoạt động hoàn hảo!")
     sys.exit(0)
 else:
     print("\n[CẢNH BÁO] Phát hiện module chưa tải được. Vui lòng kiểm tra lại.")

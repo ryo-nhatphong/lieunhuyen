@@ -59,7 +59,7 @@ def _start_backend_server() -> None:
 
 
 def launch_qt_desktop() -> None:
-    from PyQt6.QtCore import QUrl
+    from PyQt6.QtCore import QObject, QUrl, pyqtSignal
     from PyQt6.QtGui import QColor, QIcon
     from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineProfile
     from PyQt6.QtWebEngineWidgets import QWebEngineView
@@ -98,6 +98,40 @@ def launch_qt_desktop() -> None:
             download.cancel()
 
     QWebEngineProfile.defaultProfile().downloadRequested.connect(on_download_requested)
+
+    # Native centered QFileDialog bridge for /api/dialog/save-video (avoids background PowerShell focus issues)
+    class _SaveDialogBridge(QObject):
+        requested = pyqtSignal(str, str, object, object)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.requested.connect(self._on_request)
+
+        def _on_request(self, init_dir: str, filename: str, box: list, ev: threading.Event) -> None:
+            try:
+                chosen, _ = QFileDialog.getSaveFileName(
+                    win,
+                    "Chọn nơi lưu Video — CineWeave Studio",
+                    str(Path(init_dir) / filename),
+                    "Video MP4 (*.mp4);;Tất cả file (*.*)",
+                )
+                box.append(chosen or None)
+            finally:
+                ev.set()
+
+        def ask(self, init_dir: str, filename: str) -> str | None:
+            box: list = []
+            ev = threading.Event()
+            self.requested.emit(init_dir, filename, box, ev)
+            ev.wait(timeout=120)
+            return box[0] if box else None
+
+    dialog_bridge = _SaveDialogBridge()
+    try:
+        import backend.main as backend_main
+        backend_main.NATIVE_SAVE_DIALOG_HANDLER = dialog_bridge.ask
+    except Exception:
+        pass
 
     view.setUrl(QUrl(APP_URL))
     win.setCentralWidget(view)

@@ -1,0 +1,523 @@
+import concurrent.futures
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import requests
+from backend.bilibili_service import bili_svc, parallel_range_download
+from backend.config import FFMPEG_EXE
+from capcut_tts_api.models import SubtitleResult
+
+try:
+    import yt_dlp
+except ImportError:  # pragma: no cover - installed by Cai_Dat_Tat_Ca.bat / requirements.txt
+    yt_dlp = None  # type: ignore
+
+
+CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+)
+
+
+def _ensure_yt_dlp() -> None:
+    if yt_dlp is None:
+        raise RuntimeError(
+            "Chưa cài đặt thư viện yt-dlp. Hãy chạy 'pip install yt-dlp' hoặc Cai_Dat_Tat_Ca.bat."
+        )
+
+
+def normalize_input_url(raw_token: str) -> str:
+    """Normalize BV IDs and raw URLs into full target URLs."""
+    token = (raw_token or "").strip()
+    if not token:
+        return ""
+    if re.fullmatch(r"BV[a-zA-Z0-9]{10}", token):
+        return f"https://www.bilibili.com/video/{token}"
+    return token
+
+
+def parse_input_urls(raw_text: str) -> List[str]:
+    """Extract unique non-empty URLs/BV IDs from multi-line text."""
+    seen = set()
+    urls: List[str] = []
+    for raw_line in (raw_text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        norm = normalize_input_url(line)
+        if norm and norm not in seen:
+            seen.add(norm)
+            urls.append(norm)
+    return urls
+
+
+def _auto_tune_platform_speed(url: str) -> Dict[str, Any]:
+    """Automatically select optimal threads & chunk size per platform."""
+    u = (url or "").lower()
+    if "bilibili.com" in u or "b23.tv" in u:
+        return {"threads": 16, "chunk_size": 4 * 1024 * 1024, "label": "Bilibili"}
+    if "youtube.com" in u or "youtu.be" in u:
+        return {"threads": 16, "chunk_size": 4 * 1024 * 1024, "label": "YouTube"}
+    if "douyin.com" in u or "tiktok.com" in u:
+        return {"threads": 16, "chunk_size": 2 * 1024 * 1024, "label": "Douyin/TikTok"}
+    return {"threads": 16, "chunk_size": 4 * 1024 * 1024, "label": "Web"}
+
+
+def _clean_vtt_text(raw: str) -> str:
+    txt = re.sub(r"<[^>]+>", "", raw or "")
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    return " ".join(lines).strip()
+
+
+def _ts_to_ms(ts_str: str) -> int:
+    clean = ts_str.strip().replace(",", ".")
+    parts = clean.split(":")
+    if len(parts) == 2:
+        m, s = float(parts[0]), float(parts[1])
+        return int(round((m * 60 + s) * 1000))
+    if len(parts) == 3:
+        h, m, s = float(parts[0]), float(parts[1]), float(parts[2])
+        return int(round((h * 3600 + m * 60 + s) * 1000))
+    return 0
+
+
+def _parse_vtt_cues(vtt_path: Path) -> List[Dict[str, Any]]:
+    content = vtt_path.read_text(encoding="utf-8-sig", errors="ignore")
+    blocks = re.split(r"\r?\n\r?\n+", content)
+    raw_cues: List[Dict[str, Any]] = []
+    ts_re = re.compile(r"((?:\d+:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d+:)?\d{2}:\d{2}[.,]\d{3})")
+
+    for blk in blocks:
+        lines = blk.splitlines()
+        m = None
+        text_start = 0
+        for idx, ln in enumerate(lines):
+            found = ts_re.search(ln)
+            if found:
+                m = found
+                text_start = idx + 1
+                break
+        if not m:
+            continue
+        s_ms = _ts_to_ms(m.group(1))
+        e_ms = max(s_ms + 300, _ts_to_ms(m.group(2)))
+        txt = _clean_vtt_text("\n".join(lines[text_start:]))
+        if not txt:
+            continue
+        if raw_cues and raw_cues[-1]["source_text"] == txt and s_ms - raw_cues[-1]["end_ms"] <= 400:
+            raw_cues[-1]["end_ms"] = max(raw_cues[-1]["end_ms"], e_ms)
+            continue
+        raw_cues.append({"start_ms": s_ms, "end_ms": e_ms, "source_text": txt})
+
+    cues: List[Dict[str, Any]] = []
+    for idx, rc in enumerate(raw_cues, 1):
+        cues.append(
+            {
+                "id": f"cue-{idx:04d}",
+                "index": idx,
+                "start_ms": rc["start_ms"],
+                "end_ms": rc["end_ms"],
+                "source_text": rc["source_text"],
+                "translated_text": "",
+                "speaker": "",
+                "voice_type": "BV074_streaming",
+                "tts_file": None,
+                "tts_audio_url": None,
+                "tts_duration_ms": 0,
+                "tts_speed": 1.0,
+                "volume": 1.0,
+            }
+        )
+    return cues
+
+
+def _parse_subtitle_file_to_cues(sub_path: Path, lang_hint: str = "") -> List[Dict[str, Any]]:
+    ext = sub_path.suffix.lower()
+    is_vi = "vi" in lang_hint.lower() or ".vi." in sub_path.name.lower()
+    cues: List[Dict[str, Any]] = []
+
+    if ext == ".srt":
+        sub_res = SubtitleResult.from_srt(sub_path)
+        for idx, u in enumerate(sub_res.utterances, 1):
+            txt = (u.text or "").strip()
+            if not txt:
+                continue
+            cues.append(
+                {
+                    "id": f"cue-{idx:04d}",
+                    "index": idx,
+                    "start_ms": int(u.start_time),
+                    "end_ms": max(int(u.start_time) + 300, int(u.end_time)),
+                    "source_text": "" if is_vi else txt,
+                    "translated_text": txt if is_vi else "",
+                    "speaker": "",
+                    "voice_type": "BV074_streaming",
+                    "tts_file": None,
+                    "tts_audio_url": None,
+                    "tts_duration_ms": 0,
+                    "tts_speed": 1.0,
+                    "volume": 1.0,
+                }
+            )
+        return cues
+
+    if ext == ".vtt":
+        parsed = _parse_vtt_cues(sub_path)
+        if is_vi:
+            for c in parsed:
+                c["translated_text"] = c["source_text"]
+                c["source_text"] = ""
+        return parsed
+
+    return []
+
+
+def _format_selector_for_quality(quality: str) -> str:
+    q = (quality or "1080").strip().lower()
+    if q in ("best", "2160", "4k"):
+        cap = 2160
+    elif q in ("1080", "80", "hd"):
+        cap = 1080
+    elif q in ("720", "64"):
+        cap = 720
+    elif q in ("480", "32"):
+        cap = 480
+    elif q in ("360", "16"):
+        cap = 360
+    else:
+        cap = 1080
+    return (
+        f"bestvideo[height<={cap}][fps<=30][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={cap}][fps<=30]+bestaudio/"
+        f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={cap}]+bestaudio/"
+        f"best[height<={cap}][fps<=30][ext=mp4]/"
+        f"best[height<={cap}][ext=mp4]/"
+        f"best[height<={cap}]/best"
+    )
+
+
+class MediaDownloaderService:
+    """
+    Unified high-speed multi-platform downloader powered by yt-dlp + FFmpeg + pooled HTTP Range.
+    Automatically optimizes thread concurrency & chunk size per platform.
+    """
+
+    def probe_urls(
+        self,
+        raw_input: str,
+        max_playlist_items: int = 50,
+    ) -> Dict[str, Any]:
+        _ensure_yt_dlp()
+        urls = parse_input_urls(raw_input)
+        if not urls:
+            raise ValueError("Vui lòng nhập ít nhất 1 đường link Video hoặc Playlist.")
+
+        entries: List[Dict[str, Any]] = []
+        ydl_opts: Dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": "in_playlist",
+            "playlistend": max_playlist_items,
+            "http_headers": {"User-Agent": CHROME_UA},
+        }
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            for root_url in urls:
+                info = ydl.extract_info(root_url, download=False)
+                if not info:
+                    continue
+                if "entries" in info and info["entries"]:
+                    pl_title = info.get("title") or "Playlist"
+                    for item in info["entries"]:
+                        if not item:
+                            continue
+                        item_url = item.get("webpage_url") or item.get("url") or ""
+                        if not item_url:
+                            continue
+                        if not item_url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
+                            item_url = f"https://www.youtube.com/watch?v={item_url}"
+                        entries.append(
+                            {
+                                "title": item.get("title") or item_url,
+                                "url": item_url,
+                                "duration_sec": int(item.get("duration") or 0),
+                                "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
+                                "playlist_title": pl_title,
+                                "selected": True,
+                            }
+                        )
+                else:
+                    entries.append(
+                        {
+                            "title": info.get("title") or root_url,
+                            "url": info.get("webpage_url") or root_url,
+                            "duration_sec": int(info.get("duration") or 0),
+                            "extractor": info.get("extractor_key") or "Web",
+                            "playlist_title": "",
+                            "selected": True,
+                        }
+                    )
+
+        return {"items": entries, "total": len(entries)}
+
+    def download_media(
+        self,
+        raw_url: str,
+        output_mp4: Path,
+        quality: str = "1080",
+        fetch_subs: bool = False,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    ) -> Dict[str, Any]:
+        target_url = normalize_input_url(raw_url)
+        if not target_url:
+            raise ValueError("Đường link tải video không hợp lệ.")
+
+        tuned = _auto_tune_platform_speed(target_url)
+        fast_threads = int(tuned["threads"])
+        chunk_size = int(tuned["chunk_size"])
+
+        # Fast path: Bilibili direct progressive MP4 CDN with 16-thread HTTP Range
+        is_bili = "bilibili.com/video/" in target_url or "b23.tv/" in target_url
+        if is_bili and quality in ("16", "32", "360", "480"):
+            qn = 16 if quality in ("16", "360") else 32
+            try:
+                bili_res = bili_svc.download_bilibili_video(
+                    raw_input=target_url,
+                    output_mp4=output_mp4,
+                    qn=qn,
+                    progress_callback=progress_callback,
+                )
+                cues = (bili_res.get("cc_cues") or []) if fetch_subs else []
+                return {
+                    "title": bili_res["title"],
+                    "platform": "Bilibili",
+                    "source_url": target_url,
+                    "bvid": bili_res.get("bvid"),
+                    "cues": cues,
+                    "sub_source": "bilibili_cc" if cues else "none",
+                }
+            except Exception:
+                pass
+
+        _ensure_yt_dlp()
+        work_dir = output_mp4.parent
+        temp_prefix = work_dir / "_dl_media"
+        fmt_selector = _format_selector_for_quality(quality)
+
+        if progress_callback:
+            progress_callback(6, 100, f"🔍 Đang tối ưu luồng tải ({tuned['label']})...")
+
+        def _hook(d: Dict[str, Any]) -> None:
+            if not progress_callback:
+                return
+            status = d.get("status")
+            if status == "downloading":
+                total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+                done = d.get("downloaded_bytes") or 0
+                spd = d.get("speed") or 0
+                spd_mb = f" · {spd / (1024 * 1024):.1f} MB/s" if spd else ""
+                if total > 0:
+                    pct = 10 + int((done / total) * 75)
+                    mb_d = done / (1024 * 1024)
+                    mb_t = total / (1024 * 1024)
+                    progress_callback(
+                        min(86, pct),
+                        100,
+                        f"⚡ Đang tải tốc độ cao: {mb_d:.1f} / {mb_t:.1f} MB{spd_mb}",
+                    )
+                else:
+                    frag_idx = d.get("fragment_index") or 0
+                    frag_cnt = d.get("fragment_count") or 0
+                    if frag_cnt:
+                        pct = 10 + int((frag_idx / frag_cnt) * 75)
+                        progress_callback(
+                            min(86, pct),
+                            100,
+                            f"⚡ Đang tải mảnh {frag_idx}/{frag_cnt}{spd_mb}",
+                        )
+            elif status == "finished":
+                progress_callback(88, 100, "🔧 Đang đóng gói Video + Audio bằng FFmpeg...")
+
+        ydl_opts: Dict[str, Any] = {
+            "format": fmt_selector,
+            "outtmpl": f"{temp_prefix}.%(ext)s",
+            "merge_output_format": "mp4",
+            "ffmpeg_location": FFMPEG_EXE,
+            "concurrent_fragment_downloads": fast_threads,
+            "http_chunk_size": chunk_size,
+            "throttledratelimit": 102400,
+            "retries": 6,
+            "fragment_retries": 6,
+            "socket_timeout": 25,
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "http_headers": {"User-Agent": CHROME_UA},
+            "progress_hooks": [_hook],
+        }
+
+        if fetch_subs:
+            ydl_opts.update(
+                {
+                    "writesubtitles": True,
+                    "writeautomaticsub": True,
+                    "subtitleslangs": ["zh-Hans", "zh-CN", "zh", "zh-TW", "vi", "en"],
+                    "subtitlesformat": "srt/vtt/best",
+                }
+            )
+
+        info: Optional[Dict[str, Any]] = None
+        turbo_done = False
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(target_url, download=False)
+            if not info:
+                raise RuntimeError("Không trích xuất được thông tin video từ URL.")
+
+            req_streams = list(info.get("requested_downloads") or ([info] if info.get("url") else []))
+            can_turbo_range = bool(req_streams) and all(
+                s.get("url")
+                and str(s.get("protocol", "")).startswith("http")
+                and not s.get("fragments")
+                for s in req_streams
+            )
+
+            if can_turbo_range:
+                extractor_lbl = str(info.get("extractor_key") or tuned["label"])
+                stream_files: List[Path] = []
+                try:
+                    def _dl_stream(idx_s: Tuple[int, Dict[str, Any]]) -> Path:
+                        idx, s = idx_s
+                        ext = str(s.get("ext") or "mp4").lstrip(".")
+                        out_part = work_dir / f"_dl_stream_{idx}.{ext}"
+                        s_headers = dict(ydl_opts["http_headers"])
+                        s_headers.update(s.get("http_headers") or {})
+                        workers_here = fast_threads if idx == 0 else 8
+                        parallel_range_download(
+                            url=str(s["url"]),
+                            headers=s_headers,
+                            output_path=out_part,
+                            progress_callback=progress_callback if idx == 0 else None,
+                            max_workers=workers_here,
+                            part_size=chunk_size,
+                            label=extractor_lbl,
+                        )
+                        return out_part
+
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(2, len(req_streams))) as sp:
+                        stream_files = list(sp.map(_dl_stream, enumerate(req_streams)))
+
+                    if fetch_subs and info.get("requested_subtitles"):
+                        sub_sess = requests.Session()
+                        sub_sess.headers.update(ydl_opts["http_headers"])
+                        for lang_key, sub_meta in (info.get("requested_subtitles") or {}).items():
+                            sub_url = sub_meta.get("url") if isinstance(sub_meta, dict) else None
+                            sub_ext = (sub_meta.get("ext") or "vtt") if isinstance(sub_meta, dict) else "vtt"
+                            if not sub_url:
+                                continue
+                            try:
+                                sr = sub_sess.get(sub_url, timeout=15)
+                                if sr.ok and sr.content:
+                                    (work_dir / f"_dl_media.{lang_key}.{sub_ext}").write_bytes(sr.content)
+                            except Exception:
+                                pass
+
+                    if progress_callback:
+                        progress_callback(89, 100, "🔧 Đang đóng gói luồng Video + Audio gốc bằng FFmpeg...")
+
+                    merged_tmp = work_dir / "_dl_media.mp4"
+                    if len(stream_files) == 1 and stream_files[0].suffix.lower() == ".mp4":
+                        shutil.move(str(stream_files[0]), str(merged_tmp))
+                        turbo_done = True
+                    elif stream_files:
+                        mux_cmd = [FFMPEG_EXE, "-y"]
+                        for sf in stream_files:
+                            mux_cmd.extend(["-i", str(sf)])
+                        mux_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(merged_tmp)])
+                        mux_res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=600)
+                        if mux_res.returncode == 0 and merged_tmp.exists():
+                            turbo_done = True
+                        for sf in stream_files:
+                            sf.unlink(missing_ok=True)
+                except Exception:
+                    for sf in work_dir.glob("_dl_stream_*"):
+                        sf.unlink(missing_ok=True)
+                    turbo_done = False
+
+            if not turbo_done:
+                info = ydl.extract_info(target_url, download=True)
+
+        if not info:
+            raise RuntimeError("Không trích xuất được thông tin video từ URL.")
+
+        title = str(info.get("title") or output_mp4.stem)
+        extractor = str(info.get("extractor_key") or "Web")
+
+        downloaded_video: Optional[Path] = None
+        for candidate in work_dir.glob("_dl_media.*"):
+            if candidate.suffix.lower() in (".mp4", ".mkv", ".webm", ".mov", ".flv"):
+                downloaded_video = candidate
+                break
+
+        if not downloaded_video or not downloaded_video.exists():
+            raise RuntimeError("Tải xong nhưng không tìm thấy file video đầu ra.")
+
+        if downloaded_video.suffix.lower() == ".mp4":
+            shutil.move(str(downloaded_video), str(output_mp4))
+        else:
+            proc = subprocess.run(
+                [FFMPEG_EXE, "-y", "-i", str(downloaded_video), "-c", "copy", str(output_mp4)],
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if proc.returncode != 0 or not output_mp4.exists():
+                subprocess.run(
+                    [FFMPEG_EXE, "-y", "-i", str(downloaded_video), "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(output_mp4)],
+                    check=True,
+                    capture_output=True,
+                    timeout=900,
+                )
+            downloaded_video.unlink(missing_ok=True)
+
+        cues: List[Dict[str, Any]] = []
+        sub_source = "none"
+        sub_files = sorted(
+            [p for p in work_dir.glob("_dl_media*.srt")] + [p for p in work_dir.glob("_dl_media*.vtt")]
+        )
+        if fetch_subs and sub_files:
+            sub_files.sort(
+                key=lambda p: (
+                    0 if "zh" in p.name.lower() else (1 if ".vi." in p.name.lower() else 2),
+                    0 if p.suffix.lower() == ".srt" else 1,
+                )
+            )
+            for sf in sub_files:
+                try:
+                    parsed = _parse_subtitle_file_to_cues(sf, sf.name)
+                    if parsed and not cues:
+                        cues = parsed
+                        sub_source = f"ytdlp_{sf.suffix.lstrip('.')}"
+                except Exception:
+                    pass
+                finally:
+                    sf.unlink(missing_ok=True)
+        else:
+            for sf in sub_files:
+                sf.unlink(missing_ok=True)
+
+        return {
+            "title": title,
+            "platform": extractor,
+            "source_url": target_url,
+            "bvid": info.get("id") if "Bili" in extractor else None,
+            "cues": cues,
+            "sub_source": sub_source,
+        }
+
+
+downloader_svc = MediaDownloaderService()

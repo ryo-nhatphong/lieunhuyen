@@ -19,6 +19,7 @@ from backend.capcut_service import CapCutService, get_media_duration_ms, get_vid
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
+from backend.media_downloader import downloader_svc, parse_input_urls
 from backend.ocr_service import ocr_engine
 from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video
@@ -153,6 +154,7 @@ class TranslatePayload(BaseModel):
     api_keys: List[str] = []
     model: str = "gemini-3.5-flash"
     genre: str = "tien_hiep"
+    style_profile: str = ""
     condense_for_dubbing: bool = True
     mode: str = "gemini"
     skip_translated: bool = False
@@ -196,6 +198,10 @@ class RenderPayload(BaseModel):
 
 class SaveDialogPayload(BaseModel):
     default_filename: str = "Phim_Da_Dich_CineWeave.mp4"
+    initial_path: Optional[str] = None
+
+
+NATIVE_SAVE_DIALOG_HANDLER: Optional[Any] = None
 
 
 class OpenFolderPayload(BaseModel):
@@ -281,6 +287,12 @@ def list_voices(lang: Optional[str] = None) -> Dict[str, Any]:
     return {"voices": voices, "total": len(voices)}
 
 
+@app.get("/api/style-profiles")
+def list_style_profiles_endpoint() -> Dict[str, Any]:
+    profiles = gemini_svc.list_style_profiles()
+    return {"profiles": profiles}
+
+
 @app.post("/api/voices/preview")
 def preview_voice(payload: VoicePreviewPayload):
     try:
@@ -325,26 +337,18 @@ def update_project(project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     return save_project(project_id, existing)
 
 
-@app.post("/api/projects/upload-video")
-async def create_project_from_video(
-    file: UploadFile = File(...),
-    name: Optional[str] = Form(None),
-    genre: str = Form("tien_hiep"),
+def _build_project_dict(
+    proj_id: str,
+    name: str,
+    video_filename: str,
+    dims: Dict[str, Any],
+    cues: List[Dict[str, Any]],
+    genre: str = "tien_hiep",
+    extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    proj_id = f"proj-{uuid.uuid4().hex[:8]}"
-    proj_dir = PROJECTS_DIR / proj_id
-    proj_dir.mkdir(parents=True, exist_ok=True)
-
-    ext = Path(file.filename or "video.mp4").suffix or ".mp4"
-    video_filename = f"source_video{ext}"
-    video_path = proj_dir / video_filename
-    with video_path.open("wb") as out_f:
-        shutil.copyfileobj(file.file, out_f)
-
-    dims = get_video_dimensions(video_path)
-    proj_data = {
+    data: Dict[str, Any] = {
         "id": proj_id,
-        "name": name or Path(file.filename or "Phim Trung Quốc mới").stem,
+        "name": name,
         "genre": genre,
         "video_file": video_filename,
         "video_url": f"/api/projects/{proj_id}/media/{video_filename}",
@@ -357,7 +361,7 @@ async def create_project_from_video(
         "default_voice": "BV074_streaming",
         "auto_speed_fit": True,
         "condense_for_dubbing": True,
-        "cues": [],
+        "cues": cues,
         "glossary": [],
         "blur_regions": [
             {
@@ -377,6 +381,8 @@ async def create_project_from_video(
         "subtitle_style": {
             "font_family": "Segoe UI",
             "font_size": 44,
+            "font_size_pct": 4.6,
+            "font_weight": "bold",
             "text_color": "#FFFFFF",
             "secondary_color": "#FFD54F",
             "stroke_color": "#000000",
@@ -384,6 +390,7 @@ async def create_project_from_video(
             "shadow_opacity": 0.65,
             "bg_color": "#090D16",
             "bg_opacity": 0.65,
+            "bg_border_radius": 10,
             "pos_x_pct": 50.0,
             "pos_y_pct": 84.0,
             "display_mode": "vi",
@@ -407,6 +414,36 @@ async def create_project_from_video(
         },
         "exports": [],
     }
+    if extra:
+        data.update(extra)
+    return data
+
+
+@app.post("/api/projects/upload-video")
+async def create_project_from_video(
+    file: UploadFile = File(...),
+    name: Optional[str] = Form(None),
+    genre: str = Form("tien_hiep"),
+) -> Dict[str, Any]:
+    proj_id = f"proj-{uuid.uuid4().hex[:8]}"
+    proj_dir = PROJECTS_DIR / proj_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = Path(file.filename or "video.mp4").suffix or ".mp4"
+    video_filename = f"source_video{ext}"
+    video_path = proj_dir / video_filename
+    with video_path.open("wb") as out_f:
+        shutil.copyfileobj(file.file, out_f)
+
+    dims = get_video_dimensions(video_path)
+    proj_data = _build_project_dict(
+        proj_id=proj_id,
+        name=name or Path(file.filename or "Phim Trung Quốc mới").stem,
+        video_filename=video_filename,
+        dims=dims,
+        cues=[],
+        genre=genre,
+    )
     _ensure_webm_preview_async(proj_dir, video_path)
     return save_project(proj_id, proj_data)
 
@@ -453,72 +490,15 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
                 pass
 
         dims = get_video_dimensions(video_path)
-        proj_data = {
-            "id": proj_id,
-            "name": f"[Bilibili] {bili_res['title'][:48]}",
-            "bvid": bili_res["bvid"],
-            "genre": payload.genre,
-            "video_file": video_filename,
-            "video_url": f"/api/projects/{proj_id}/media/{video_filename}",
-            "width": dims["width"],
-            "height": dims["height"],
-            "fps": dims["fps"],
-            "duration_ms": dims["duration_ms"],
-            "gemini_model": "gemini-3.5-flash",
-            "narration_mode": "single_narrator",
-            "default_voice": "BV074_streaming",
-            "auto_speed_fit": True,
-            "condense_for_dubbing": True,
-            "cues": cues,
-            "glossary": [],
-            "blur_regions": [
-                {
-                    "id": "blur-1",
-                    "name": "Che Hardsub Tiếng Trung",
-                    "enabled": True,
-                    "x_pct": 8.0,
-                    "y_pct": 81.0,
-                    "w_pct": 84.0,
-                    "h_pct": 8.0,
-                    "sigma": 22,
-                    "mode": "gaussian",
-                    "start_ms": 0,
-                    "end_ms": dims["duration_ms"],
-                }
-            ],
-            "subtitle_style": {
-                "font_family": "Segoe UI",
-                "font_size": 44,
-                "text_color": "#FFFFFF",
-                "secondary_color": "#FFD54F",
-                "stroke_color": "#000000",
-                "stroke_width": 3,
-                "shadow_opacity": 0.65,
-                "bg_color": "#090D16",
-                "bg_opacity": 0.65,
-                "pos_x_pct": 50.0,
-                "pos_y_pct": 84.0,
-                "display_mode": "vi",
-            },
-            "audio_settings": {
-                "original_volume": 0.25,
-                "tts_volume": 1.25,
-                "bgm_volume": 0.20,
-                "auto_ducking": True,
-                "ducking_ratio": 0.20,
-                "vocal_reduction": False,
-            },
-            "tracks_state": {
-                "video_locked": False,
-                "blur_locked": False,
-                "blur_muted": False,
-                "sub_locked": False,
-                "sub_muted": False,
-                "tts_locked": False,
-                "tts_muted": False,
-            },
-            "exports": [],
-        }
+        proj_data = _build_project_dict(
+            proj_id=proj_id,
+            name=f"[Bilibili] {bili_res['title'][:48]}",
+            video_filename=video_filename,
+            dims=dims,
+            cues=cues,
+            genre=payload.genre,
+            extra={"bvid": bili_res["bvid"]},
+        )
         _ensure_webm_preview_async(proj_dir, video_path)
         saved = save_project(proj_id, proj_data)
         _finish_job(proj_id)
@@ -527,6 +507,154 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
         _finish_job(proj_id)
         shutil.rmtree(proj_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=f"Lỗi tải Bilibili: {exc}") from exc
+
+
+class MediaProbePayload(BaseModel):
+    raw_input: str
+    max_items: int = 50
+
+
+class UnifiedMediaImportPayload(BaseModel):
+    urls: List[str] = []
+    raw_input: str = ""
+    quality: str = "1080"
+    fetch_subs: bool = False
+    genre: str = "tien_hiep"
+    style_profile: str = ""
+
+
+@app.post("/api/downloader/probe")
+def probe_media_urls(payload: MediaProbePayload) -> Dict[str, Any]:
+    try:
+        return downloader_svc.probe_urls(
+            raw_input=payload.raw_input,
+            max_playlist_items=payload.max_items,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể quét danh sách/link: {exc}") from exc
+
+
+@app.post("/api/downloader/import")
+def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    target_urls = [u.strip() for u in (payload.urls or []) if u and u.strip()]
+    if not target_urls and payload.raw_input:
+        target_urls = parse_input_urls(payload.raw_input)
+    if not target_urls:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 đường link Video hoặc Playlist.")
+
+    # Expand playlist URLs automatically if caller passed a single raw playlist link without probing first
+    expanded_urls: List[str] = []
+    if len(target_urls) == 1 and ("list=" in target_urls[0] or "/playlist" in target_urls[0] or "/collection" in target_urls[0]):
+        try:
+            probed = downloader_svc.probe_urls(
+                raw_input=target_urls[0],
+                max_playlist_items=50,
+            )
+            expanded_urls = [it["url"] for it in (probed.get("items") or []) if it.get("url")]
+        except Exception:
+            expanded_urls = target_urls
+    if not expanded_urls:
+        expanded_urls = target_urls
+
+    total = len(expanded_urls)
+    job_id = "global_import"
+    _start_job(
+        job_id,
+        "download",
+        f"⚡ Đang tải tốc độ cao {total} video...",
+        100 * total,
+    )
+
+    progress_lock = threading.Lock()
+    item_progress: Dict[int, int] = {i: 0 for i in range(total)}
+
+    def _report_item(item_idx: int, cur_pct: int, tot_pct: int, detail: str) -> None:
+        with progress_lock:
+            item_progress[item_idx] = int((cur_pct / max(1, tot_pct)) * 100)
+            overall = sum(item_progress.values())
+            _update_job(
+                job_id,
+                overall,
+                100 * total,
+                f"[Tập {item_idx + 1}/{total}] {detail}",
+            )
+
+    def _process_one(item_idx: int, url: str) -> Dict[str, Any]:
+        if _is_job_cancelled(job_id):
+            raise RuntimeError("Đã hủy theo yêu cầu.")
+
+        proj_id = f"dl-{uuid.uuid4().hex[:7]}"
+        proj_dir = PROJECTS_DIR / proj_id
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        video_filename = "source_video.mp4"
+        video_path = proj_dir / video_filename
+
+        try:
+            dl_res = downloader_svc.download_media(
+                raw_url=url,
+                output_mp4=video_path,
+                quality=payload.quality,
+                fetch_subs=payload.fetch_subs,
+                progress_callback=lambda c, t, d: _report_item(item_idx, c, t, d),
+            )
+            cues = dl_res.get("cues") or []
+            sub_source = dl_res.get("sub_source") or "none"
+
+            dims = get_video_dimensions(video_path)
+            platform = dl_res.get("platform") or "Web"
+            title = dl_res.get("title") or proj_id
+            proj_data = _build_project_dict(
+                proj_id=proj_id,
+                name=f"[{platform}] {title[:48]}",
+                video_filename=video_filename,
+                dims=dims,
+                cues=cues,
+                genre=payload.genre,
+                extra={
+                    "source_url": dl_res.get("source_url") or url,
+                    "bvid": dl_res.get("bvid"),
+                    "style_profile": payload.style_profile,
+                },
+            )
+            _ensure_webm_preview_async(proj_dir, video_path)
+            saved = save_project(proj_id, proj_data)
+            _report_item(item_idx, 100, 100, f"✅ Hoàn tất: {title[:32]}")
+            return {"project": saved, "sub_source": sub_source, "cues_count": len(cues)}
+        except Exception:
+            shutil.rmtree(proj_dir, ignore_errors=True)
+            raise
+
+    created: List[Dict[str, Any]] = []
+    errors: List[Dict[str, str]] = []
+    try:
+        workers = 1 if total == 1 else min(2, total)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            fut_map = {pool.submit(_process_one, idx, u): (idx, u) for idx, u in enumerate(expanded_urls)}
+            for fut in as_completed(fut_map):
+                idx, url = fut_map[fut]
+                try:
+                    res = fut.result()
+                    created.append(res)
+                except Exception as exc:
+                    errors.append({"url": url, "error": str(exc)})
+
+        _finish_job(job_id)
+        if not created and errors:
+            raise HTTPException(status_code=500, detail=f"Tải thất bại: {errors[0]['error']}")
+        created.sort(key=lambda r: r["project"].get("updated_at", 0))
+        return {
+            "projects": [r["project"] for r in created],
+            "items": created,
+            "errors": errors,
+            "total_created": len(created),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _finish_job(job_id)
+        raise HTTPException(status_code=500, detail=f"Lỗi tải video: {exc}") from exc
 
 
 _WEBM_BUILDING: set[str] = set()
@@ -589,6 +717,9 @@ def serve_project_media(project_id: str, filename: str, request: Request):
     file_path = proj_dir / filename
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file media")
+
+    if request.query_params.get("download") == "1":
+        return FileResponse(file_path, filename=file_path.name)
 
     ua = request.headers.get("user-agent", "")
     is_qt_desktop = "QtWebEngine" in ua or request.query_params.get("format") == "webm"
@@ -657,20 +788,54 @@ def serve_project_media(project_id: str, filename: str, request: Request):
 @app.post("/api/dialog/save-video")
 def choose_save_video_path(payload: SaveDialogPayload) -> Dict[str, Any]:
     """Open native Windows SaveFileDialog so user can pick where to export the MP4 video."""
-    safe_name = payload.default_filename.replace("'", "").replace('"', "")
+    import re as _re
+
+    safe_name = _re.sub(r'[\\/:*?"<>|\'`$]', "_", payload.default_filename or "CineWeave_Export.mp4").strip()
+    if len(safe_name) > 140:
+        stem = Path(safe_name).stem[:130]
+        safe_name = f"{stem}.mp4"
+    if not safe_name.lower().endswith(".mp4"):
+        safe_name = f"{Path(safe_name).stem}.mp4"
+
+    init_dir = str(Path.home() / "Desktop")
+    if payload.initial_path:
+        cand = Path(payload.initial_path.strip())
+        if cand.is_dir():
+            init_dir = str(cand)
+        elif cand.parent.exists():
+            init_dir = str(cand.parent)
+
+    if NATIVE_SAVE_DIALOG_HANDLER is not None:
+        try:
+            chosen = NATIVE_SAVE_DIALOG_HANDLER(init_dir, safe_name)
+            return {"chosen_path": chosen or None}
+        except Exception:
+            pass
+
+    ps_init = init_dir.replace("'", "''")
+    ps_name = safe_name.replace("'", "''")
     ps_script = f"""
     Add-Type -AssemblyName System.Windows.Forms
     $f = New-Object System.Windows.Forms.Form
     $f.TopMost = $true
+    $f.ShowInTaskbar = $false
+    $f.FormBorderStyle = 'None'
+    $f.Opacity = 0
+    $f.StartPosition = 'CenterScreen'
+    $f.Size = New-Object System.Drawing.Size(1, 1)
+    $f.Show()
+    $f.Activate()
     $dlg = New-Object System.Windows.Forms.SaveFileDialog
-    $dlg.Title = 'Chọn nơi lưu Video xuất bản — CineWeave Studio'
-    $dlg.Filter = 'Video MP4 Chất Lượng Gốc (*.mp4)|*.mp4|Tất cả file (*.*)|*.*'
-    $dlg.FileName = '{safe_name}'
-    $dlg.InitialDirectory = [Environment]::GetFolderPath('Desktop')
+    $dlg.Title = 'Chọn nơi lưu Video — CineWeave Studio'
+    $dlg.Filter = 'Video MP4 (*.mp4)|*.mp4|Tất cả file (*.*)|*.*'
+    $dlg.FileName = '{ps_name}'
+    $dlg.InitialDirectory = '{ps_init}'
     if ($dlg.ShowDialog($f) -eq 'OK') {{
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
         Write-Output $dlg.FileName
     }}
+    $f.Close()
+    $f.Dispose()
     """
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
@@ -689,7 +854,7 @@ def open_file_in_explorer(payload: OpenFolderPayload) -> Dict[str, Any]:
     target = Path(payload.path)
     if target.exists():
         if target.is_file():
-            subprocess.Popen(["explorer.exe", f'/select,"{target}"'])
+            subprocess.Popen(f'explorer.exe /select,"{target}"')
         else:
             subprocess.Popen(["explorer.exe", str(target)])
         return {"ok": True}
@@ -1080,11 +1245,13 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
             stop_on_quota_exhausted=payload.stop_on_quota_exhausted,
+            style_profile=payload.style_profile,
         )
         proj["cues"] = trans_res["cues"]
         if trans_res.get("glossary") is not None:
             proj["glossary"] = trans_res["glossary"]
         proj["genre"] = payload.genre
+        proj["style_profile"] = payload.style_profile
         proj["gemini_model"] = payload.model
         proj["condense_for_dubbing"] = payload.condense_for_dubbing
         save_project(project_id, proj)
@@ -1283,7 +1450,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 total_tasks,
                 f"🎙️ Đang tạo giọng CapCut TTS: {generated_count}/{total_tasks} câu...",
             )
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=8) as pool:
                 results = list(pool.map(_run_one_tts, batch))
                 generated_count += sum(1 for r in results if r)
             _update_job(

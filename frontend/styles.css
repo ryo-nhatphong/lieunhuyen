@@ -76,15 +76,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
-  gap: 8px;
+  padding: 0 6px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
 .brand-cluster {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 5px;
 }
 
 .brand-badge {
@@ -142,12 +142,12 @@ body {
   background: transparent !important;
   border: none !important;
   color: var(--text-primary);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 4px 8px !important;
+  padding: 3px 5px !important;
   border-radius: 6px !important;
   cursor: pointer;
-  max-width: 165px;
+  max-width: 122px;
 }
 .seg-select:hover {
   background: rgba(255, 255, 255, 0.04) !important;
@@ -161,9 +161,9 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 4px 9px;
-  font-size: 11px;
+  gap: 3px;
+  padding: 4px 6px;
+  font-size: 10.5px;
   font-weight: 600;
   color: #cbd5e1;
   background: transparent;
@@ -240,9 +240,9 @@ body {
   background: transparent;
   border: none;
   color: var(--text-secondary);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  padding: 4px 8px;
+  padding: 4px 5px;
   border-radius: 6px;
   cursor: pointer;
   transition: all 0.14s ease;
@@ -287,10 +287,10 @@ body {
 .step-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
+  gap: 4px;
+  padding: 4px 6px;
   border-radius: 6px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   border: 1px solid transparent;
   background: transparent;
@@ -298,6 +298,11 @@ body {
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
+}
+@media (max-width: 1600px) {
+  .brand-meta {
+    display: none;
+  }
 }
 .step-btn:disabled {
   opacity: 0.5;

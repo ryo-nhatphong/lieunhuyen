@@ -334,6 +334,7 @@
 雷诺=Lôi Nặc
 韩涛=Hàn Đào
 韩蒙=Hàn Mông
+韩贝塔=Hàn Bối Tháp
 顾艳=Cố Diễm
 顾雪=Cố Tuyết
 顿利=Đốn Lợi

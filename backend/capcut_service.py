@@ -541,6 +541,7 @@ class CapCutService:
         target_i: float = -16.0,
         target_tp: float = -1.5,
         target_lra: float = 11.0,
+        raw_duration_ms: int = 0,
         **kwargs: Any,
     ) -> None:
         """

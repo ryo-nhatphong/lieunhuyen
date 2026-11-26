@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc (FrameWeaver + CapCut AI)</title>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/subtitle_style.css" />
 </head>
 <body>
   <!-- UNIFIED TOPBAR: 4 STREAMLINED CLUSTERS -->
@@ -20,20 +21,17 @@
       </div>
 
       <div class="segmented-group project-io-group">
-        <select id="projectSelect" class="seg-select" title="Chọn dự án phim"></select>
+        <select id="projectSelect" class="seg-select" style="max-width:108px;" title="Chọn dự án phim"></select>
         <label class="seg-btn" title="Tải video phim Trung Quốc mới (.mp4, .mkv, .mov)">
-          📂 +Video
+          +Video
           <input type="file" id="uploadVideoInput" accept="video/*" style="display: none;" />
         </label>
         <label class="seg-btn" title="Nhập file phụ đề .SRT có sẵn">
-          📄 +.SRT
+          +.SRT
           <input type="file" id="importSrtInput" accept=".srt" style="display: none;" />
         </label>
-        <button class="seg-btn seg-gold" id="btnOpenOcrModal" title="Quét chữ phụ đề cứng Hardsub từ khung hình video ra file .SRT (RapidOCR ONNX)">
-          🔍 Quét Hardsub
-        </button>
-        <button class="seg-btn seg-cyan" id="btnOpenBiliModal" title="Tải trực tiếp Video & Phụ đề từ link Bilibili hoặc mã BV">
-          📺 Bilibili
+        <button class="seg-btn seg-cyan" id="btnOpenBiliModal" title="Tải siêu tốc đa luồng Video & Playlist từ YouTube, Douyin, TikTok, Bilibili...">
+          🌐 Tải URL
         </button>
       </div>
     </div>
@@ -72,17 +70,16 @@
       </div>
 
       <div class="segmented-group">
-        <select id="exportSrtMode" class="seg-select" title="Chọn chế độ tải file .SRT">
-          <option value="vi">.SRT Việt</option>
-          <option value="zh">.SRT Trung</option>
+        <select id="exportSrtMode" class="seg-select" style="max-width:74px;" title="Chọn chế độ tải file .SRT">
+          <option value="vi">Việt</option>
+          <option value="zh">Trung</option>
           <option value="bilingual">Song Ngữ</option>
         </select>
-        <button class="seg-btn" id="btnDownloadSrt" title="Tải ngay file .SRT về máy">📥</button>
+        <button class="seg-btn" id="btnDownloadSrt" title="Tải ngay file .SRT về máy">📥 SRT</button>
       </div>
 
       <div class="segmented-group export-cta-group">
-        <button class="seg-btn seg-amber" id="btnRenderPreview" title="Xuất thử nhanh 12 giây đầu">🎬 Thử 12s</button>
-        <button class="seg-btn seg-primary" id="btnOpenExportModal" title="Mở trung tâm xuất video (Đầy đủ, Cắt tập, Chất lượng gốc)">🚀 Xuất Video</button>
+        <button class="seg-btn seg-primary" id="btnOpenExportModal" title="Mở trung tâm xuất video (Đầy đủ, Cắt tập, Chất lượng gốc)">🚀 Xuất</button>
       </div>
       <button class="btn btn-sm" id="btnRenderFull" style="display:none;">Xuất</button>
     </div>
@@ -95,7 +92,6 @@
       <div class="pane-resizer-v resizer-left" id="resizerLeft" title="Kéo để thay đổi độ rộng bảng bên trái"></div>
       <div class="tab-bar">
         <button class="tab-btn active" data-left-tab="tab-subs">💬 Lời Thoại</button>
-        <button class="tab-btn" data-left-tab="tab-chars">📚 Thuật Ngữ</button>
         <button class="tab-btn" data-left-tab="tab-voices">🎙️ Kho Giọng</button>
         <button class="tab-btn" data-left-tab="tab-exports">⚙️ Cấu Hình & Xuất</button>
       </div>
@@ -103,15 +99,14 @@
       <!-- TAB 1: SUBTITLES & CUES (UNIFIED COMPACT COMMAND HEADER + CUE STREAM) -->
       <div class="tab-content active" id="tab-subs">
         <div class="cluster-box sub-command-cluster">
-          <!-- Row 1: Genre & AI Model in a 2-column compact grid -->
+          <!-- Row 1: Style Profile & AI Model in a 2-column compact grid -->
           <div class="grid-2col">
             <div class="compact-field">
-              <label>Bối cảnh / Thể loại</label>
-              <select id="genreSelect">
-                <option value="tien_hiep">⚔️ Tiên hiệp / Cổ trang (Ta - Ngươi)</option>
-                <option value="cung_dau">👑 Cung đấu / Quyền mưu</option>
-                <option value="tong_tai">🏢 Tổng tài / Đô thị</option>
-                <option value="review_phim">🎬 Thuyết minh / Review</option>
+              <label>🎭 Mẫu tham chiếu</label>
+              <select id="styleProfileSelect" title="Chọn phong cách dịch tham chiếu (Hà Nhân / Hàn Bối Tháp)">
+                <option value="">Mặc định (Không dùng mẫu)</option>
+                <option value="ha_nhan">Hà Nhân</option>
+                <option value="han_boi_thap">Hàn Bối Tháp</option>
               </select>
             </div>
             <div class="compact-field">
@@ -165,44 +160,7 @@
         <div id="cueListContainer" class="cue-list"></div>
       </div>
 
-      <!-- TAB 2: UNIFIED MANDATORY GLOSSARY (MASTER PROMPT) & QUICK TRANSLATOR LOOKUP -->
-      <div class="tab-content" id="tab-chars">
-        <div class="cluster-box">
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>📚 Tra Từ Điển QT & Phiên Âm Hán-Việt</span>
-              <span class="cue-badge" id="qtStatsBadge">498,360 từ</span>
-            </div>
-            <div class="inline-search-row">
-              <input type="text" id="qtLookupInput" placeholder="Nhập chữ Hán / tên riêng (VD: 纳兰嫣然, 焰分噬浪尺)..." style="flex:1;" />
-              <button class="btn btn-sm btn-cyan" id="btnQtLookup">Tra QT</button>
-            </div>
-            <div id="qtLookupResult" class="lookup-result-box" style="display:none;"></div>
-          </div>
-
-          <div class="cluster-divider"></div>
-
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <div style="display:flex; align-items:center; gap:5px;">
-                <span>📜 Bảng Thuật Ngữ Bắt Buộc</span>
-                <span class="cue-badge" id="glossaryCountBadge">0 mục</span>
-              </div>
-              <div style="display:flex; gap:5px;">
-                <button class="btn btn-sm btn-amber" id="btnScanCharsInTab" title="Dùng AI quét tự động tên nhân vật, địa danh, tông môn từ phụ đề">✨ Quét AI</button>
-                <button class="btn btn-sm btn-primary" id="btnAddChar">+ Thêm Từ</button>
-              </div>
-            </div>
-            <div class="muted-note">
-              💡 Mọi tên riêng & xưng hô tại đây được khóa cứng vào <b>Master Prompt</b> khi dịch phim.
-            </div>
-          </div>
-        </div>
-
-        <div id="glossaryListContainer" class="cue-list"></div>
-      </div>
-
-      <!-- TAB 3: CAPCUT VOICE BANK (SINGLE NARRATOR VOICE HUB) -->
+      <!-- TAB 2: CAPCUT VOICE BANK (SINGLE NARRATOR VOICE HUB) -->
       <div class="tab-content" id="tab-voices">
         <div class="cluster-box">
           <div class="grid-2col">
@@ -236,10 +194,7 @@
               <input type="checkbox" id="chkSkipExistingTts" />
               <span>⏭️ Bỏ qua câu đã có TTS</span>
             </label>
-            <button class="btn btn-sm btn-emerald" id="btnFixOverlapsTab" style="padding: 2px 10px; font-size: 11px; margin-left: auto;" title="Tự động co giãn tốc độ & khử đè chồng giọng cho toàn bộ câu">
-              🛡️ Khử Đè Giọng
-            </button>
-            <button class="btn btn-sm btn-outline" id="btnMergeSpeakerCues" style="padding: 2px 10px; font-size: 11px; margin-left: 6px;" title="Tự động gộp các câu thoại ngắn bị ngắt quãng của cùng một nhân vật">
+            <button class="btn btn-sm btn-outline" id="btnMergeSpeakerCues" style="padding: 2px 10px; font-size: 11px; margin-left: auto;" title="Tự động gộp các câu thoại ngắn bị ngắt quãng của cùng một nhân vật">
               🔗 Gộp Câu Cùng Nhân Vật
             </button>
           </div>
@@ -276,11 +231,14 @@
           </div>
         </div>
 
-        <!-- Cluster B: Clean Export History Hub (Range settings moved into unified Export Modal) -->
+        <!-- Cluster B: Quick Output Downloads & Clean Export History Hub -->
         <div class="cluster-box" style="flex:1; min-height:0;">
           <div class="cluster-header">
             <span>🎬 Lịch Sử Xuất Video MP4</span>
-            <button class="btn btn-sm btn-primary" id="btnOpenExportFromTab">🚀 Mở Hộp Thoại Xuất...</button>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm" id="btnQuickDlSrt" title="Tải file .SRT theo chế độ đang chọn">📥 .SRT</button>
+              <button class="btn btn-sm btn-primary" id="btnOpenExportFromTab">🚀 Xuất Video MP4...</button>
+            </div>
           </div>
           <div id="exportHistoryContainer" class="cue-list" style="flex:1; overflow-y:auto;"></div>
         </div>
@@ -298,9 +256,7 @@
                 <span class="blur-box-label">Che Phụ Đề Gốc (Blur)</span>
                 <div class="blur-resize-handle" id="blurResizeHandle"></div>
               </div>
-              <div class="subtitle-box-overlay" id="liveSubtitleOverlay" title="Kéo trực tiếp để đổi vị trí phụ đề">
-                Phụ đề hiển thị tại đây
-              </div>
+              <canvas class="subtitle-preview-canvas" id="subtitlePreviewCanvas" title="Kéo trực tiếp để đổi vị trí phụ đề"></canvas>
             </div>
           </div>
         </div>
@@ -329,99 +285,7 @@
 
       <!-- RIGHT TAB 1: UNIFIED SUBTITLE INSPECTOR -->
       <div class="tab-content active" id="rtab-substyle">
-        <div class="cluster-box">
-          <!-- Group 1: Display & Typography -->
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>Kiểu Hiển Thị & Phông Chữ</span>
-            </div>
-            <div class="grid-2col">
-              <div class="compact-field">
-                <label>Chế độ</label>
-                <select id="subDisplayMode">
-                  <option value="vi">Chỉ Tiếng Việt</option>
-                  <option value="bilingual">Song ngữ Việt-Trung</option>
-                  <option value="zh">Chỉ Tiếng Trung</option>
-                  <option value="hidden">Ẩn phụ đề</option>
-                </select>
-              </div>
-              <div class="compact-field">
-                <label>Phông chữ</label>
-                <select id="subFontFamily">
-                  <option value="Segoe UI">Segoe UI Bold</option>
-                  <option value="Arial">Arial Bold</option>
-                  <option value="Tahoma">Tahoma Bold</option>
-                  <option value="Times New Roman">Times New Roman</option>
-                  <option value="Verdana">Verdana Bold</option>
-                  <option value="Trebuchet MS">Trebuchet MS</option>
-                  <option value="Impact">Impact</option>
-                </select>
-              </div>
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Cỡ chữ: <b id="lblFontSize">44</b>px</span>
-              <input type="range" id="subFontSize" class="range-slider" min="20" max="84" value="44" />
-            </div>
-          </div>
-
-          <div class="cluster-divider"></div>
-
-          <!-- Group 2: 4-Swatch Color Grid + Stroke/Shadow/Background -->
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>Bảng Màu & Hiệu Ứng Viền / Nền</span>
-            </div>
-            <div class="color-swatch-grid">
-              <label class="swatch-item">
-                <input type="color" id="subTextColor" value="#FFFFFF" />
-                <span>Chữ chính</span>
-              </label>
-              <label class="swatch-item">
-                <input type="color" id="subSecColor" value="#FFD54F" />
-                <span>Song ngữ</span>
-              </label>
-              <label class="swatch-item">
-                <input type="color" id="subStrokeColor" value="#000000" />
-                <span>Màu viền</span>
-              </label>
-              <label class="swatch-item">
-                <input type="color" id="subBgColor" value="#090D16" />
-                <span>Hộp nền</span>
-              </label>
-            </div>
-
-            <div class="slider-row">
-              <span class="field-label">Độ dày viền: <b id="lblStrokeWidth">3</b>px</span>
-              <input type="range" id="subStrokeWidth" class="range-slider" min="0" max="10" step="1" value="3" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Đổ bóng: <b id="lblShadowOpacity">65</b>%</span>
-              <input type="range" id="subShadowOpacity" class="range-slider" min="0" max="100" value="65" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Độ đậm nền: <b id="lblBgOpacity">65</b>%</span>
-              <input type="range" id="subBgOpacity" class="range-slider" min="0" max="100" value="65" />
-            </div>
-          </div>
-
-          <div class="cluster-divider"></div>
-
-          <!-- Group 3: Position X/Y -->
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>Vị Trí Phụ Đề</span>
-              <button class="btn btn-sm" id="btnResetSubPos">Căn giữa dưới</button>
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Ngang X: <b id="lblSubPosX">50</b>%</span>
-              <input type="range" id="subPosX" class="range-slider" min="10" max="90" step="0.5" value="50" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Dọc Y: <b id="lblSubPosY">84</b>%</span>
-              <input type="range" id="subPosY" class="range-slider" min="8" max="95" step="0.5" value="84" />
-            </div>
-          </div>
-        </div>
+        <div id="subtitleStylePanelMount"></div>
       </div>
 
       <!-- RIGHT TAB 2: UNIFIED BLUR REGION INSPECTOR -->
@@ -500,10 +364,10 @@
 
           <div class="cluster-divider"></div>
 
-          <!-- Per-Clip Inspector & Fade In/Out -->
+          <!-- Per-Clip Inspector -->
           <div class="cluster-section">
             <div class="cluster-header">
-              <span>🎯 Khối Đang Chọn (Per-Clip Audio & Fade)</span>
+              <span>🎯 Khối Đang Chọn (Per-Clip Audio)</span>
               <span class="cue-badge" id="lblSelectedClipBadge">Chưa chọn</span>
             </div>
             <div class="slider-row">
@@ -514,37 +378,6 @@
               <span class="field-label">Tốc độ đọc: <b id="lblSelectedCueSpeed">1.0</b>x</span>
               <input type="range" id="selectedCueSpeedRange" class="range-slider" min="0.7" max="2.0" step="0.05" value="1.0" />
             </div>
-            <div class="slider-row">
-              <span class="field-label">Fade In: <b id="lblFadeIn">0</b>ms</span>
-              <input type="range" id="audioFadeIn" class="range-slider" min="0" max="2000" step="100" value="0" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Fade Out: <b id="lblFadeOut">0</b>ms</span>
-              <input type="range" id="audioFadeOut" class="range-slider" min="0" max="2000" step="100" value="0" />
-            </div>
-          </div>
-
-          <div class="cluster-divider"></div>
-
-          <!-- Video & Image FX: Brightness, Contrast, Saturation & Reverse -->
-          <div class="cluster-section">
-            <div class="cluster-header">
-              <span>🎨 Bộ Lọc Hình Ảnh / Video (Color FX)</span>
-              <button class="seg-btn" id="btnResetVideoFx" style="font-size:11px; padding:2px 8px;">Reset</button>
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Độ sáng (Brightness): <b id="lblFxBrightness">100</b>%</span>
-              <input type="range" id="fxBrightness" class="range-slider" min="50" max="150" value="100" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Độ tương phản (Contrast): <b id="lblFxContrast">100</b>%</span>
-              <input type="range" id="fxContrast" class="range-slider" min="50" max="150" value="100" />
-            </div>
-            <div class="slider-row">
-              <span class="field-label">Độ bão hòa (Saturation): <b id="lblFxSaturation">100</b>%</span>
-              <input type="range" id="fxSaturation" class="range-slider" min="0" max="200" value="100" />
-            </div>
-            <button class="seg-btn" id="btnReverseSelectedClip" style="width:100%; margin-top:8px; padding:7px; font-weight:600;">⏪ Đảo Ngược Đoạn Clip (Reverse)</button>
           </div>
 
           <div class="cluster-divider"></div>
@@ -583,31 +416,13 @@
           <button class="seg-btn" id="btnTlAddBlur" title="Thêm vùng làm mờ (Blur) mới tại vạch phát">🌫️ +Blur</button>
           <button class="seg-btn" id="btnTlSplitCue" title="Tách đôi khối đang chọn tại vạch phát (Phím S)">✂️ Tách (S)</button>
           <button class="seg-btn" id="btnTlMergeCue" title="Gộp câu đang chọn với câu kế tiếp">🔗 Gộp Kế</button>
-          <button class="seg-btn seg-danger" id="btnTlDeleteCue" title="Xoá giữ chỗ (Phím Delete)">🗑️ Xoá</button>
-          <button class="seg-btn" id="btnTlRippleDelete" title="Xoá dồn Timeline (Phím Shift+Delete)">🧲 Xoá Dồn</button>
-          <button class="seg-btn" id="btnTlTrimHead" title="Cắt đầu dồn (Phím Q)">⏪ Q</button>
-          <button class="seg-btn" id="btnTlTrimTail" title="Cắt đuôi dồn (Phím W)">⏩ W</button>
-          <button class="seg-btn" id="btnTlDeleteGap" title="Xoá khoảng trống đen Gap">🧲 Gap</button>
-        </div>
-
-        <div class="segmented-group">
-          <select id="selectClearTrack" class="seg-select" style="width:130px;">
-            <option value="tts">🔊 Dòng Giọng TTS</option>
-            <option value="sub">💬 Dòng Phụ Đề</option>
-            <option value="blur">🌫️ Dòng Vùng Blur</option>
-          </select>
-          <button class="seg-btn seg-danger" id="btnTlClearTrack" title="Xoá sạch toàn bộ 1 dòng trên timeline">🧹 Xoá dòng</button>
+          <button class="seg-btn seg-danger" id="btnTlDeleteCue" title="Xoá khối đang chọn (Phím Delete)">🗑️ Xoá</button>
         </div>
       </div>
 
-      <!-- Center: Selected Target Status & Quick Clip Volume -->
+      <!-- Center: Selected Target Status -->
       <div class="timeline-toolbar-group" style="gap:10px;">
         <span class="tl-status-hint" id="selectedCueStatus">🖱️ Lăn chuột: Cuộn • Ctrl+Lăn: Zoom • Click: Chọn khối</span>
-        <div class="tl-vol-pill" title="Âm lượng riêng của mục đang chọn trên timeline">
-          <span>🔊 Clip:</span>
-          <input type="range" id="tlClipVolRange" min="0" max="200" value="100" style="width:65px; accent-color:#6366f1;" />
-          <span id="lblTlClipVol" style="min-width:30px; font-weight:600;">100%</span>
-        </div>
       </div>
 
       <!-- Right: Snap & Timeline Zoom -->
@@ -714,198 +529,109 @@
     </div>
   </div>
 
-  <!-- UNIFIED EXPORT VIDEO MODAL (ALL-IN-ONE: DESTINATION + QUALITY + TIME RANGE) -->
+  <!-- UNIFIED EXPORT VIDEO MODAL -->
   <div class="modal-backdrop" id="exportVideoModal">
-    <div class="modal-dialog" style="width: min(560px, 95vw);">
+    <div class="modal-dialog" style="width: min(470px, 94vw);">
       <div class="modal-header">
-        <h3>🚀 Trung Tâm Xuất Video (Đầy Đủ · Cắt Tập · Chất Lượng Gốc)</h3>
+        <h3>🚀 Xuất Video</h3>
         <button class="btn btn-sm" id="btnCloseExportModal">✕</button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" style="gap: 10px;">
         <div>
-          <label class="modal-field-title">1. Chọn nơi lưu file Video (.MP4) trên máy tính:</label>
+          <label class="modal-field-title">Nơi lưu (.MP4)</label>
           <div style="display:flex; gap:6px;">
-            <input type="text" id="customExportPathInput" style="flex:1;" placeholder="Nhấn 'Chọn nơi lưu...' hoặc để trống để lưu vào thư mục exports" />
-            <button class="btn btn-primary" id="btnBrowseExportPath">📂 Chọn nơi lưu...</button>
+            <input type="text" id="customExportPathInput" style="flex:1;" placeholder="Mặc định lưu trong exports" />
+            <button class="btn btn-primary" id="btnBrowseExportPath">📂 Chọn...</button>
           </div>
         </div>
 
         <div>
-          <label class="modal-field-title">2. Chế độ Xuất Nhanh & Bảo Toàn Chất Lượng Gốc:</label>
+          <label class="modal-field-title">Chế độ xuất</label>
           <select id="exportQualityModeSelect" style="width:100%; padding:7px 10px;">
-            <option value="original_crf16" selected>✨ Chất Lượng Gốc Tuyệt Đối (CRF 16 Superfast — Nung Phụ Đề + Che Mờ Blur + Trộn Âm TTS/BGM)</option>
-            <option value="original_stream_copy">⚡ Siêu Tốc 500x Stream Copy (Giữ 100% Bitrate Video Gốc không mã hoá lại + Trộn Âm TTS/BGM + Softsub)</option>
+            <option value="original_crf16" selected>✨ Chất lượng gốc (Phụ đề + Blur + Âm thanh)</option>
+            <option value="original_stream_copy">⚡ Siêu tốc 500x (Copy luồng gốc + Softsub)</option>
           </select>
         </div>
 
-        <div class="cluster-box" style="background:var(--bg-input);">
-          <label class="modal-field-title" style="margin-bottom:2px;">3. Phạm vi thời lượng (Để trống để xuất toàn bộ, hoặc nhập phút để cắt tập):</label>
-          <div class="field-row" style="gap:8px; justify-content:flex-start;">
-            <span class="field-label">Từ phút:</span>
-            <input type="number" id="renderStartMin" placeholder="0 (Đầu phim)" min="0" step="1" style="width:110px;" />
-            <span class="field-label">Đến phút:</span>
-            <input type="number" id="renderEndMin" placeholder="Hết phim" min="1" step="1" style="width:110px;" />
-            <button class="btn btn-sm" id="btnRenderRange" title="Xuất nhanh theo đoạn phút đã nhập">✂️ Xuất Đoạn Này</button>
+        <div class="cluster-box" style="background:var(--bg-input); padding:8px 10px;">
+          <label class="modal-field-title" style="margin-bottom:5px;">Cắt đoạn (để trống nếu xuất hết)</label>
+          <div class="grid-2col" style="gap:8px;">
+            <div class="compact-field">
+              <label>Từ phút</label>
+              <input type="number" id="renderStartMin" placeholder="0" min="0" step="1" />
+            </div>
+            <div class="compact-field">
+              <label>Đến phút</label>
+              <input type="number" id="renderEndMin" placeholder="Hết phim" min="1" step="1" />
+            </div>
           </div>
-          <button class="btn btn-cyan btn-sm" id="btnRenderFastSoftsub" style="width:100%; justify-content:center; margin-top:4px;">
-            ⚡ Xuất Siêu Tốc 500x Ngay (Copy Luồng Gốc + Trộn Âm + Softsub)
-          </button>
         </div>
 
         <div id="exportResultBanner" class="export-success-banner" style="display:none;">
           <div style="font-weight:700; margin-bottom:4px;">✅ Xuất video thành công!</div>
           <div id="exportResultPathText" style="word-break:break-all; color:#e2e8f0; margin-bottom:8px;"></div>
           <div style="display:flex; gap:8px;">
-            <button class="btn btn-sm btn-emerald" id="btnOpenExportFolder">📂 Mở thư mục chứa Video</button>
-            <a id="btnDownloadExportLink" href="#" target="_blank" class="btn btn-sm btn-primary" style="text-decoration:none;">⬇️ Tải / Phát file</a>
+            <button class="btn btn-sm btn-emerald" id="btnOpenExportFolder">📂 Mở thư mục</button>
+            <a id="btnDownloadExportLink" href="#" target="_blank" class="btn btn-sm btn-primary" style="text-decoration:none;">⬇️ Tải file</a>
           </div>
         </div>
       </div>
       <div class="modal-footer">
         <button class="btn" id="btnCancelExportModal">Đóng</button>
-        <button class="btn btn-emerald" id="btnConfirmStartExport" style="padding:7px 16px;">🚀 Bắt Đầu Xuất Video</button>
+        <button class="btn btn-emerald" id="btnConfirmStartExport" style="padding:7px 16px;">🚀 Xuất Video</button>
       </div>
     </div>
   </div>
 
-  <!-- BILIBILI DIRECT IMPORTER MODAL -->
+  <!-- UNIFIED MULTI-PLATFORM FAST DOWNLOADER MODAL -->
   <div class="modal-backdrop" id="bilibiliModal">
-    <div class="modal-dialog" style="width: min(490px, 94vw);">
+    <div class="modal-dialog" style="width: min(470px, 94vw); max-height: 88vh; overflow-y: auto;">
       <div class="modal-header">
-        <h3>📺 Tải Video & Phụ Đề Trực Tiếp Từ Bilibili</h3>
+        <h3>🌐 Tải Video / Playlist</h3>
         <button class="btn btn-sm" id="btnCloseBiliModal">✕</button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" style="gap: 10px;">
         <div>
-          <label class="modal-field-title">Nhập Link Bilibili hoặc Mã BV (VD: BV1EWxd6sExz):</label>
-          <input type="text" id="biliInputUrl" style="width:100%; padding:7px 10px;" placeholder="https://www.bilibili.com/video/BV1... hoặc BV1..." />
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:5px;">
+            <label class="modal-field-title" style="margin:0;">Link Video / Playlist</label>
+            <button class="btn btn-sm btn-cyan" id="btnProbeMediaUrls" type="button" title="Quét danh sách video từ link hoặc playlist">
+              🔍 Quét link
+            </button>
+          </div>
+          <textarea id="biliInputUrl" rows="3" style="width:100%; padding:7px 10px; font-size:12px;" placeholder="Dán 1 hoặc nhiều link (YouTube, Bilibili, Douyin, TikTok, mã BV...)"></textarea>
         </div>
-        <div class="grid-2col">
-          <div class="compact-field">
-            <label>Chất lượng luồng MP4</label>
+
+        <div id="dlProbeResultsBox" class="cluster-box" style="display:none; background:var(--bg-input); max-height:150px; overflow-y:auto; padding:8px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px;">
+            <span id="dlProbeSummaryText" style="font-size:11.5px; font-weight:700; color:#38bdf8;">0 video</span>
+            <div style="display:flex; gap:6px;">
+              <button class="btn btn-sm" id="btnProbeSelectAll" type="button">Chọn hết</button>
+              <button class="btn btn-sm" id="btnProbeSelectNone" type="button">Bỏ chọn</button>
+            </div>
+          </div>
+          <div id="dlProbeList" style="display:flex; flex-direction:column; gap:4px;"></div>
+        </div>
+
+        <div style="display:flex; align-items:end; gap:10px;">
+          <div class="compact-field" style="flex:1;">
+            <label>Độ phân giải</label>
             <select id="biliQnSelect">
-              <option value="16">360p (Tải siêu nhanh)</option>
-              <option value="32" selected>480p (Chuẩn rõ nét)</option>
-              <option value="64">720p HD</option>
-              <option value="80">1080p Full HD</option>
+              <option value="best">4K 30fps</option>
+              <option value="1080" selected>1080p 30fps</option>
+              <option value="720">720p 30fps</option>
+              <option value="480">480p 30fps</option>
+              <option value="360">360p 30fps</option>
             </select>
           </div>
-          <div class="compact-field">
-            <label>Tập (Page P1, P2...)</label>
-            <input type="number" id="biliPageInput" value="1" min="1" step="1" />
-          </div>
+          <label class="chip-toggle chip-cyan" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;">
+            <input type="checkbox" id="chkDlFetchSubs" />
+            <span>.srt</span>
+          </label>
         </div>
-        <label class="chip-toggle chip-cyan" style="justify-content:flex-start;">
-          <input type="checkbox" id="chkBiliAutoStt" checked />
-          <span>⚡ Tự động lấy CC Subtitle Bilibili (hoặc tách bằng CapCut ASR nếu chưa có CC)</span>
-        </label>
       </div>
       <div class="modal-footer">
         <button class="btn" id="btnCancelBiliModal">Huỷ</button>
-        <button class="btn btn-cyan" id="btnConfirmImportBili" style="padding:7px 16px;">⬇️ Tải Vào Dự Án</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- HARDSUB OCR SCANNER MODAL -->
-  <div class="modal-backdrop" id="ocrModal">
-    <div class="modal-dialog" style="width: min(540px, 95vw);">
-      <div class="modal-header">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <h3>🔍 Quét Phụ Đề Cứng Hardsub (RapidOCR ONNX)</h3>
-          <span class="badge" id="ocrHardwareBadge" style="background:#1e1b4b; color:#a5b4fc; border:1px solid #4338ca; font-size:10px; padding:2px 6px;">CPU ONNX</span>
-        </div>
-        <button class="btn btn-sm" id="btnCloseOcrModal">✕</button>
-      </div>
-      <div class="modal-body">
-        <p style="font-size:12px; color:#94a3b8; margin:0 0 10px 0;">
-          Tự động trích xuất chữ phụ đề ăn chết vào video thành file .SRT chuẩn thời lượng, loại bỏ frame tĩnh và gộp câu thoại thông minh.
-        </p>
-
-        <!-- ROI Coordinates -->
-        <div style="background:#0f172a; padding:10px; border-radius:6px; border:1px solid #1e293b; margin-bottom:12px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <label class="modal-field-title" style="margin:0;">Vùng quét chữ (Tỷ lệ khung hình %):</label>
-            <button class="btn btn-sm" id="btnPreviewOcrRoi" style="padding:2px 8px; font-size:11px;">👁️ Xem Thử Vùng Quét</button>
-          </div>
-          <div style="display:grid; grid-template-columns: repeat(4, 1fr); gap:8px;">
-            <div class="compact-field">
-              <label>X (%)</label>
-              <input type="number" id="ocrRoiX" value="5" min="0" max="100" step="1" />
-            </div>
-            <div class="compact-field">
-              <label>Y (%)</label>
-              <input type="number" id="ocrRoiY" value="78" min="0" max="100" step="1" />
-            </div>
-            <div class="compact-field">
-              <label>Rộng (%)</label>
-              <input type="number" id="ocrRoiW" value="90" min="5" max="100" step="1" />
-            </div>
-            <div class="compact-field">
-              <label>Cao (%)</label>
-              <input type="number" id="ocrRoiH" value="20" min="5" max="100" step="1" />
-            </div>
-          </div>
-          <div id="ocrRoiPreviewContainer" style="margin-top:8px; display:none; text-align:center; background:#020617; border-radius:4px; padding:4px;">
-            <img id="ocrRoiPreviewImg" src="" alt="Vùng quét" style="max-width:100%; max-height:120px; object-fit:contain; border:1px dashed #38bdf8;" />
-          </div>
-        </div>
-
-        <!-- Sampling & Thresholds -->
-        <div class="grid-2col" style="margin-bottom:12px;">
-          <div class="compact-field">
-            <label>Tần suất lấy mẫu</label>
-            <select id="ocrFpsSample">
-              <option value="2.0">2 FPS (Quét cực nhanh)</option>
-              <option value="4.0" selected>4 FPS (Chuẩn khuyên dùng)</option>
-              <option value="8.0">8 FPS (Video thoại nhanh)</option>
-            </select>
-          </div>
-          <div class="compact-field">
-            <label>Độ tin cậy tối thiểu</label>
-            <select id="ocrMinConfidence">
-              <option value="0.55">0.55 (Bắt chữ mờ)</option>
-              <option value="0.65" selected>0.65 (Chuẩn sạch nét)</option>
-              <option value="0.75">0.75 (Chính xác cao)</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="grid-2col" style="margin-bottom:12px;">
-          <div class="compact-field">
-            <label>Chế độ lưu phụ đề</label>
-            <select id="ocrSaveMode">
-              <option value="replace" selected>Ghi đè danh sách câu cũ</option>
-              <option value="append">Nối tiếp vào sau câu cũ</option>
-            </select>
-          </div>
-          <div class="compact-field">
-            <label>Ngưỡng tương đồng gộp câu</label>
-            <select id="ocrSimThreshold">
-              <option value="0.80">80%</option>
-              <option value="0.85" selected>85% (Chuẩn)</option>
-              <option value="0.90">90%</option>
-            </select>
-          </div>
-        </div>
-
-        <!-- Progress Box -->
-        <div id="ocrProgressBox" style="display:none; background:#0f172a; border:1px solid #1e293b; border-radius:6px; padding:10px;">
-          <div style="display:flex; justify-content:space-between; font-size:12px; margin-bottom:4px;">
-            <span id="ocrProgressTitle" style="color:#38bdf8; font-weight:600;">Đang quét phụ đề Hardsub...</span>
-            <span id="ocrProgressPct" style="font-weight:700;">0%</span>
-          </div>
-          <div style="height:6px; background:#1e293b; border-radius:3px; overflow:hidden;">
-            <div id="ocrProgressBar" style="height:100%; width:0%; background:linear-gradient(90deg, #38bdf8, #818cf8); transition:width 0.2s;"></div>
-          </div>
-          <div style="display:flex; justify-content:flex-end; margin-top:8px;">
-            <button class="btn btn-sm btn-danger" id="btnCancelOcrScan" style="font-size:11px; padding:2px 8px;">✕ Dừng Quét</button>
-          </div>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn" id="btnCancelOcrModal">Đóng</button>
-        <button class="btn btn-primary" id="btnConfirmStartOcr" style="background:#6366f1; padding:7px 16px;">🔍 Bắt Đầu Quét Hardsub</button>
+        <button class="btn btn-cyan" id="btnConfirmImportBili" style="padding:7px 16px;">⚡ Tải về</button>
       </div>
     </div>
   </div>
@@ -917,6 +643,9 @@
   <audio id="ttsPreviewAudio"></audio>
   <audio id="bgmPreviewAudio" loop></audio>
 
+  <script src="/subtitle_style_store.js"></script>
+  <script src="/subtitle_style_panel.js"></script>
+  <script src="/subtitle_preview_canvas.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

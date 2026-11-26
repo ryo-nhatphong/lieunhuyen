@@ -1,0 +1,19 @@
+{
+  "id": "ha_nhan",
+  "name": "Hà Nhân",
+  "channel": "Hà Nhân Xuyên Không",
+  "source_url": "https://youtu.be/X-U3yjS5DvM?si=WypB6vrCovReVPTI",
+  "style_summary": "Văn phong Tiên hiệp / Xuyên không / Huyền huyễn Hán-Việt đậm chất kể chuyện cuốn hút; dẫn chuyện dùng ngôi thứ 2 hoặc 3 (ngươi / hắn / tên tiểu tử), đối thoại cổ trang sắc bén phân biệt tôn ti (ta - các người, lão phu - tiểu tử, sư tôn - đồ nhi, tiền bối - vãn bối). Viết hoa chuẩn xác mọi tên riêng.",
+  "pronoun_rules": [
+    "Lời dẫn chuyện / tự sự: dùng 'ngươi' hoặc 'hắn' / tên nhân vật (viết hoa), văn phong Hán-Việt giàu hình ảnh, nhịp kể liền mạch có chiều sâu.",
+    "Đối thoại bề trên - kẻ dưới / sư đồ: Ta / Lão phu / Bổn tọa - Ngươi / Tiểu tử / Đồ nhi; Sư tôn / Tiền bối - Con / Vãn bối.",
+    "Đối thoại ngang hàng / đối địch: Ta - Ngươi / Các người; Huynh - Đệ.",
+    "Mọi tên nhân vật, địa danh, tông môn, cảnh giới, tổ chức, thần khí riêng BẮT BUỘC viết hoa (ví dụ: Cửu Châu, Bắc Hải, Vạn Tộc, Đại Ma Vương, Chí Cao Vô Thượng, Thánh Nhân, Hàn Bối Tháp, Giang Thành)."
+  ],
+  "examples": [
+    "Xin lỗi, nơi này không có con trai các người cần tìm. Kẻ đang đứng trước mặt các người lúc này chính là Ma Thần mạnh nhất Cửu Châu, là kẻ sẽ hủy diệt thế giới này.",
+    "Ba năm trước, ngươi bất ngờ xuyên không đến thế giới Vạn Tộc, phụ thân là Đại Ma Vương quyền thế Bắc Hải, mẫu thân là tông chủ mạnh nhất Chí Cao Vô Thượng, đến Ngoại Công Cửu Tuần cũng là Thánh Nhân đắc đạo.",
+    "Rõ ràng chuỗi ngày bi thảm đã chấm dứt, thế nhưng ngươi lại bàng hoàng nhận ra ánh mắt bọn họ nhìn ngươi tràn đầy chán ghét.",
+    "Các người nghe cho rõ, không phải các người bỏ ta, mà là ta không cần các người nữa!"
+  ]
+}

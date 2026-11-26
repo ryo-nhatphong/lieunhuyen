@@ -1,9 +1,10 @@
 # BÁO CÁO TIẾN ĐỘ & NHẬT KÝ NÂNG CẤP DỰ ÁN CINEWEAVE STUDIO
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
-> **Nhánh phát triển:** `lieunhulong`  
-> **Cập nhật lần cuối:** 2026-11-23  
-> **Trạng thái:** Hoàn tất đồng bộ mã nguồn, tối ưu hóa giao diện và tích hợp cơ chế tự kiểm tra toàn vẹn.
+> **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)  
+> **Phiên bản hiện tại:** `v1.2`  
+> **Cập nhật lần cuối:** 2026-11-26  
+> **Trạng thái:** Hoàn tất nâng cấp v1.2 (Tải đa nền tảng, Bộ chỉnh phụ đề Canvas WYSIWYG, Style Tham Chiếu & Tinh gọn giao diện).
 
 ---
 
@@ -28,6 +29,12 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v1.2 (2026-11-26):**
+  - **Tải Video & Playlist Đa Nền Tảng (`media_downloader.py` + `yt-dlp`):** Hỗ trợ YouTube, Bilibili, Douyin, TikTok, quét danh sách Playlist, tự tối ưu đa luồng HTTP Range (`parallel_range_download` 16 luồng + pooled `requests.Session`) theo từng nền tảng, tùy chọn kèm `.srt` và tải nhanh `.MP4`/`.SRT`.
+  - **Subtitle Style Customizer WYSIWYG:** Thay thế bộ chỉnh phụ đề cũ bằng `subtitle_style_store.js`, `subtitle_style_panel.js`, `subtitle_preview_canvas.js` (hỗ trợ kéo thả căn giữa thông minh, hộp nền `roundRect`, per-cue `style_override`, đồng bộ xuất `.ass` với vector `\p1` bo góc).
+  - **Dịch Phim Thông Minh & Style Tham Chiếu:** Tích hợp 2 mẫu tham chiếu (**Hà Nhân**, **Hàn Bối Tháp**), quy tắc phiên âm tên nước ngoài sang âm Hán-Việt thuần túy, tích hợp ngầm từ điển Quick Translator chuẩn hóa tên riêng không tốn thêm quota.
+  - **Tinh gọn UI & Vá lỗi Xuất Video / Chọn Thư Mục:** Loại bỏ các thành phần thừa/trùng lặp, đấu nối `ducking_ratio` vào `sidechaincompress`, tự dọn `temp_dir`, hỗ trợ video kích thước lẻ, nâng cấp hộp thoại `QFileDialog` nổi giữa cửa sổ `desktop_app.py` và sửa `explorer.exe /select` cho đường dẫn có dấu cách.
 
 ### 2.1. Kiểm tra tính toàn vẹn môi trường (Integrity Check & Warnings)
 - **Vấn đề giải quyết:** Do kho lưu trữ tuân thủ chuẩn *Source-Only* (loại bỏ thư mục binary `runtime/` nặng >800MB để không vượt quá giới hạn 100MB của GitHub), người dùng khi mới tải repository về sẽ không có sẵn runtime Python nếu chưa cài đặt.
