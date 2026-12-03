@@ -954,6 +954,90 @@ function setupInspectorBindings() {
     "blurHRange",
   ].forEach((id) => el(id).addEventListener("input", bindBlur));
 
+  if (el("btnAutoDetectHardsub")) {
+    el("btnAutoDetectHardsub").addEventListener("click", async () => {
+      if (!state.project) {
+        showToast("Hãy mở hoặc nạp video trước khi nhận diện Hardsub.", "warning");
+        return;
+      }
+      const btn = el("btnAutoDetectHardsub");
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang quét...";
+      try {
+        const res = await fetch(`/api/projects/${state.project.id}/detect-hardsub?apply=false`, {
+          method: "POST",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi nhận diện Hardsub");
+        if (!data.detected) {
+          showToast(data.message || "Không phát hiện vùng hardsub rõ ràng.", "warning");
+          return;
+        }
+
+        // Push single Undo snapshot so Ctrl+Z reverts both Blur & Subtitle position
+        pushUndoSnapshot();
+        const br = data.blur_region;
+        const sp = data.subtitle_pos;
+
+        if (!state.project.blur_regions || !state.project.blur_regions.length) {
+          state.project.blur_regions = [
+            {
+              id: "blur-1",
+              name: "Che Hardsub Tiếng Trung",
+              enabled: true,
+              x_pct: br.x_pct,
+              y_pct: br.y_pct,
+              w_pct: br.w_pct,
+              h_pct: br.h_pct,
+              sigma: 22,
+              mode: "gaussian",
+              start_ms: 0,
+              end_ms: state.project.duration_ms || 0,
+            },
+          ];
+        }
+        const idx = state.activeBlurIdx || 0;
+        const targetRegion = state.project.blur_regions[idx] || state.project.blur_regions[0];
+        targetRegion.enabled = true;
+        targetRegion.x_pct = br.x_pct;
+        targetRegion.y_pct = br.y_pct;
+        targetRegion.w_pct = br.w_pct;
+        targetRegion.h_pct = br.h_pct;
+
+        if (el("chkBlurEnabled")) el("chkBlurEnabled").checked = true;
+        el("blurXRange").value = br.x_pct;
+        el("blurYRange").value = br.y_pct;
+        el("blurWRange").value = br.w_pct;
+        el("blurHRange").value = br.h_pct;
+        if (el("lblBlurX")) el("lblBlurX").textContent = br.x_pct;
+        if (el("lblBlurY")) el("lblBlurY").textContent = br.y_pct;
+        if (el("lblBlurW")) el("lblBlurW").textContent = br.w_pct;
+        if (el("lblBlurH")) el("lblBlurH").textContent = br.h_pct;
+
+        // Sync subtitle position to exact center of detected Blur region
+        state.project.subtitle_style = state.project.subtitle_style || {};
+        state.project.subtitle_style.posX = sp.posX;
+        state.project.subtitle_style.posY = sp.posY;
+        state.project.subtitle_style.pos_x_pct = sp.posX;
+        state.project.subtitle_style.pos_y_pct = sp.posY;
+        if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.store) {
+          window.CineWeaveSubtitle.store.updateStyle({ posX: sp.posX, posY: sp.posY });
+        }
+
+        renderVideoOverlays();
+        renderTimeline();
+        scheduleSaveProject();
+        showToast(`🎯 ${data.message}`);
+      } catch (err) {
+        showToast(err.message || "Không thể nhận diện Hardsub", "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    });
+  }
+
   el("btnAlignBlurToSub").addEventListener("click", () => {
     if (!state.project) return;
     const effSub =

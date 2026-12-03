@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)  
-> **Phiên bản hiện tại:** `v2.0`  
+> **Phiên bản hiện tại:** `v2.1`  
 > **Cập nhật lần cuối:** 2026-12-03  
-> **Trạng thái:** Hoàn tất nâng cấp v2.0 (Dịch Hybrid 3 tầng TM + Local Ollama + Gemini/DeepSeek, Auto Context Story Bible, Tải Hồng Quả & Bilibili 1080p, Két mã hóa API Key Vault, GPU NVENC & Vá toàn diện NLE/TTS/Subtitle/Export).
+> **Trạng thái:** Hoàn tất nâng cấp v2.1 (Tự nhận diện Hardsub thuần FFmpeg+NumPy & căn đồng bộ Blur + Phụ đề, Cổng Chặn Cứng Kho Tri Thức 3 tầng & Đồng bộ Knowledge Pack theo Rule 17).
 
 ---
 
@@ -29,6 +29,11 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v2.1 (2026-12-03):**
+  - **Tự Nhận Diện Vùng Hardsub & Căn Đồng Bộ Blur + Phụ Đề (`backend/hardsub_detector.py`):** Thuần FFmpeg + NumPy (0 thư viện mới, 100% offline, ~1.6–2.1s/video), trích song song 20 khung hình mẫu, lọc watermark/logo tĩnh bằng độ biến thiên giữa các frame, hỗ trợ cả video ngang `16:9` lẫn dọc `9:16`, tự đặt khung Blur phủ kín viền chữ và căn tâm Phụ đề mới.
+  - **Nút 1-Click `🎯 Tự tìm Hardsub` + API & Undo (`main.py`, `index.html`, `app.js`):** Mở endpoint `POST /api/projects/{project_id}/detect-hardsub`, gắn nút 1-click cạnh `Khớp phụ đề` trong tab Vùng Blur, lưu mốc Undo `Ctrl+Z` hoàn tác đồng thời cả Blur và Phụ đề, đăng ký vào `check_env.py` (12/12 PASS).
+  - **Đồng Bộ Kho Tri Thức (`knowledge_pack.zip` → `knowledge-latest`):** Cập nhật thêm kho câu dịch mới học từ phim `dl-d176419` (giờ thấp điểm DeepSeek) theo đúng Rule 17.
 
 - **Phiên bản v2.0 (2026-12-03):**
   - **Hệ thống Dịch Hybrid 3 Tầng & Watch & Learn (`knowledge_tm.py`, `local_llm_service.py`, `gemini_service.py`, `knowledge_sync.py`):** Kho SQLite FTS5 KnowledgeTM (tra cứu 0ms + Safe TM Lookup + phân cấp tin cậy user > cloud > local + lọc CJK Leakage Guard 0% sót chữ Hán), hỗ trợ đồng thời **Gemini 3 Flash**, **DeepSeek (`deepseek-flash` V4.1-Flash tắt tư duy sâu)** và **Local AI Ollama (`qwen3:14b` / `qwen2.5:14b`)**, đồng bộ gói tri thức `knowledge_pack.zip` qua GitHub Releases `knowledge-latest`.

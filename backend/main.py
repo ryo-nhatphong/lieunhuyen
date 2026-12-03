@@ -20,6 +20,7 @@ from backend.capcut_service import CapCutService, get_media_duration_ms, get_vid
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
+from backend.hardsub_detector import detect_hardsub_region
 from backend.knowledge_sync import knowledge_sync
 from backend.knowledge_tm import knowledge_tm
 from backend.local_llm_service import local_llm_svc
@@ -286,7 +287,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "2.0.0",
+        "version": "2.1.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -2012,6 +2013,56 @@ def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
         
     save_project(project_id, proj)
     return {"project": proj, "merged_count": merged_count}
+
+
+@app.post("/api/projects/{project_id}/detect-hardsub")
+def detect_project_hardsub(project_id: str, apply: bool = True) -> Dict[str, Any]:
+    """Tự nhận diện vùng hardsub bằng FFmpeg + NumPy (Phương án 1) và căn đồng bộ Blur + Phụ đề."""
+    project = load_project(project_id)
+    video_name = project.get("video_file") or ""
+    video_path = PROJECTS_DIR / project_id / video_name
+    if not video_name or not video_path.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file video gốc của dự án.")
+
+    res = detect_hardsub_region(
+        video_path=video_path,
+        duration_ms=int(project.get("duration_ms") or 0),
+        cues=project.get("cues") or [],
+    )
+    if res.get("detected") and apply:
+        br = res["blur_region"]
+        sp = res["subtitle_pos"]
+        regions = project.get("blur_regions") or []
+        if not regions:
+            regions = [
+                {
+                    "id": "blur-1",
+                    "name": "Che Hardsub Tiếng Trung",
+                    "enabled": True,
+                    "sigma": 22,
+                    "mode": "gaussian",
+                    "start_ms": 0,
+                    "end_ms": int(project.get("duration_ms") or 0),
+                }
+            ]
+        regions[0]["enabled"] = True
+        regions[0]["x_pct"] = br["x_pct"]
+        regions[0]["y_pct"] = br["y_pct"]
+        regions[0]["w_pct"] = br["w_pct"]
+        regions[0]["h_pct"] = br["h_pct"]
+        project["blur_regions"] = regions
+
+        st = project.get("subtitle_style") or {}
+        st["posX"] = sp["posX"]
+        st["posY"] = sp["posY"]
+        st["pos_x_pct"] = sp["posX"]
+        st["pos_y_pct"] = sp["posY"]
+        project["subtitle_style"] = st
+        save_project(project_id, project)
+        res["applied"] = True
+    else:
+        res["applied"] = False
+    return res
 
 
 @app.post("/api/projects/{project_id}/upload-bgm")

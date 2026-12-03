@@ -359,7 +359,10 @@
           <div class="cluster-section">
             <div class="cluster-header">
               <span>Toạ Độ & Kích Thước Khung</span>
-              <button class="btn btn-sm" id="btnAlignBlurToSub">Khớp phụ đề</button>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button class="btn btn-sm btn-primary" id="btnAutoDetectHardsub" title="Quét video bằng FFmpeg + NumPy để tự tìm hardsub và căn đồng bộ Blur + Phụ đề">🎯 Tự tìm Hardsub</button>
+                <button class="btn btn-sm" id="btnAlignBlurToSub">Khớp phụ đề</button>
+              </div>
             </div>
             <div class="slider-row">
               <span class="field-label">Trái X: <b id="lblBlurX">7</b>%</span>

@@ -17,6 +17,7 @@ modules = [
     ("Knowledge TM (SQLite Watch & Learn)", "backend.knowledge_tm"),
     ("Knowledge Sync (GitHub Releases)", "backend.knowledge_sync"),
     ("FFmpeg Render Engine", "backend.render_service"),
+    ("Hardsub Region Detector (NumPy)", "backend.hardsub_detector"),
     ("Media Downloader (yt-dlp)", "backend.media_downloader"),
     ("Auto Context & Story Bible", "backend.auto_context_service"),
     ("Từ điển Hán-Việt QuickConverter", "backend.qt_dictionary"),
