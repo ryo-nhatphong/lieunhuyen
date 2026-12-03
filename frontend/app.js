@@ -1048,10 +1048,13 @@ function setupInspectorBindings() {
       (effSub && typeof effSub.posY === "number" ? effSub.posY : null) ??
       (state.project.subtitle_style && state.project.subtitle_style.pos_y_pct) ??
       84;
-    el("blurXRange").value = 7;
+    el("blurXRange").value = 8;
     el("blurYRange").value = Math.max(0, Math.min(92, +(sy - 4).toFixed(1)));
-    el("blurWRange").value = 86;
+    el("blurWRange").value = 84;
     el("blurHRange").value = 8;
+    if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.store) {
+      window.CineWeaveSubtitle.store.updateStyle({ posX: 50 });
+    }
     bindBlur();
   });
 

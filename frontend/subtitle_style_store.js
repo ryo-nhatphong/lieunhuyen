@@ -71,7 +71,7 @@
     shadowBlur: 11,
     shadowOffsetX: 2,
     shadowOffsetY: 2,
-    posX: 49,
+    posX: 50,
     posY: 87,
     scale: 1.0,
   });

@@ -189,17 +189,17 @@ def detect_hardsub_region(
     grad = np.minimum(gx, 120.0) + 0.65 * np.minimum(gy, 120.0)
     stroke = (grad > 30.0).astype(np.float32)
 
-    # 2. Temporal variation mask: kill static watermarks/channel logos
+    # 2. Temporal variation mask: kill static & semi-static watermarks/disclaimers/channel logos
     diffs = np.abs(roi[1:, :-1, :-1] - roi[:-1, :-1, :-1])
-    change_ratio = np.mean(diffs > 12.0, axis=0)
-    dynamic_mask = (change_ratio >= 0.14).astype(np.float32)
+    change_ratio = np.mean(diffs > 14.0, axis=0)
+    dynamic_mask = (change_ratio >= 0.28).astype(np.float32)
 
     weighted_stroke = stroke * dynamic_mask[None, :, :]
 
-    # 3. Axis-Y profile in central 70% width (avoids corner logos)
-    x15 = int(W * 0.15)
-    x85 = int(W * 0.85)
-    row_per_frame = np.mean(weighted_stroke[:, :, x15:x85], axis=2)  # (N, Hr-1)
+    # 3. Axis-Y profile in central 64% width (avoids corner logos & bottom-left/right disclaimers)
+    x18 = int(W * 0.18)
+    x82 = int(W * 0.82)
+    row_per_frame = np.mean(weighted_stroke[:, :, x18:x82], axis=2)  # (N, Hr-1)
     # 60th percentile across frames keeps persistent subtitle band & suppresses scene clutter
     row_p60 = np.percentile(row_per_frame, 60, axis=0).astype(np.float32)
     row_smooth = _smooth_1d(row_p60, max(3, int(H * 0.012)))
@@ -249,24 +249,26 @@ def detect_hardsub_region(
                 bot_i += 1
             break
 
-    # 4. Axis-X profile inside [top_i, bot_i] using 95th percentile across frames (longest lines)
-    band = weighted_stroke[:, top_i : bot_i + 1, :]  # (N, band_h, W-1)
-    col_per_frame = np.mean(band, axis=1)  # (N, W-1)
-    col_p95 = np.percentile(col_per_frame, 95, axis=0).astype(np.float32)
-    col_smooth = _smooth_1d(col_p95, max(9, int(W * 0.03)))
+    # 4. Axis-X profile inside [top_i, bot_i] restricted to [10%..90%] (ignores corner watermarks/disclaimers)
+    x_scan_l = int(W * 0.10)
+    x_scan_r = int(W * 0.90)
+    band = weighted_stroke[:, top_i : bot_i + 1, x_scan_l:x_scan_r]  # (N, band_h, W_scan)
+    col_per_frame = np.mean(band, axis=1)  # (N, W_scan)
+    col_p92 = np.percentile(col_per_frame, 92, axis=0).astype(np.float32)
+    col_smooth = _smooth_1d(col_p92, max(9, int(W * 0.03)))
     col_base = float(np.percentile(col_smooth, 10))
     x_sig = np.maximum(0.0, col_smooth - col_base)
     x_peak = float(np.max(x_sig)) if x_sig.size else 0.0
 
     if x_peak > 0.015:
-        active_x = np.where(x_sig >= x_peak * 0.18)[0]
+        active_x = np.where(x_sig >= x_peak * 0.24)[0]
         if active_x.size >= 10:
-            left_x = int(active_x[0])
-            right_x = int(active_x[-1])
+            left_x = x_scan_l + int(active_x[0])
+            right_x = x_scan_l + int(active_x[-1])
         else:
-            left_x, right_x = int(W * 0.10), int(W * 0.90)
+            left_x, right_x = int(W * 0.15), int(W * 0.85)
     else:
-        left_x, right_x = int(W * 0.10), int(W * 0.90)
+        left_x, right_x = int(W * 0.15), int(W * 0.85)
 
     # Convert detected hardsub box to percentages of full frame
     box_x = round((left_x / W) * 100.0, 1)
@@ -274,24 +276,29 @@ def detect_hardsub_region(
     box_y = round(((roi_y0 + top_i) / H) * 100.0, 1)
     box_h = round(((bot_i - top_i + 1) / H) * 100.0, 1)
 
-    # Symmetrize horizontally if nearly centered (common for Chinese dramas)
-    center_x = box_x + box_w / 2.0
-    if abs(center_x - 50.0) <= 5.5:
-        half_w = max(50.0 - box_x, (box_x + box_w) - 50.0)
-        box_x = round(max(2.0, 50.0 - half_w), 1)
-        box_w = round(min(96.0, half_w * 2.0), 1)
+    # Always enforce centered horizontal symmetry for movie hardsubs (prevents off-center drift from background edges)
+    half_w = min(40.0, max(24.0, (box_w / 2.0)))
+    box_x = round(50.0 - half_w, 1)
+    box_w = round(half_w * 2.0, 1)
 
-    # 5. Compute safe padded Blur Region & aligned Subtitle position
-    # Extra horizontal padding ensures occasional extra-long dialogue lines stay fully covered
-    pad_y = 1.4
-    pad_x = 5.0
+    # 5. Compute safe padded Blur Region & aligned Subtitle position (centered at X=50%)
+    pad_y = 1.5
+    pad_x = 4.0
+    blur_w = round(max(56.0, min(84.0, box_w + 2.0 * pad_x)), 1)
+    blur_x = round(50.0 - blur_w / 2.0, 1)
+
     blur_y = round(max(0.0, box_y - pad_y), 1)
-    blur_h = round(min(100.0 - blur_y, max(7.0, min(24.0, box_h + 2.0 * pad_y))), 1)
-    blur_x = round(max(1.5, box_x - pad_x), 1)
-    blur_w = round(min(100.0 - blur_x - 1.5, max(45.0, min(97.0, box_w + 2.0 * pad_x))), 1)
+    blur_h = round(min(100.0 - blur_y, max(8.5, min(22.0, box_h + 2.0 * pad_y))), 1)
+    # If hardsub sits very close to bottom edge (>96%), extend blur cleanly to bottom & lift slightly for 2-line VN sub
+    if blur_y + blur_h >= 97.5:
+        blur_h = round(min(100.0 - blur_y, max(blur_h, 100.0 - blur_y)), 1)
+        if blur_h < 10.0:
+            blur_y = round(max(0.0, 100.0 - 10.5), 1)
+            blur_h = 10.5
 
-    sub_pos_x = round(blur_x + blur_w / 2.0, 1)
-    sub_pos_y = round(blur_y + blur_h / 2.0, 1)
+    sub_pos_x = 50.0
+    # Clamp subtitle Y <= 91.5% so 2-line Vietnamese subtitles never clip the bottom edge of the frame
+    sub_pos_y = round(min(91.5, blur_y + blur_h / 2.0), 1)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return {
