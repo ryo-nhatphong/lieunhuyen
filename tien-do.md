@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)  
-> **Phiên bản hiện tại:** `v1.2`  
-> **Cập nhật lần cuối:** 2026-11-26  
-> **Trạng thái:** Hoàn tất nâng cấp v1.2 (Tải đa nền tảng, Bộ chỉnh phụ đề Canvas WYSIWYG, Style Tham Chiếu & Tinh gọn giao diện).
+> **Phiên bản hiện tại:** `v2.0`  
+> **Cập nhật lần cuối:** 2026-12-03  
+> **Trạng thái:** Hoàn tất nâng cấp v2.0 (Dịch Hybrid 3 tầng TM + Local Ollama + Gemini/DeepSeek, Auto Context Story Bible, Tải Hồng Quả & Bilibili 1080p, Két mã hóa API Key Vault, GPU NVENC & Vá toàn diện NLE/TTS/Subtitle/Export).
 
 ---
 
@@ -29,6 +29,13 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v2.0 (2026-12-03):**
+  - **Hệ thống Dịch Hybrid 3 Tầng & Watch & Learn (`knowledge_tm.py`, `local_llm_service.py`, `gemini_service.py`, `knowledge_sync.py`):** Kho SQLite FTS5 KnowledgeTM (tra cứu 0ms + Safe TM Lookup + phân cấp tin cậy user > cloud > local + lọc CJK Leakage Guard 0% sót chữ Hán), hỗ trợ đồng thời **Gemini 3 Flash**, **DeepSeek (`deepseek-flash` V4.1-Flash tắt tư duy sâu)** và **Local AI Ollama (`qwen3:14b` / `qwen2.5:14b`)**, đồng bộ gói tri thức `knowledge_pack.zip` qua GitHub Releases `knowledge-latest`.
+  - **Tự Động Nhận Diện Bối Cảnh & Xưng Hô (`auto_context_service.py`):** Quét phân tầng toàn phim sinh Auto Story Bible 1 lần/dự án, tự động khóa vai vế/nhân vật/đổi ngôi động và phân ngăn TM (`auto:co_trang`, `auto:do_thi`, `auto:mat_the_quy_di`, `auto:thuyet_minh`), gỡ bỏ hoàn toàn chọn Style thủ công.
+  - **Bộ Tải Video Siêu Tốc 1080p & Hồng Quả (`hongguo_service.py`, `bilibili_service.py`, `media_downloader.py`):** Hỗ trợ tải trọn bộ phim ngắn Hồng Quả (红果免费短剧) giải mã CENC-AES-CTR + tùy chọn gộp 1 video (`-c copy`), tải Bilibili 1080p DASH bằng cookie & đa luồng 16 luồng HTTP Range, thanh tiến độ trực tiếp trong hộp thoại tải.
+  - **Két Mã Hóa API Key & Cookie (`key_vault.py` + `data/api_keys.vault`):** Mã hóa PBKDF2-SHA256 + HMAC an toàn để mang Gemini Keys, DeepSeek Keys và Cookie Bilibili 1080p sang máy khác mà không lộ secret trên GitHub; cắt gọn `requirements.txt` và dọn sạch code thừa OCR/Smudge.
+  - **Vá Toàn Diện NLE Timeline, TTS Hàng Loạt, Phụ Đề, Âm Thanh, Blur, Undo/Redo & Xuất GPU NVENC:** Tối ưu pipeline TTS 6 luồng liên tục + tự động `fix-overlaps`, đồng bộ Canvas Preview 100% với FFmpeg ASS/Blur/Auto-Ducking/Per-Clip Speed + `alimiter`, mặc định thông số Blur & Phụ đề chuẩn thuyết minh, hỗ trợ xuất GPU `h264_nvenc` và hủy tiến trình tức thì.
 
 - **Phiên bản v1.2 (2026-11-26):**
   - **Tải Video & Playlist Đa Nền Tảng (`media_downloader.py` + `yt-dlp`):** Hỗ trợ YouTube, Bilibili, Douyin, TikTok, quét danh sách Playlist, tự tối ưu đa luồng HTTP Range (`parallel_range_download` 16 luồng + pooled `requests.Session`) theo từng nền tảng, tùy chọn kèm `.srt` và tải nhanh `.MP4`/`.SRT`.

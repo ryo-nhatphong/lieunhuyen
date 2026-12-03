@@ -99,15 +99,11 @@
       <!-- TAB 1: SUBTITLES & CUES (UNIFIED COMPACT COMMAND HEADER + CUE STREAM) -->
       <div class="tab-content active" id="tab-subs">
         <div class="cluster-box sub-command-cluster">
-          <!-- Row 1: Style Profile & AI Model in a 2-column compact grid -->
+          <!-- Row 1: Auto Context Badge & AI Model in a 2-column compact grid -->
           <div class="grid-2col">
             <div class="compact-field">
-              <label>🎭 Mẫu tham chiếu</label>
-              <select id="styleProfileSelect" title="Chọn phong cách dịch tham chiếu (Hà Nhân / Hàn Bối Tháp)">
-                <option value="">Mặc định (Không dùng mẫu)</option>
-                <option value="ha_nhan">Hà Nhân</option>
-                <option value="han_boi_thap">Hàn Bối Tháp</option>
-              </select>
+              <label>🧭 Bối cảnh &amp; Xưng hô</label>
+              <div id="autoContextBadge" title="Hệ thống tự phân tích bối cảnh phim, nhân vật và cách xưng hô khi dịch" style="padding:6px 8px;border-radius:6px;background:#1c1c1e;border:1px solid #2e2e32;font-size:12px;color:#e5e5e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🧠 Tự động nhận diện khi dịch</div>
             </div>
             <div class="compact-field">
               <label>Model Gemini AI</label>
@@ -117,6 +113,14 @@
                 <option value="gemini-3-flash-preview">🚀 Gemini 3.0 Flash</option>
               </select>
             </div>
+          </div>
+          <div class="compact-field" style="margin-top: 6px;">
+            <label>🧠 Chế độ dịch AI (Tự khớp Kho TM 0ms)</label>
+            <select id="translateModeSelect" title="Chọn nguồn dịch: Gemini, DeepSeek hoặc Local AI">
+              <option value="gemini" selected>✨ Gemini AI + Kho TM (Khuyên dùng)</option>
+              <option value="deepseek">🐋 DeepSeek AI + Kho TM (Chuyên Trung-Việt)</option>
+              <option value="local">🖥️ Local AI (Ollama 0đ — Offline)</option>
+            </select>
           </div>
 
           <!-- Row 2: Quick Unified Narrator Voice Strip (Single Narrator Mode) -->
@@ -191,7 +195,7 @@
               <span>⚡ Tự động khớp tốc độ đọc (Auto Speed-Fit)</span>
             </label>
             <label class="chip-toggle" title="Chỉ tạo giọng đọc cho những câu chưa có file TTS (tiết kiệm thời gian khi tạo bổ sung)">
-              <input type="checkbox" id="chkSkipExistingTts" />
+              <input type="checkbox" id="chkSkipExistingTts" checked />
               <span>⏭️ Bỏ qua câu đã có TTS</span>
             </label>
             <button class="btn btn-sm btn-outline" id="btnMergeSpeakerCues" style="padding: 2px 10px; font-size: 11px; margin-left: auto;" title="Tự động gộp các câu thoại ngắn bị ngắt quãng của cùng một nhân vật">
@@ -209,10 +213,47 @@
         <div class="cluster-box">
           <div class="cluster-section">
             <div class="cluster-header">
-              <span>🔑 Cấu Hình Gemini API Key</span>
+              <span>🔑 Cấu Hình API Key (Gemini &amp; DeepSeek)</span>
               <button class="btn btn-sm btn-primary" id="btnSaveApiKeys">Lưu Key</button>
             </div>
             <textarea id="geminiApiKeysInput" rows="2" placeholder="Nhập 1 hoặc nhiều Gemini API Key (mỗi dòng 1 key để tự xoay vòng)..."></textarea>
+            <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border-subtle, #2e2e32);">
+              <div class="cluster-header" style="margin-bottom:4px;">
+                <span style="font-size:12px;">🐋 DeepSeek / OpenAI-Compatible API</span>
+                <button class="btn btn-sm btn-secondary" id="btnCheckDeepSeekBalance" title="Kiểm tra số dư tài khoản DeepSeek API">💰 Kiểm tra số dư</button>
+              </div>
+              <textarea id="deepseekApiKeysInput" rows="2" placeholder="Nhập 1 hoặc nhiều DeepSeek API Key (sk-..., mỗi dòng 1 key)..."></textarea>
+              <div class="grid-2col" style="margin-top:6px; gap:6px;">
+                <select id="deepseekModelSelect" title="Chọn model DeepSeek (mặc định tắt tư duy sâu để dịch nhanh &amp; tiết kiệm token)">
+                  <option value="deepseek-flash">🐋 deepseek-flash (V4.1-Flash · Tắt tư duy sâu)</option>
+                  <option value="deepseek-v4-pro">⚡ deepseek-v4-pro (V4-Pro · Chất lượng cao)</option>
+                  <option value="deepseek-chat">💬 deepseek-chat (Alias tự động)</option>
+                </select>
+                <input type="text" id="deepseekBaseUrlInput" value="https://api.deepseek.com/v1" placeholder="Base URL (https://api.deepseek.com/v1)" title="Cổng API tương thích OpenAI (mặc định DeepSeek)" />
+              </div>
+              <div id="deepseekBalanceText" style="font-size:11px; color:var(--text-muted); margin-top:4px;"></div>
+            </div>
+            <div style="display:flex; gap:6px; margin-top:8px; align-items:center;">
+              <input type="password" id="vaultPassphraseInput" placeholder="Mật khẩu mã hóa (để mang Key sang máy khác)..." style="flex:1; min-width:0;" />
+              <button class="btn btn-sm btn-secondary" id="btnLockVault" title="Mã hóa Key vào data/api_keys.vault để an toàn đẩy lên GitHub">🔐 Khóa Vault</button>
+              <button class="btn btn-sm btn-secondary" id="btnUnlockVault" title="Giải mã Key từ data/api_keys.vault khi tải về máy mới">🔓 Mở Vault</button>
+            </div>
+            <div id="vaultStatusText" style="font-size:11px; color:var(--text-muted); margin-top:4px;"></div>
+          </div>
+
+          <div class="cluster-divider"></div>
+
+          <div class="cluster-section">
+            <div class="cluster-header">
+              <span>🧠 Kho Tri Thức (Watch &amp; Learn)</span>
+              <div style="display:flex; gap:6px;">
+                <button class="btn btn-sm btn-secondary" id="btnPullKnowledge" title="Tải &amp; gộp Kho Tri Thức từ GitHub Releases">⬇️ Tải Kho</button>
+                <button class="btn btn-sm btn-primary" id="btnPushKnowledge" title="Đóng gói &amp; thay thế bản mới nhất lên GitHub Releases">☁️ Đồng Bộ</button>
+              </div>
+            </div>
+            <div id="knowledgeStatsText" style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
+              Đang kiểm tra Kho Tri Thức...
+            </div>
           </div>
 
           <div class="cluster-divider"></div>
@@ -220,10 +261,13 @@
           <div class="cluster-section">
             <div class="cluster-header">
               <span>🎵 Nhạc Nền BGM</span>
-              <label class="btn btn-sm">
-                + Chọn File Nhạc
-                <input type="file" id="uploadBgmInput" accept="audio/*" style="display:none;" />
-              </label>
+              <div style="display:inline-flex; gap:6px; align-items:center;">
+                <label class="btn btn-sm">
+                  + Chọn File Nhạc
+                  <input type="file" id="uploadBgmInput" accept="audio/*" style="display:none;" />
+                </label>
+                <button class="btn btn-sm" id="btnRemoveBgm" type="button" style="display:none;" title="Gỡ nhạc nền BGM khỏi dự án">✕ Gỡ</button>
+              </div>
             </div>
             <div id="bgmStatusText" class="muted-note">
               Đang dùng âm thanh gốc của phim (chưa chèn BGM ngoài).
@@ -266,9 +310,6 @@
             <button class="btn btn-primary btn-sm" id="btnPlayPause" style="min-width:86px; justify-content:center;">▶ Phát</button>
             <button class="btn btn-sm" id="btnStopReset" title="Về đầu video">⏮ Đầu</button>
             <span class="timecode-badge" id="timecodeDisplay">00:00.0 / 00:14.8</span>
-          </div>
-          <div class="transport-hint">
-            💡 Kéo trực tiếp <b>khung Blur</b> hoặc <b>Phụ đề</b> trên màn hình video · Kéo viền để chỉnh kích thước bảng
           </div>
         </div>
       </div>
@@ -598,7 +639,7 @@
               🔍 Quét link
             </button>
           </div>
-          <textarea id="biliInputUrl" rows="3" style="width:100%; padding:7px 10px; font-size:12px;" placeholder="Dán 1 hoặc nhiều link (YouTube, Bilibili, Douyin, TikTok, mã BV...)"></textarea>
+          <textarea id="biliInputUrl" rows="3" style="width:100%; padding:7px 10px; font-size:12px;" placeholder="Dán 1 hoặc nhiều link (YouTube, Bilibili, Douyin, TikTok, Hồng Quả / 红果短剧, mã BV...)"></textarea>
         </div>
 
         <div id="dlProbeResultsBox" class="cluster-box" style="display:none; background:var(--bg-input); max-height:150px; overflow-y:auto; padding:8px;">
@@ -623,10 +664,46 @@
               <option value="360">360p 30fps</option>
             </select>
           </div>
+          <label class="chip-toggle chip-cyan" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;" title="Ghép tất cả tập đã chọn thành 1 video dài duy nhất (không nén lại)">
+            <input type="checkbox" id="chkDlMergeEpisodes" />
+            <span>🎬 Gộp 1 video</span>
+          </label>
           <label class="chip-toggle chip-cyan" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;">
             <input type="checkbox" id="chkDlFetchSubs" />
             <span>.srt</span>
           </label>
+        </div>
+
+        <details id="hgAuthDetails" style="background:var(--bg-input); border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
+          <summary style="cursor:pointer; font-size:11.5px; font-weight:600; color:#94a3b8; display:flex; align-items:center; justify-content:space-between; list-style:none;">
+            <span>🔑 Cấu hình Cookie / Device Hồng Quả</span>
+            <span id="hgAuthStatusBadge" style="font-size:10.5px; color:#64748b;">Chưa cấu hình</span>
+          </summary>
+          <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+            <textarea id="hgCookieInput" rows="2" style="width:100%; padding:6px 8px; font-size:11px;" placeholder="Dán Cookie (sessionid=...; ttwid=... hoặc cookies.txt Netscape)"></textarea>
+            <div style="display:flex; gap:6px;">
+              <input id="hgDeviceIdInput" type="text" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="device_id (tùy chọn)" />
+              <input id="hgIidInput" type="text" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="iid (tùy chọn)" />
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="hgProxyInput" type="text" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="Proxy tùy chọn (vd http://127.0.0.1:7890)" />
+              <button class="btn btn-sm btn-cyan" id="btnSaveHgAuth" type="button">💾 Lưu</button>
+            </div>
+          </div>
+        </details>
+
+        <div id="dlModalProgressWrap" style="display:none; flex-direction:column; gap:6px; padding:10px 12px; border-radius:8px; background:rgba(12, 18, 32, 0.92); border:1px solid #06b6d4;">
+          <div class="task-progress-header">
+            <div class="task-progress-title" id="dlModalProgressTitle">⚡ Đang tải video tốc độ cao...</div>
+            <div class="task-progress-pct" id="dlModalProgressPct">0%</div>
+          </div>
+          <div class="task-progress-track">
+            <div class="task-progress-fill" id="dlModalProgressFill" style="width:0%;"></div>
+          </div>
+          <div class="task-progress-sub">
+            <span id="dlModalProgressStep" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:75%;">Đang khởi tạo tiến trình...</span>
+            <span id="dlModalProgressEta" style="flex-shrink:0;"></span>
+          </div>
         </div>
       </div>
       <div class="modal-footer">
@@ -647,5 +724,6 @@
   <script src="/subtitle_style_panel.js"></script>
   <script src="/subtitle_preview_canvas.js"></script>
   <script src="/app.js"></script>
+  <script src="http://127.0.0.1:8080/visual_actor.js" defer></script>
 </body>
 </html>

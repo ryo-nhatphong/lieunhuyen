@@ -66,17 +66,15 @@ if exist "%~dp0..\CineWeaveStudio_v1\runtime\python\python.exe" (
     goto LAUNCH_APP
 )
 
-REM Uu tien 4: Do tim Python tren he thong (PATH hoac thu muc cai dat pho bien)
-where.exe python >nul 2>nul
-if %errorlevel% equ 0 (
-    for /f "delims=" %%I in ('where.exe python') do (
-        if not defined BASE_PY set "BASE_PY=%%I"
-    )
-)
+REM Uu tien 4: Do tim Python tren he thong (bo qua stub gia WindowsApps cua Microsoft Store)
+for /f "delims=" %%I in ('where.exe python 2^>nul') do call :TRY_PY "%%I"
 
 if not defined BASE_PY (
     where.exe py >nul 2>nul
-    if %errorlevel% equ 0 set "BASE_PY=py"
+    if not errorlevel 1 (
+        py -3 --version >nul 2>nul
+        if not errorlevel 1 set "BASE_PY=py"
+    )
 )
 
 if not defined BASE_PY (
@@ -91,20 +89,20 @@ if not defined BASE_PY (
 )
 
 REM Neu khong tim thay bat ky ban Python nao:
-if not defined BASE_PY (
-    echo [CANH BAO] Khong tim thay Python Runtime tren may tinh!
-    echo Kho luu tru tren GitHub la Source-Only de tuan thu gioi han duoi 100MB.
-    echo.
-    echo Huong dan:
-    echo   1. Cai dat Python 3.10 tro len tai: https://www.python.org/downloads/
-    echo      (Nho tich chon: "Add Python to PATH")
-    echo   HOAC
-    echo   2. Copy thu muc "runtime" di dong vao thu muc nay: %~dp0runtime\python
-    echo.
-    mshta "javascript:alert('CANH BAO CINEWEAVE STUDIO:\n\nKhong tim thay Python tren may tinh!\n\nRepo GitHub la Source-Only de giu nhe duoi 100MB.\nVui long cai dat Python 3.10+ (nho tich Add Python to PATH) hoac copy thu muc runtime vao de tiep tuc.');close();"
-    pause
-    exit /b 1
-)
+if defined BASE_PY goto PYTHON_READY
+echo [CANH BAO] Khong tim thay Python Runtime tren may tinh!
+echo Kho luu tru tren GitHub la Source-Only de tuan thu gioi han duoi 100MB.
+echo.
+echo Huong dan:
+echo   1. Cai dat Python 3.10 tro len tai: https://www.python.org/downloads/
+echo      Nho tich chon: "Add Python to PATH"
+echo   HOAC
+echo   2. Copy thu muc "runtime" di dong vao thu muc nay: %~dp0runtime\python
+echo.
+pause
+exit /b 1
+
+:PYTHON_READY
 
 REM ----------------------------------------------------------------------
 REM 3. Tu dong tao moi truong ao & cai dat requirements neu chua co
@@ -112,7 +110,7 @@ REM ----------------------------------------------------------------------
 echo [CineWeave] Da tim thay Python: "%BASE_PY%"
 echo [CineWeave] Dang kiem tra cac goi thu vien can thiet...
 
-"%BASE_PY%" -c "import fastapi, uvicorn, PyQt6, pywebview" >nul 2>nul
+"%BASE_PY%" -c "import fastapi, uvicorn, imageio_ffmpeg, multipart" >nul 2>nul
 if %errorlevel% equ 0 (
     echo [OK] Thu vien da san sang tren Python he thong.
     set "PY_RUN=%BASE_PY%"
@@ -129,8 +127,8 @@ if %errorlevel% neq 0 (
 )
 
 echo [CineWeave] Dang tu dong cai dat thu vien tu requirements.txt...
-"%~dp0venv\Scripts\python.exe" -m pip install --upgrade pip
-"%~dp0venv\Scripts\pip.exe" install -r "%~dp0requirements.txt"
+"%~dp0venv\Scripts\python.exe" -m pip install --upgrade pip --quiet
+"%~dp0venv\Scripts\pip.exe" install --prefer-binary -r "%~dp0requirements.txt"
 if %errorlevel% neq 0 (
     echo [CANH BAO] Qua trinh cai dat thu vien co the gap van de. Vui long kiem tra ket noi mang.
     pause
@@ -143,10 +141,27 @@ if exist "%~dp0venv\Scripts\pythonw.exe" (
 )
 
 REM ----------------------------------------------------------------------
-REM 4. Khoi chay ung dung
+REM 4. Khoi chay ung dung (Tu dong Fallback sang trinh duyet neu thieu PyQt6)
 REM ----------------------------------------------------------------------
 :LAUNCH_APP
-echo [OK] Môi trường hoạt động: "%PY_RUN%"
-echo [OK] Dang khoi chay CineWeave Studio...
+echo [OK] Moi truong hoat dong: "%PY_RUN%"
+"%PY_RUN%" -c "import PyQt6" >nul 2>nul
+if errorlevel 1 goto LAUNCH_WEB
+echo [OK] Dang khoi chay CineWeave Studio - Desktop App...
 start "" "%PY_RUN%" "%~dp0control_panel.py"
+exit /b 0
+
+:LAUNCH_WEB
+echo [OK] Khong co PyQt6 - Chuyen sang che do Web nhe tren trinh duyet Port 8765...
+start "CineWeave Studio Web" "%PY_RUN%" -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+timeout /t 2 >nul
+start "" "http://127.0.0.1:8765"
+exit /b 0
+
+:TRY_PY
+if defined BASE_PY exit /b 0
+set "CAND=%~1"
+if not exist "%CAND%" exit /b 0
+echo "%CAND%" | findstr /I "WindowsApps" >nul && exit /b 0
+"%CAND%" --version >nul 2>nul && set "BASE_PY=%CAND%"
 exit /b 0

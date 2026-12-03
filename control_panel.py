@@ -520,6 +520,7 @@ class ControlPanelWindow(QMainWindow):
 
         def _proc():
             try:
+                creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
                 self.server_proc = subprocess.Popen(
                     cmd,
                     cwd=str(BASE_DIR),
@@ -529,6 +530,7 @@ class ControlPanelWindow(QMainWindow):
                     encoding="utf-8",
                     errors="replace",
                     bufsize=1,
+                    creationflags=creation_flags,
                 )
                 for line in iter(self.server_proc.stdout.readline, ""):
                     if line:
@@ -540,18 +542,32 @@ class ControlPanelWindow(QMainWindow):
 
         threading.Thread(target=_proc, daemon=True).start()
 
+    def _spawn_desktop_app(self, desktop_py: Path):
+        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        self.append_log(f"[{time.strftime('%H:%M:%S')}] 🚀 Đang khởi chạy ứng dụng CineWeave Studio...")
+        subprocess.Popen([PYTHONW_EXE, str(desktop_py)], cwd=str(BASE_DIR), creationflags=creation_flags)
+
+    def _wait_and_launch_desktop(self, desktop_py: Path, retries_left: int):
+        if is_server_alive(PORT) or retries_left <= 0:
+            self._spawn_desktop_app(desktop_py)
+            return
+        QTimer.singleShot(250, lambda: self._wait_and_launch_desktop(desktop_py, retries_left - 1))
+
     def launch_application(self):
         desktop_py = BASE_DIR / "desktop_app.py"
         if not desktop_py.exists():
             QMessageBox.warning(self, "Lỗi", "Không tìm thấy file desktop_app.py")
             return
 
-        # If server not running, start it
+        # Nếu server chưa sẵn sàng, khởi chạy và đợi bind xong cổng 8120 trước khi mở desktop_app.py
         if not is_server_alive(PORT):
-            self.start_server_background()
+            if not self.is_starting:
+                self.start_server_background()
+            self.append_log(f"[{time.strftime('%H:%M:%S')}] ⏳ Đang đợi Server sẵn sàng trước khi mở cửa sổ ứng dụng...")
+            QTimer.singleShot(300, lambda: self._wait_and_launch_desktop(desktop_py, 40))
+            return
 
-        self.append_log(f"[{time.strftime('%H:%M:%S')}] 🚀 Đang khởi chạy ứng dụng CineWeave Studio...")
-        subprocess.Popen([PYTHONW_EXE, str(desktop_py)], cwd=str(BASE_DIR))
+        self._spawn_desktop_app(desktop_py)
 
     def update_action(self):
         self.append_log(f"[{time.strftime('%H:%M:%S')}] 🔄 Đang cập nhật & làm mới ứng dụng...")
@@ -586,6 +602,16 @@ class ControlPanelWindow(QMainWindow):
             self.append_log(f"[{time.strftime('%H:%M:%S')}] 📌 Đã cập nhật Shortcut Desktop.")
         else:
             QMessageBox.warning(self, "Thông Báo", f"Không thể tạo Shortcut: {msg}")
+
+    def closeEvent(self, event):
+        if self.server_proc is not None:
+            try:
+                self.server_proc.terminate()
+            except Exception:
+                pass
+            self.server_proc = None
+            kill_processes_on_port(PORT)
+        event.accept()
 
 
 def run_panel():

@@ -12,6 +12,28 @@ from PIL import Image, ImageDraw, ImageFont
 from backend.config import FFMPEG_EXE, FONTS_DIR
 from backend.capcut_service import get_video_dimensions
 
+_NVENC_AVAILABLE: Optional[bool] = None
+
+
+def has_nvenc() -> bool:
+    """Detect whether ffmpeg supports h264_nvenc GPU acceleration (cached)."""
+    global _NVENC_AVAILABLE
+    if _NVENC_AVAILABLE is not None:
+        return _NVENC_AVAILABLE
+    try:
+        proc = subprocess.run(
+            [FFMPEG_EXE, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        _NVENC_AVAILABLE = proc.returncode == 0 and "h264_nvenc" in (proc.stdout or "")
+    except Exception:
+        _NVENC_AVAILABLE = False
+    return _NVENC_AVAILABLE
+
 WINDOWS_FONT_CANDIDATES: Dict[str, List[str]] = {
     "Arial": ["C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"],
     "Segoe UI": ["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/segoeui.ttf"],
@@ -24,7 +46,14 @@ WINDOWS_FONT_CANDIDATES: Dict[str, List[str]] = {
 }
 
 
+_FONT_CACHE: Dict[Tuple[str, int], Any] = {}
+
+
 def resolve_font(font_family: str, size: int) -> ImageFont.FreeTypeFont:
+    cache_key = (font_family or "Segoe UI", int(size))
+    cached = _FONT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     custom_candidates = list(FONTS_DIR.glob(f"*{font_family}*.ttf")) + list(FONTS_DIR.glob("*.ttf"))
     paths = [str(p) for p in custom_candidates] + WINDOWS_FONT_CANDIDATES.get(
         font_family, WINDOWS_FONT_CANDIDATES["Segoe UI"]
@@ -32,10 +61,14 @@ def resolve_font(font_family: str, size: int) -> ImageFont.FreeTypeFont:
     for p in paths:
         if Path(p).exists():
             try:
-                return ImageFont.truetype(p, size=size)
+                fnt = ImageFont.truetype(p, size=size)
+                _FONT_CACHE[cache_key] = fnt
+                return fnt
             except Exception:
                 continue
-    return ImageFont.load_default()
+    fnt = ImageFont.load_default()
+    _FONT_CACHE[cache_key] = fnt
+    return fnt
 
 
 def hex_to_rgba(hex_color: str, alpha: float = 1.0) -> Tuple[int, int, int, int]:
@@ -58,6 +91,60 @@ def hex_to_ass_color(hex_color: str, opacity: float = 1.0) -> str:
     r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     ass_alpha = max(0, min(255, int(round((1.0 - max(0.0, min(1.0, opacity))) * 255))))
     return f"&H{ass_alpha:02X}{b:02X}{g:02X}{r:02X}"
+
+
+def hex_to_ass_bgr_and_alpha(hex_color: str, opacity: float = 1.0) -> Tuple[str, str]:
+    """Return separate inline ASS tags: (&HBBGGRR&, &HAA&) for \\1c/\\1a, \\3c/\\3a, \\4c/\\4a."""
+    full = hex_to_ass_color(hex_color, opacity)
+    return f"&H{full[4:]}&", f"&H{full[2:4]}&"
+
+
+def _escape_ass_text(text: str) -> str:
+    return (text or "").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+
+
+def _wrap_ass_lines(
+    text: str, font_family: str, px_size: int, max_width_px: float
+) -> List[str]:
+    """Wrap long subtitle lines (including unspaced CJK) using real Pillow font metrics."""
+    pil_font = resolve_font(font_family, px_size)
+
+    def _measure(s: str) -> float:
+        try:
+            bbox = pil_font.getbbox(s)
+            return float(bbox[2] - bbox[0])
+        except Exception:
+            return float(len(s)) * px_size * 0.56
+
+    out_lines: List[str] = []
+    for raw_line in (text or "").splitlines():
+        raw_line = raw_line.strip()
+        if not raw_line:
+            continue
+        words = raw_line.split(" ")
+        cur = ""
+        for w in words:
+            cand = f"{cur} {w}".strip() if cur else w
+            if _measure(cand) <= max_width_px:
+                cur = cand
+            else:
+                if cur:
+                    out_lines.append(cur)
+                    cur = ""
+                if _measure(w) > max_width_px:
+                    seg = ""
+                    for ch in w:
+                        if seg and _measure(seg + ch) > max_width_px:
+                            out_lines.append(seg)
+                            seg = ch
+                        else:
+                            seg += ch
+                    cur = seg
+                else:
+                    cur = w
+        if cur:
+            out_lines.append(cur)
+    return out_lines or [text.strip()]
 
 
 def ms_to_ass_time(ms: int) -> str:
@@ -99,14 +186,14 @@ def _estimate_ass_text_box(
     sec_lines: Optional[List[str]] = None,
     sec_px_size: int = 16,
 ) -> Tuple[float, float]:
-    """Estimate rendered text block width and height in PlayRes pixels."""
-    pil_font = _load_pil_font(font_family, px_size) if "_load_pil_font" in globals() else None
+    """Estimate rendered text block width and height in PlayRes pixels using real Pillow metrics."""
+    pil_font = resolve_font(font_family, px_size)
     max_w = 0.0
     for ln in lines:
-        if pil_font is not None:
+        try:
             bbox = pil_font.getbbox(ln)
             w = float(bbox[2] - bbox[0])
-        else:
+        except Exception:
             w = float(len(ln)) * px_size * 0.56
         if letter_spacing and len(ln) > 1:
             w += letter_spacing * (len(ln) - 1)
@@ -114,12 +201,12 @@ def _estimate_ass_text_box(
 
     total_h = len(lines) * (px_size * line_height)
     if sec_lines:
-        sec_font = _load_pil_font(font_family, sec_px_size) if "_load_pil_font" in globals() else None
+        sec_font = resolve_font(font_family, sec_px_size)
         for ln in sec_lines:
-            if sec_font is not None:
+            try:
                 bbox = sec_font.getbbox(ln)
                 w = float(bbox[2] - bbox[0])
-            else:
+            except Exception:
                 w = float(len(ln)) * sec_px_size * 0.56
             if letter_spacing and len(ln) > 1:
                 w += letter_spacing * (len(ln) - 1)
@@ -175,7 +262,7 @@ def write_ass_subtitles_for_long_video(
             "posY": "pos_y_pct",
         }
         for camel, snake in alias_map.items():
-            if camel in d and d[camel] is not None and snake not in d:
+            if camel in d and d[camel] is not None:
                 d[snake] = d[camel]
         for op_key in ("opacity", "bg_opacity", "shadow_opacity"):
             if op_key in d and d[op_key] is not None:
@@ -259,21 +346,25 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         px_size = _px_font_for(st)
         sec_px_size = max(12, int(round(px_size * 0.78)))
         text_op = float(st.get("opacity", 1.0))
-        prim_col = hex_to_ass_color(st.get("text_color", "#FFFFFF"), text_op)
-        sec_col = hex_to_ass_color(st.get("secondary_color", "#FFD54F"), text_op)
-        out_col = hex_to_ass_color(st.get("stroke_color", "#000000"), text_op)
-        shad_col = hex_to_ass_color(st.get("shadow_color", "#000000"), float(st.get("shadow_opacity", 0.65)))
+        prim_bgr, prim_a = hex_to_ass_bgr_and_alpha(st.get("text_color", "#FFFFFF"), text_op)
+        sec_bgr, _ = hex_to_ass_bgr_and_alpha(st.get("secondary_color", "#FFD54F"), text_op)
+        out_bgr, out_a = hex_to_ass_bgr_and_alpha(st.get("stroke_color", "#000000"), text_op)
+        shad_bgr, shad_a = hex_to_ass_bgr_and_alpha(
+            st.get("shadow_color", "#000000"), float(st.get("shadow_opacity", 0.65)) * text_op
+        )
 
         bold_tag = 1 if st.get("font_weight", "bold") == "bold" else 0
         italic_tag = 1 if st.get("italic") else 0
         under_tag = 1 if st.get("underline") else 0
         spacing = float(st.get("letter_spacing", 0.0)) * scale_factor
         line_h = float(st.get("line_height", 1.25))
+        cue_scale = float(st.get("scale", 1.0))
         stroke_w = (
-            max(0.0, float(st.get("stroke_width", 3)) * scale_factor)
+            max(0.0, float(st.get("stroke_width", 3)) * scale_factor * cue_scale)
             if st.get("stroke_enabled", True)
             else 0.0
         )
+        sec_stroke_w = stroke_w * 0.78
         shad_d = (
             max(0.0, float(st.get("shadow_blur", 4)) * 0.35 * scale_factor)
             if st.get("shadow_enabled", True)
@@ -288,19 +379,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         start_str = ms_to_ass_time(s_ms)
         end_str = ms_to_ass_time(e_ms)
 
+        max_text_w = max(120.0, vw * 0.88)
+        main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w)
+        sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w) if sec_t else []
+
         # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing
         bg_enabled = bool(st.get("bg_enabled", True))
         bg_opacity = float(st.get("bg_opacity", 0.65))
         if bg_enabled and bg_opacity > 0.01:
-            main_lines = [ln for ln in main_t.splitlines() if ln.strip()] or [main_t]
-            sec_lines = [ln for ln in sec_t.splitlines() if ln.strip()] if sec_t else []
             text_w, text_h = _estimate_ass_text_box(
                 main_lines, font_family, px_size, spacing, line_h, sec_lines, sec_px_size
             )
             pad_x = float(st.get("bg_padding_x", 16)) * scale_factor * float(st.get("scale", 1.0))
             pad_y = float(st.get("bg_padding_y", 8)) * scale_factor * float(st.get("scale", 1.0))
             radius = float(st.get("bg_border_radius", 10)) * scale_factor * float(st.get("scale", 1.0))
-            box_w = text_w + pad_x * 2.0
+            box_w = min(float(vw - 8), text_w + pad_x * 2.0)
             box_h = text_h + pad_y * 2.0
             if align_mode == "left":
                 box_left = float(pos_x) - pad_x
@@ -308,11 +401,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 box_left = float(pos_x) - box_w + pad_x
             else:
                 box_left = float(pos_x) - box_w / 2.0
+            box_left = max(4.0, min(float(vw) - box_w - 4.0, box_left))
             box_top = float(pos_y) - box_h / 2.0
 
-            bg_ass = hex_to_ass_color(st.get("bg_color", "#090D16"), bg_opacity)
-            bg_alpha = bg_ass[:4]
-            bg_bgr = "&H" + bg_ass[4:]
+            bg_bgr, bg_alpha = hex_to_ass_bgr_and_alpha(st.get("bg_color", "#090D16"), bg_opacity)
             path_cmd = _ass_rounded_rect_path(box_w, box_h, radius)
             events.append(
                 f"Dialogue: 0,{start_str},{end_str},BgBox,,0,0,0,,"
@@ -323,13 +415,16 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         tags = (
             f"\\an{an_code}\\pos({pos_x},{pos_y})"
             f"\\fn{font_family}\\fs{px_size}\\b{bold_tag}\\i{italic_tag}\\u{under_tag}"
-            f"\\fsp{spacing:.1f}\\1c{prim_col}\\3c{out_col}\\4c{shad_col}"
+            f"\\fsp{spacing:.1f}\\1c{prim_bgr}\\1a{prim_a}\\3c{out_bgr}\\3a{out_a}\\4c{shad_bgr}\\4a{shad_a}"
             f"\\bord{stroke_w:.1f}\\shad{shad_d:.1f}"
         )
-        main_ass = main_t.replace("\n", "\\N")
-        if sec_t:
-            sec_ass = sec_t.replace("\n", "\\N")
-            dialogue_txt = f"{{{tags}}}{main_ass}\\N{{\\fs{sec_px_size}\\1c{sec_col}}}{sec_ass}"
+        main_ass = "\\N".join(_escape_ass_text(ln) for ln in main_lines)
+        if sec_lines:
+            sec_ass = "\\N".join(_escape_ass_text(ln) for ln in sec_lines)
+            dialogue_txt = (
+                f"{{{tags}}}{main_ass}\\N"
+                f"{{\\fs{sec_px_size}\\bord{sec_stroke_w:.1f}\\1c{sec_bgr}\\1a{prim_a}}}{sec_ass}"
+            )
         else:
             dialogue_txt = f"{{{tags}}}{main_ass}"
 
@@ -446,6 +541,22 @@ def render_subtitle_card_png(
     return top_left_x, top_left_y
 
 
+def _video_has_audio_stream(video_path: Path) -> bool:
+    """Return True if the source video container has at least one audio stream."""
+    try:
+        proc = subprocess.run(
+            [FFMPEG_EXE, "-i", str(video_path)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        return "Audio:" in (proc.stderr or "")
+    except Exception:
+        return True
+
+
 def _run_ffmpeg_with_progress(
     cmd: List[str],
     cwd: Path,
@@ -454,6 +565,7 @@ def _run_ffmpeg_with_progress(
     stage_label: str = "Đang kết xuất video chất lượng gốc...",
     base_pct: int = 20,
     span_pct: int = 78,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> None:
     full_cmd = [cmd[0], "-nostdin", "-progress", "pipe:1", "-nostats", *cmd[1:]]
     proc = subprocess.Popen(
@@ -482,7 +594,19 @@ def _run_ffmpeg_with_progress(
     err_thread.start()
 
     assert proc.stdout is not None
+    cancelled = False
     for line in proc.stdout:
+        if cancel_check and cancel_check():
+            cancelled = True
+            try:
+                proc.terminate()
+                proc.wait(timeout=4)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            break
         line = line.strip()
         if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
             try:
@@ -501,6 +625,8 @@ def _run_ffmpeg_with_progress(
     err_thread.join(timeout=2.0)
     stderr_out = "".join(stderr_chunks)
     ret = proc.wait()
+    if cancelled:
+        raise RuntimeError("Đã hủy tác vụ xuất video theo yêu cầu người dùng.")
     if ret != 0:
         raise RuntimeError(f"Lỗi xuất video FFmpeg: {stderr_out[-600:]}")
 
@@ -522,7 +648,7 @@ def _merge_ducking_intervals(
     return merged
 
 
-def _decode_tts_pcm(tts_abs: Path, volume: float) -> np.ndarray:
+def _decode_tts_pcm(tts_abs: Path, volume: float, playback_rate: float = 1.0) -> np.ndarray:
     cmd = [
         FFMPEG_EXE,
         "-nostdin",
@@ -530,16 +656,23 @@ def _decode_tts_pcm(tts_abs: Path, volume: float) -> np.ndarray:
         "error",
         "-i",
         str(tts_abs),
-        "-f",
-        "s16le",
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        "24000",
-        "-ac",
-        "1",
-        "pipe:1",
     ]
+    if abs(playback_rate - 1.0) > 0.01:
+        r = max(0.5, min(2.0, float(playback_rate)))
+        cmd.extend(["-filter:a", f"atempo={r:.3f}"])
+    cmd.extend(
+        [
+            "-f",
+            "s16le",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            "pipe:1",
+        ]
+    )
     res = subprocess.run(cmd, capture_output=True, timeout=30)
     if res.returncode != 0 or not res.stdout:
         return np.empty(0, dtype=np.int32)
@@ -561,23 +694,30 @@ def _build_timeline_narration_track(
     Decodes each TTS file in parallel to 24kHz mono PCM and mixes directly into a disk-backed
     int32 memmap buffer so 3,000+ cues / multi-hour movies finish in seconds without OOM or CLI limits.
     """
-    valid = [c for c in cues if c.get("tts_file") and (project_dir / c["tts_file"]).exists()]
+    valid = [
+        c
+        for c in cues
+        if not c.get("is_merged_duplicate")
+        and c.get("tts_file")
+        and (project_dir / c["tts_file"]).exists()
+    ]
     if not valid:
         return None
 
-    # Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350)
+    # Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap synced with Timeline & Preview)
     MAX_DRIFT_MS = 350
     cur_playhead_ms = 0
-    scheduled_items: List[Tuple[Path, int, float]] = []
+    scheduled_items: List[Tuple[Path, int, float, float]] = []
     for c in valid:
         orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
         if orig_start >= cur_playhead_ms:
             sched_start = orig_start
         else:
-            sched_start = min(orig_start + MAX_DRIFT_MS, cur_playhead_ms + 25)
-        c_dur = int(c.get("tts_duration_ms") or 0)
+            sched_start = min(orig_start + MAX_DRIFT_MS, cur_playhead_ms + 20)
+        c_dur = int(c.get("tts_duration_ms") or max(0, int(c.get("end_ms", 0)) - int(c.get("start_ms", 0))))
         cur_playhead_ms = sched_start + c_dur
-        scheduled_items.append((project_dir / c["tts_file"], sched_start, float(c.get("volume", 1.0))))
+        rel_rate = float(c.get("tts_playback_rate") or 1.0)
+        scheduled_items.append((project_dir / c["tts_file"], sched_start, float(c.get("volume", 1.0)), rel_rate))
 
     sample_rate = 24000
     total_samples = max(sample_rate, int(round(total_dur_sec * sample_rate)))
@@ -589,8 +729,8 @@ def _build_timeline_narration_track(
     try:
         with ThreadPoolExecutor(max_workers=8) as pool:
             fut_map = {
-                pool.submit(_decode_tts_pcm, tts_abs, vol): sched_ms
-                for tts_abs, sched_ms, vol in scheduled_items
+                pool.submit(_decode_tts_pcm, tts_abs, vol, rel_rate): sched_ms
+                for tts_abs, sched_ms, vol, rel_rate in scheduled_items
             }
             for fut in as_completed(fut_map):
                 sched_ms = fut_map[fut]
@@ -669,16 +809,23 @@ def export_project_video(
     fast_softsub: bool = False,
     quality_mode: str = "original_crf16",
     custom_output_path: Optional[str] = None,
+    use_gpu: bool = True,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """Assemble MP4 and always clean up temporary render artifacts."""
     trash_temp = Path("F:/Trash/Temp")
+    temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}"
     if trash_temp.exists() or Path("F:/Trash").exists():
-        trash_temp.mkdir(parents=True, exist_ok=True)
-        temp_dir = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
+        try:
+            trash_temp.mkdir(parents=True, exist_ok=True)
+            cand = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
+            cand.mkdir(parents=True, exist_ok=True)
+            temp_dir = cand
+        except OSError:
+            temp_dir.mkdir(parents=True, exist_ok=True)
     else:
-        temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_dir.mkdir(parents=True, exist_ok=True)
     try:
         return _export_project_video_impl(
             project=project,
@@ -691,7 +838,9 @@ def export_project_video(
             fast_softsub=fast_softsub,
             quality_mode=quality_mode,
             custom_output_path=custom_output_path,
+            use_gpu=use_gpu,
             progress_callback=progress_callback,
+            cancel_check=cancel_check,
         )
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -708,7 +857,9 @@ def _export_project_video_impl(
     fast_softsub: bool = False,
     quality_mode: str = "original_crf16",
     custom_output_path: Optional[str] = None,
+    use_gpu: bool = True,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """
     Assemble MP4 optimized for both short clips and 60+ hour marathon videos.
@@ -775,7 +926,7 @@ def _export_project_video_impl(
     if progress_callback:
         progress_callback(10, 100, "Đang trộn đa kênh âm thanh (Âm gốc + Giọng CapCut TTS + Nhạc nền BGM)...")
 
-    orig_vol = float(audio_settings.get("original_volume", 0.25))
+    orig_vol = 0.0 if tracks_state.get("video_muted", False) else float(audio_settings.get("original_volume", 0.25))
     tts_master_vol = float(audio_settings.get("tts_volume", 1.25))
     bgm_vol = float(audio_settings.get("bgm_volume", 0.20))
     auto_ducking = bool(audio_settings.get("auto_ducking", True))
@@ -785,6 +936,8 @@ def _export_project_video_impl(
     valid_tts_cues = []
     if play_tts:
         for c in cues:
+            if c.get("is_merged_duplicate"):
+                continue
             tts_file = c.get("tts_file")
             if tts_file and (project_dir / tts_file).exists():
                 valid_tts_cues.append(c)
@@ -802,15 +955,21 @@ def _export_project_video_impl(
             temp_dir=temp_dir,
         )
 
+    source_has_audio = _video_has_audio_stream(video_path)
     audio_inputs = []
-    if clip_start_s > 0:
-        audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
-    audio_inputs.extend(["-t", f"{total_dur_sec:.3f}", "-i", str(video_path)])
-    filter_parts = []
+    if source_has_audio:
+        if clip_start_s > 0:
+            audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
+        audio_inputs.extend(["-t", f"{total_dur_sec:.3f}", "-i", str(video_path)])
+    else:
+        # Silent source video: synthesize silent base bed so TTS + BGM still mix cleanly
+        audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
+        orig_vol = 0.0
 
+    filter_parts = []
     orig_chain = "[0:a]"
     orig_filters = [f"volume={orig_vol:.3f}"]
-    if vocal_reduction:
+    if vocal_reduction and orig_vol > 0.01:
         orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
     filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig_raw]")
 
@@ -833,7 +992,8 @@ def _export_project_video_impl(
         mix_labels = ["[a_orig]"]
 
     bgm_rel = project.get("bgm_file")
-    if bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01:
+    has_bgm = bool(bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01)
+    if has_bgm:
         bgm_idx = audio_inputs.count("-i")
         audio_inputs.extend(["-stream_loop", "-1", "-i", str(project_dir / bgm_rel)])
         lbl = "[a_bgm]"
@@ -842,10 +1002,10 @@ def _export_project_video_impl(
 
     if len(mix_labels) > 1:
         filter_parts.append(
-            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0[a_out]"
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50[a_out]"
         )
     else:
-        filter_parts.append("[a_orig]acopy[a_out]")
+        filter_parts.append("[a_orig]alimiter=limit=0.97:attack=5:release=50[a_out]")
 
     audio_cmd = [
         FFMPEG_EXE,
@@ -865,6 +1025,8 @@ def _export_project_video_impl(
     ]
     audio_proc = subprocess.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
+    if not has_mixed_audio and (has_tts or has_bgm):
+        raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
 
     # -------------------------------------------------------------------------
     # FAST SOFTSUB / ORIGINAL STREAM-COPY MODE (500x speed, 100% original video stream!)
@@ -911,12 +1073,14 @@ def _export_project_video_impl(
             stage_label="⚡ Đang xuất Siêu Tốc Chất Lượng Gốc (-c:v copy)",
             base_pct=45,
             span_pct=53,
+            cancel_check=cancel_check,
         )
         saved_custom_path = None
         if custom_output_path:
             dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(output_mp4, dest)
+            if output_mp4.resolve() != dest.resolve():
+                shutil.copy2(output_mp4, dest)
             saved_custom_path = str(dest)
         if progress_callback:
             progress_callback(100, 100, "✅ Đã xuất xong video chất lượng gốc!")
@@ -955,6 +1119,10 @@ def _export_project_video_impl(
 
     if show_blur and blur_regions:
         for b_idx, b in enumerate(blur_regions):
+            raw_b_start = float(b.get("start_ms", 0))
+            raw_b_end = float(b.get("end_ms") or limit_ms)
+            if raw_b_end <= offset_ms or raw_b_start >= limit_ms:
+                continue
             bx = max(0, min(vw - 16, int(round((float(b.get("x_pct", 8.0)) / 100.0) * vw))))
             by = max(0, min(vh - 16, int(round((float(b.get("y_pct", 80.0)) / 100.0) * vh))))
             bw = max(16, min(vw - bx, int(round((float(b.get("w_pct", 84.0)) / 100.0) * vw))))
@@ -963,8 +1131,8 @@ def _export_project_video_impl(
             bh = (bh // 2) * 2
             sigma = max(2, min(60, int(b.get("sigma", 22))))
             mode = b.get("mode", "gaussian")
-            b_start = max(0.0, (float(b.get("start_ms", 0)) - offset_ms) / 1000.0)
-            b_end = max(b_start + 0.1, ((float(b.get("end_ms") or limit_ms)) - offset_ms) / 1000.0)
+            b_start = max(0.0, (raw_b_start - offset_ms) / 1000.0)
+            b_end = max(b_start + 0.1, (min(raw_b_end, float(limit_ms)) - offset_ms) / 1000.0)
 
             step_counter += 1
             next_v = f"[v_blur_{step_counter}]"
@@ -1019,10 +1187,57 @@ def _export_project_video_impl(
     # If no visual filters are active at all, we can even copy video stream 100% losslessly!
     if not v_filters:
         cmd.extend(["-t", f"{total_dur_sec:.3f}", "-c:v", "copy", "-movflags", "+faststart", str(output_mp4)])
+        _run_ffmpeg_with_progress(
+            cmd,
+            temp_dir,
+            total_dur_sec,
+            progress_callback,
+            stage_label="⚡ Đang xuất Video Luồng Gốc (-c:v copy)",
+            base_pct=22,
+            span_pct=76,
+            cancel_check=cancel_check,
+        )
     else:
         crf_val = "16" if quality_mode == "original_crf16" else "20"
-        cmd.extend(
-            [
+        gpu_ready = bool(use_gpu and has_nvenc())
+        if gpu_ready:
+            gpu_cmd = list(cmd) + [
+                "-t",
+                f"{total_dur_sec:.3f}",
+                "-c:v",
+                "h264_nvenc",
+                "-preset",
+                "p4",
+                "-rc",
+                "vbr",
+                "-cq",
+                crf_val,
+                "-b:v",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(output_mp4),
+            ]
+            try:
+                _run_ffmpeg_with_progress(
+                    gpu_cmd,
+                    temp_dir,
+                    total_dur_sec,
+                    progress_callback,
+                    stage_label="🚀 Đang kết xuất Video GPU RTX NVENC (p4 · Siêu tốc)",
+                    base_pct=22,
+                    span_pct=76,
+                    cancel_check=cancel_check,
+                )
+            except Exception as gpu_exc:
+                if cancel_check and cancel_check():
+                    raise
+                gpu_ready = False
+
+        if not gpu_ready:
+            cpu_cmd = list(cmd) + [
                 "-t",
                 f"{total_dur_sec:.3f}",
                 "-c:v",
@@ -1037,23 +1252,23 @@ def _export_project_video_impl(
                 "+faststart",
                 str(output_mp4),
             ]
-        )
-
-    _run_ffmpeg_with_progress(
-        cmd,
-        temp_dir,
-        total_dur_sec,
-        progress_callback,
-        stage_label="🎬 Đang kết xuất Video Chất Lượng Gốc (CRF 16 Superfast)",
-        base_pct=22,
-        span_pct=76,
-    )
+            _run_ffmpeg_with_progress(
+                cpu_cmd,
+                temp_dir,
+                total_dur_sec,
+                progress_callback,
+                stage_label="🎬 Đang kết xuất Video Chất Lượng Gốc (CRF 16 Superfast)",
+                base_pct=22,
+                span_pct=76,
+                cancel_check=cancel_check,
+            )
 
     saved_custom_path = None
     if custom_output_path:
         dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(output_mp4, dest)
+        if output_mp4.resolve() != dest.resolve():
+            shutil.copy2(output_mp4, dest)
         saved_custom_path = str(dest)
 
     if progress_callback:

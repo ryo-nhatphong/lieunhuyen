@@ -45,34 +45,34 @@
   const DEFAULT_SUBTITLE_STYLE = Object.freeze({
     displayMode: "vi",
     fontFamily: "Segoe UI",
-    fontSize: 4.6,
+    fontSize: 4.1,
     fontWeight: "bold",
     italic: false,
     underline: false,
     textTransform: "none",
-    letterSpacing: 0,
-    lineHeight: 1.25,
+    letterSpacing: 4,
+    lineHeight: 1.3,
     textAlign: "center",
     color: "#FFFFFF",
     secondaryColor: "#FFD54F",
     opacity: 100,
     strokeEnabled: true,
     strokeColor: "#000000",
-    strokeWidth: 4,
-    bgEnabled: true,
+    strokeWidth: 3,
+    bgEnabled: false,
     bgColor: "#090D16",
-    bgOpacity: 65,
-    bgPaddingX: 16,
-    bgPaddingY: 8,
-    bgBorderRadius: 10,
+    bgOpacity: 0,
+    bgPaddingX: 42,
+    bgPaddingY: 3,
+    bgBorderRadius: 4,
     shadowEnabled: true,
     shadowColor: "#000000",
-    shadowOpacity: 65,
-    shadowBlur: 6,
+    shadowOpacity: 66,
+    shadowBlur: 11,
     shadowOffsetX: 2,
     shadowOffsetY: 2,
-    posX: 50,
-    posY: 84,
+    posX: 49,
+    posY: 87,
     scale: 1.0,
   });
 
@@ -391,12 +391,27 @@
     }
 
     /**
+     * Return the style currently being edited in the Style Panel:
+     * globalStyle when editScope === "global", or active cue's effective style when "cue".
+     * @returns {SubtitleStyle}
+     */
+    getEditingStyle() {
+      if (this.editScope === "global") {
+        return { ...this.globalStyle };
+      }
+      return this.getEffectiveStyle();
+    }
+
+    /**
      * Update one or more properties on either globalStyle or active cue override.
      * @param {Partial<SubtitleStyle>} patch
      * @param {{persist?: boolean, clearPreset?: boolean}} [opts]
      */
     updateStyle(patch, opts = {}) {
       const { persist = true, clearPreset = true } = opts;
+      if (typeof window.pushUndoSnapshotForGesture === "function") {
+        window.pushUndoSnapshotForGesture("sub-style");
+      }
       if (clearPreset) this.activePresetId = null;
 
       const proj = this._getProject ? this._getProject() : null;
@@ -432,6 +447,9 @@
      * Apply the currently effective style to ALL cues (clearing per-cue overrides).
      */
     applyToAll() {
+      if (typeof window.pushUndoSnapshot === "function") {
+        window.pushUndoSnapshot();
+      }
       const effective = this.getEffectiveStyle();
       this.globalStyle = normalizeStyle(effective);
       const proj = this._getProject ? this._getProject() : null;
@@ -452,6 +470,9 @@
     clearActiveCueOverride() {
       const cue = this.getActiveCue();
       if (cue && cue.style_override) {
+        if (typeof window.pushUndoSnapshot === "function") {
+          window.pushUndoSnapshot();
+        }
         delete cue.style_override;
         this._emit();
         if (this._onPersist) this._onPersist();

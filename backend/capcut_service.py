@@ -3,9 +3,10 @@ import hashlib
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.config import FFMPEG_EXE, VOICE_PREVIEW_DIR
 from capcut_tts_api import CapCutClient
@@ -156,9 +157,10 @@ def smart_merge_utterances(
     if not utterances:
         return []
 
-    # Measure acoustic pitch (F0) if audio_path is available
+    # Measure acoustic pitch (F0) only for short clips (<= 180 cues) to avoid spawning
+    # thousands of sequential FFmpeg subprocesses on 1-2+ hour videos.
     pitch_cache = {}
-    if audio_path and audio_path.exists():
+    if audio_path and audio_path.exists() and len(utterances) <= 180:
         for u in utterances:
             pitch_cache[u.start_time] = extract_audio_pitch_f0(audio_path, u.start_time, u.end_time)
 
@@ -275,6 +277,36 @@ class CapCutService:
 
     def __init__(self) -> None:
         self.client = CapCutClient(timeout=60.0)
+        self._thread_local = threading.local()
+        self._voice_cache_lock = threading.Lock()
+        self._voice_lookup: Dict[str, Tuple[str, str]] = {}
+
+    def _get_thread_client(self) -> CapCutClient:
+        """Return a per-thread CapCutClient so requests.Session is never shared across threads."""
+        cli = getattr(self._thread_local, "client", None)
+        if cli is None:
+            cli = CapCutClient(timeout=60.0)
+            self._thread_local.client = cli
+        return cli
+
+    def _resolve_voice_cached(self, voice_type: Optional[str]) -> Tuple[str, Optional[str]]:
+        """Cache Voice.json lookups in memory instead of re-reading from disk on every cue."""
+        target = (voice_type or "BV074_streaming").strip() or "BV074_streaming"
+        key = target.lower()
+        if not self._voice_lookup:
+            with self._voice_cache_lock:
+                if not self._voice_lookup:
+                    try:
+                        for v in self.client.list_voices():
+                            pair = (v.voice_type, v.resource_id)
+                            self._voice_lookup[v.voice_type.lower()] = pair
+                            self._voice_lookup[v.display_name.lower()] = pair
+                    except Exception:
+                        pass
+        hit = self._voice_lookup.get(key)
+        if hit:
+            return hit[0], hit[1]
+        return target, None
 
     def get_voice_catalog(self, lang: Optional[str] = None) -> List[Dict[str, Any]]:
         voices = self.client.list_voices(lang=lang)
@@ -338,27 +370,47 @@ class CapCutService:
         def _process_chunk(chunk_info):
             c_idx, start_s, dur_s = chunk_info
             trash_temp = Path("F:/Trash/Temp")
+            temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{media_path.stem}.mp3"
             if trash_temp.exists() or Path("F:/Trash").exists():
-                trash_temp.mkdir(parents=True, exist_ok=True)
-                temp_audio = trash_temp / f"_stt_chunk_{c_idx:04d}_{media_path.stem}_{int(time.time()*1000)}.mp3"
-            else:
-                temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{media_path.stem}.mp3"
+                try:
+                    trash_temp.mkdir(parents=True, exist_ok=True)
+                    cand = trash_temp / f"_stt_chunk_{c_idx:04d}_{media_path.stem}_{int(time.time()*1000)}.mp3"
+                    cand.touch()
+                    cand.unlink(missing_ok=True)
+                    temp_audio = cand
+                except OSError:
+                    pass
             try:
                 extract_audio_for_stt(media_path, temp_audio, start_sec=start_s, duration_sec=dur_s)
                 upload_target = temp_audio
-            except Exception:
-                upload_target = media_path
+            except Exception as exc:
+                if len(chunks) == 1 and media_path.stat().st_size <= 40 * 1024 * 1024:
+                    upload_target = media_path
+                else:
+                    raise RuntimeError(f"Không tách được âm thanh phân đoạn {c_idx + 1}: {exc}") from exc
 
             try:
-                local_client = CapCutClient(timeout=90.0)
-                stt_res = local_client.transcribe_file(
-                    upload_target,
-                    language=language,
-                    translation_language="vi-VN",
-                    use_translation=False,
-                    timeout=240.0,
-                )
-                sub_result = local_client.extract_subtitles(stt_res)
+                last_err: Optional[Exception] = None
+                sub_result = None
+                for attempt in range(3):
+                    try:
+                        local_client = CapCutClient(timeout=90.0)
+                        stt_res = local_client.transcribe_file(
+                            upload_target,
+                            language=language,
+                            translation_language="vi-VN",
+                            use_translation=False,
+                            timeout=240.0,
+                        )
+                        sub_result = local_client.extract_subtitles(stt_res)
+                        last_err = None
+                        break
+                    except Exception as exc:
+                        last_err = exc
+                        if attempt < 2:
+                            time.sleep(1.5 * (attempt + 1))
+                if last_err is not None or sub_result is None:
+                    raise RuntimeError(f"Phân đoạn {c_idx + 1} thất bại sau 3 lần thử: {last_err}") from last_err
                 offset_ms = int(round(start_s * 1000))
                 chunk_utts = []
                 for u in sub_result.utterances:
@@ -466,15 +518,27 @@ class CapCutService:
         raw_path = output_path.with_name(f"{output_path.stem}_raw.mp3")
 
         used_engine = "capcut-tts-api"
-        try:
-            tts_res = self.client.generate_speech(
-                clean_text,
-                voice=voice_type or "BV074_streaming",
-                timeout=90.0,
-            )
-            self.client.download_tts_audio(tts_res, raw_path)
-        except Exception as capcut_err:
-            # Fallback to edge-tts only if CapCut endpoint rejects a rare/archived voice ID
+        resolved_voice, resolved_res_id = self._resolve_voice_cached(voice_type)
+        thread_client = self._get_thread_client()
+        capcut_err: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                tts_res = thread_client.generate_speech(
+                    clean_text,
+                    voice=resolved_voice,
+                    resource_id=resolved_res_id,
+                    timeout=90.0,
+                )
+                thread_client.download_tts_audio(tts_res, raw_path)
+                capcut_err = None
+                break
+            except Exception as exc:
+                capcut_err = exc
+                if attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+
+        if capcut_err is not None:
+            # Fallback to edge-tts only after 3 CapCut attempts fail
             used_engine = f"edge-tts-fallback ({capcut_err})"
             fallback_voice = (
                 "vi-VN-NamMinhNeural"
@@ -483,36 +547,38 @@ class CapCutService:
             )
             self._run_edge_tts_fallback(clean_text, fallback_voice, raw_path)
 
-        raw_duration_ms = get_media_duration_ms(raw_path) or 1000
-        applied_speed = 1.0
-
-        if (
-            auto_speed_fit
-            and target_slot_ms
-            and target_slot_ms > 350
-            and raw_duration_ms > target_slot_ms + 30
-        ):
-            ratio = raw_duration_ms / float(target_slot_ms)
-            # Khớp khung thông minh không mất chữ:
-            # Cho phép tăng tốc tối đa 1.65x với atempo (bảo toàn cao độ F0, phát âm rõ từng chữ)
-            # Nếu câu ngắn (<= 2500ms), giới hạn 1.60x để đọc vừa vặn slot
-            effective_max_speed = 1.65 if target_slot_ms <= 3000 else max(1.40, max_speed)
-            applied_speed = min(max(ratio, 1.02), effective_max_speed)
-
-        # Normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
-        # NEVER amputate/cut off spoken sentences with atrim; preserve 100% full speech.
-        self._normalize_and_resample_audio(
-            in_path=raw_path,
-            out_path=output_path,
-            speed=applied_speed,
-            sample_rate=24000,
-            raw_duration_ms=raw_duration_ms,
-        )
         try:
-            if raw_path.exists():
-                raw_path.unlink()
-        except Exception:
-            pass
+            raw_duration_ms = get_media_duration_ms(raw_path) or 1000
+            applied_speed = 1.0
+
+            if (
+                auto_speed_fit
+                and target_slot_ms
+                and target_slot_ms > 350
+                and raw_duration_ms > target_slot_ms + 30
+            ):
+                ratio = raw_duration_ms / float(target_slot_ms)
+                # Khớp khung thông minh không mất chữ:
+                # Cho phép tăng tốc tối đa 1.65x với atempo (bảo toàn cao độ F0, phát âm rõ từng chữ)
+                # Nếu câu ngắn (<= 2500ms), giới hạn 1.60x để đọc vừa vặn slot
+                effective_max_speed = 1.65 if target_slot_ms <= 3000 else max(1.40, max_speed)
+                applied_speed = min(max(ratio, 1.02), effective_max_speed)
+
+            # Normalize audio loudness (EBU R128 -16 LUFS) and lock sample rate to 24000 Hz.
+            # NEVER amputate/cut off spoken sentences with atrim; preserve 100% full speech.
+            self._normalize_and_resample_audio(
+                in_path=raw_path,
+                out_path=output_path,
+                speed=applied_speed,
+                sample_rate=24000,
+                raw_duration_ms=raw_duration_ms,
+            )
+        finally:
+            try:
+                if raw_path.exists():
+                    raw_path.unlink()
+            except Exception:
+                pass
 
         final_duration_ms = get_media_duration_ms(output_path) or int(raw_duration_ms / applied_speed)
         return {

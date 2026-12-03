@@ -339,6 +339,8 @@
 
       const chk = document.createElement("input");
       chk.type = "checkbox";
+      chk.id = `sub_toggle_${String(key)}`;
+      lbl.htmlFor = chk.id;
       chk.addEventListener("change", () => {
         this.store.updateStyle({ [key]: chk.checked }, { persist: true });
       });
@@ -365,7 +367,7 @@
       btnBold.textContent = "B";
       btnBold.title = "In đậm";
       btnBold.addEventListener("click", () => {
-        const cur = this.store.getEffectiveStyle().fontWeight;
+        const cur = this.store.getEditingStyle().fontWeight;
         this.store.updateStyle({ fontWeight: cur === "bold" ? "normal" : "bold" });
       });
 
@@ -376,7 +378,7 @@
       btnItalic.textContent = "I";
       btnItalic.title = "In nghiêng";
       btnItalic.addEventListener("click", () => {
-        const cur = this.store.getEffectiveStyle().italic;
+        const cur = this.store.getEditingStyle().italic;
         this.store.updateStyle({ italic: !cur });
       });
 
@@ -387,7 +389,7 @@
       btnUnderline.textContent = "U";
       btnUnderline.title = "Gạch chân";
       btnUnderline.addEventListener("click", () => {
-        const cur = this.store.getEffectiveStyle().underline;
+        const cur = this.store.getEditingStyle().underline;
         this.store.updateStyle({ underline: !cur });
       });
 
@@ -397,7 +399,7 @@
       btnUpper.textContent = "AA";
       btnUpper.title = "Viết hoa toàn bộ";
       btnUpper.addEventListener("click", () => {
-        const cur = this.store.getEffectiveStyle().textTransform;
+        const cur = this.store.getEditingStyle().textTransform;
         this.store.updateStyle({ textTransform: cur === "uppercase" ? "none" : "uppercase" });
       });
 
@@ -455,7 +457,7 @@
     }
 
     syncFromStore() {
-      const style = this.store.getEffectiveStyle();
+      const style = this.store.getEditingStyle();
       const activeCue = this.store.getActiveCue();
       const scope = this.store.editScope;
 

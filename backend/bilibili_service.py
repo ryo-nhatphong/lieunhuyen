@@ -1,11 +1,14 @@
 import concurrent.futures
 import re
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from requests.adapters import HTTPAdapter
+
+from backend.config import DATA_DIR, FFMPEG_EXE
 
 
 def _build_pooled_session(
@@ -101,17 +104,17 @@ def parallel_range_download(
     downloaded = 0
     last_report = 0
 
-    def _fetch_part(byte_range: Tuple[int, int]) -> None:
-        nonlocal downloaded, last_report
-        start, end = byte_range
-        cursor = start
-        for attempt in range(4):
-            try:
-                with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=30) as resp:
-                    if resp.status_code != 206:
-                        resp.raise_for_status()
-                        raise RuntimeError(f"Expected 206 Partial Content, got {resp.status_code}")
-                    with output_path.open("r+b") as fh:
+    with output_path.open("r+b") as fh:
+        def _fetch_part(byte_range: Tuple[int, int]) -> None:
+            nonlocal downloaded, last_report
+            start, end = byte_range
+            cursor = start
+            for attempt in range(4):
+                try:
+                    with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=30) as resp:
+                        if resp.status_code != 206:
+                            resp.raise_for_status()
+                            raise RuntimeError(f"Expected 206 Partial Content, got {resp.status_code}")
                         for block in resp.iter_content(chunk_size=262144):
                             if not block:
                                 continue
@@ -128,17 +131,17 @@ def parallel_range_download(
                                 if downloaded - last_report >= 512 * 1024 or downloaded >= total_bytes:
                                     last_report = downloaded
                                     _report(downloaded, total_bytes)
-                if cursor > end:
-                    return
-            except Exception:
-                if attempt == 3:
-                    raise
-                time.sleep(0.35 * (attempt + 1))
+                    if cursor > end:
+                        return
+                except Exception:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.35 * (attempt + 1))
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_fetch_part, r) for r in ranges]
-        for fut in concurrent.futures.as_completed(futures):
-            fut.result()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch_part, r) for r in ranges]
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()
     return True
 
 
@@ -195,12 +198,138 @@ class BilibiliService:
         m = re.search(r"(BV[a-zA-Z0-9]{10})", val)
         return m.group(1) if m else val
 
+    def _load_user_cookie_header(self) -> str:
+        """Read optional user Bilibili cookie (Netscape cookies.txt or raw SESSDATA=...) from data/cookies/."""
+        cookie_dir = DATA_DIR / "cookies"
+        candidates = [
+            cookie_dir / "bilibili.txt",
+            cookie_dir / "bilibili_cookies.txt",
+            cookie_dir / "cookies.txt",
+        ]
+        for p in candidates:
+            if not p.exists() or not p.is_file():
+                continue
+            try:
+                raw = p.read_text(encoding="utf-8", errors="ignore").strip()
+                if not raw:
+                    continue
+                pairs: List[str] = []
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "\t" in line:
+                        parts = line.split("\t")
+                        if len(parts) >= 7 and "bilibili" in parts[0].lower():
+                            pairs.append(f"{parts[5]}={parts[6]}")
+                    elif "=" in line:
+                        pairs.append(line)
+                if pairs:
+                    return "; ".join(pairs)
+            except Exception:
+                continue
+        return ""
+
+    def _try_download_dash_1080p(
+        self,
+        aid: str,
+        cid: str,
+        qn: int,
+        headers: Dict[str, str],
+        output_mp4: Path,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+    ) -> Optional[Dict[str, Any]]:
+        """Attempt Bilibili DASH (fnval=16) download to unlock true 1080p+ (qn>=80) and mux losslessly."""
+        play_resp = requests.get(
+            "https://api.bilibili.com/x/player/playurl",
+            params={
+                "avid": aid,
+                "cid": cid,
+                "qn": qn,
+                "fnval": 16,
+                "fnver": 0,
+                "fourk": 1 if qn >= 120 else 0,
+            },
+            headers=headers,
+            timeout=12,
+        ).json()
+        if play_resp.get("code") != 0:
+            return None
+        dash = (play_resp.get("data") or {}).get("dash") or {}
+        videos = dash.get("video") or []
+        audios = dash.get("audio") or []
+        if not videos or not audios:
+            return None
+
+        # Prefer <= requested qn, highest resolution first, H.264 (codecid=7) before HEVC (12)
+        eligible = [v for v in videos if int(v.get("id") or 0) <= qn] or videos
+        eligible.sort(
+            key=lambda v: (
+                int(v.get("height") or 0),
+                int(v.get("id") or 0),
+                1 if int(v.get("codecid") or 0) == 7 else 0,
+                int(v.get("bandwidth") or 0),
+            ),
+            reverse=True,
+        )
+        best_v = eligible[0]
+        v_height = int(best_v.get("height") or 0)
+        v_qn = int(best_v.get("id") or 0)
+        # Only use DASH path if it actually delivers >= 1080p (or higher than 720p single-file)
+        if v_height < 1000 and v_qn < 80:
+            return None
+
+        v_url = best_v.get("baseUrl") or best_v.get("base_url") or ((best_v.get("backupUrl") or [None])[0])
+        audios_sorted = sorted(audios, key=lambda a: int(a.get("bandwidth") or 0), reverse=True)
+        best_a = audios_sorted[0]
+        a_url = best_a.get("baseUrl") or best_a.get("base_url") or ((best_a.get("backupUrl") or [None])[0])
+        if not v_url or not a_url:
+            return None
+
+        output_mp4.parent.mkdir(parents=True, exist_ok=True)
+        tmp_v = output_mp4.parent / f"_bili_v_{int(time.time()*1000)}.m4s"
+        tmp_a = output_mp4.parent / f"_bili_a_{int(time.time()*1000)}.m4s"
+        try:
+            if progress_callback:
+                progress_callback(18, 100, f"⚡ Đang tải Bilibili DASH {v_height}p (Video + Audio 16 luồng)...")
+
+            def _v_prog(cur: int, tot: int, desc: str) -> None:
+                if progress_callback:
+                    pct = 18 + int((cur / max(1, tot)) * 62)
+                    progress_callback(min(82, pct), 100, desc)
+
+            self._download_fast(v_url, headers, tmp_v, _v_prog, max_workers=16)
+            self._download_fast(a_url, headers, tmp_a, None, max_workers=8)
+
+            if progress_callback:
+                progress_callback(88, 100, f"🎬 Đang ghép luồng {v_height}p siêu tốc (-c copy)...")
+            mux_cmd = [
+                FFMPEG_EXE,
+                "-y",
+                "-i",
+                str(tmp_v),
+                "-i",
+                str(tmp_a),
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(output_mp4),
+            ]
+            res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=300)
+            if res.returncode != 0 or not output_mp4.exists():
+                raise RuntimeError(f"FFmpeg mux DASH 1080p thất bại: {(res.stderr or '')[-300:]}")
+            return {"height": v_height, "qn": v_qn}
+        finally:
+            tmp_v.unlink(missing_ok=True)
+            tmp_a.unlink(missing_ok=True)
+
     def download_bilibili_video(
         self,
         raw_input: str,
         output_mp4: Path,
         page: int = 1,
-        qn: int = 32,
+        qn: int = 80,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
     ) -> Dict[str, Any]:
         bvid = self.extract_bvid(raw_input)
@@ -210,7 +339,9 @@ class BilibiliService:
         if progress_callback:
             progress_callback(8, 100, f"📺 Đang lấy thông tin video Bilibili ({bvid})...")
 
-        cookie = self.get_buvid_cookie()
+        buvid_cookie = self.get_buvid_cookie()
+        user_cookie = self._load_user_cookie_header()
+        cookie = f"{user_cookie}; {buvid_cookie}".strip("; ") if user_cookie else buvid_cookie
         referer = f"https://www.bilibili.com/video/{bvid}"
         headers = {
             "User-Agent": self.UA,
@@ -278,34 +409,55 @@ class BilibiliService:
             pass
 
         if progress_callback:
-            progress_callback(18, 100, f"🔗 Đang lấy luồng MP4 CDN cho: {title[:40]}...")
+            progress_callback(16, 100, f"🔗 Đang lấy luồng CDN ({'1080p DASH' if qn >= 80 else 'MP4'}) cho: {title[:40]}...")
 
-        cdn_url = None
-        for try_qn in [qn, 32, 16, 64]:
-            play_resp = requests.get(
-                "https://api.bilibili.com/x/player/playurl",
-                params={
-                    "avid": aid,
-                    "cid": cid,
-                    "qn": try_qn,
-                    "fnval": 0,
-                    "fnver": 0,
-                    "fourk": 0,
-                },
-                headers=headers,
-                timeout=12,
-            ).json()
-            if play_resp.get("code") == 0:
-                durls = (play_resp.get("data") or {}).get("durl") or []
-                if durls and durls[0].get("url"):
-                    cdn_url = durls[0]["url"]
-                    break
+        # 1. If user requested 1080p+ (qn >= 80), try DASH first (only path that delivers true 1080p on Bilibili)
+        dash_info = None
+        if qn >= 80:
+            try:
+                dash_info = self._try_download_dash_1080p(
+                    aid=aid,
+                    cid=cid,
+                    qn=qn,
+                    headers=headers,
+                    output_mp4=output_mp4,
+                    progress_callback=progress_callback,
+                )
+            except Exception as dash_err:
+                print(f"[BilibiliService] DASH 1080p fallback to single MP4: {dash_err}")
+                dash_info = None
 
-        if not cdn_url:
-            raise RuntimeError("Không lấy được luồng MP4 trực tiếp từ Bilibili playurl API.")
+        if not dash_info:
+            cdn_url = None
+            qn_candidates: List[int] = []
+            for q_try in (qn, 80, 64, 32, 16):
+                if q_try not in qn_candidates:
+                    qn_candidates.append(q_try)
+            for try_qn in qn_candidates:
+                play_resp = requests.get(
+                    "https://api.bilibili.com/x/player/playurl",
+                    params={
+                        "avid": aid,
+                        "cid": cid,
+                        "qn": try_qn,
+                        "fnval": 0,
+                        "fnver": 0,
+                        "fourk": 0,
+                    },
+                    headers=headers,
+                    timeout=12,
+                ).json()
+                if play_resp.get("code") == 0:
+                    durls = (play_resp.get("data") or {}).get("durl") or []
+                    if durls and durls[0].get("url"):
+                        cdn_url = durls[0]["url"]
+                        break
 
-        output_mp4.parent.mkdir(parents=True, exist_ok=True)
-        self._download_fast(cdn_url, headers, output_mp4, progress_callback)
+            if not cdn_url:
+                raise RuntimeError("Không lấy được luồng MP4 trực tiếp từ Bilibili playurl API.")
+
+            output_mp4.parent.mkdir(parents=True, exist_ok=True)
+            self._download_fast(cdn_url, headers, output_mp4, progress_callback)
 
         return {
             "bvid": bvid,

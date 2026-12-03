@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from backend.bilibili_service import bili_svc, parallel_range_download
 from backend.config import FFMPEG_EXE
+from backend.hongguo_service import hongguo_svc
 from capcut_tts_api.models import SubtitleResult
 
 try:
@@ -30,10 +31,12 @@ def _ensure_yt_dlp() -> None:
 
 
 def normalize_input_url(raw_token: str) -> str:
-    """Normalize BV IDs and raw URLs into full target URLs."""
+    """Normalize BV IDs, Hongguo share text/IDs, and raw URLs into full target URLs."""
     token = (raw_token or "").strip()
     if not token:
         return ""
+    if hongguo_svc.is_hongguo_input(token):
+        return hongguo_svc.extract_canonical_token(token)
     if re.fullmatch(r"BV[a-zA-Z0-9]{10}", token):
         return f"https://www.bilibili.com/video/{token}"
     return token
@@ -63,6 +66,8 @@ def _auto_tune_platform_speed(url: str) -> Dict[str, Any]:
         return {"threads": 16, "chunk_size": 4 * 1024 * 1024, "label": "YouTube"}
     if "douyin.com" in u or "tiktok.com" in u:
         return {"threads": 16, "chunk_size": 2 * 1024 * 1024, "label": "Douyin/TikTok"}
+    if hongguo_svc.is_hongguo_input(u):
+        return {"threads": 8, "chunk_size": 2 * 1024 * 1024, "label": "Hongguo"}
     return {"threads": 16, "chunk_size": 4 * 1024 * 1024, "label": "Web"}
 
 
@@ -189,14 +194,25 @@ def _format_selector_for_quality(quality: str) -> str:
         cap = 360
     else:
         cap = 1080
+    if cap >= 1080:
+        return (
+            f"best[height>=1080][height<={cap}][vcodec!=none][acodec!=none][ext=mp4]/"
+            f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]/"
+            f"bestvideo[height<={cap}]+bestaudio/"
+            f"best[height<={cap}][vcodec!=none][acodec!=none][ext=mp4]/"
+            f"best[height<={cap}][vcodec!=none][acodec!=none]/"
+            f"best[height<={cap}]/best"
+        )
     return (
-        f"bestvideo[height<={cap}][fps<=30][ext=mp4]+bestaudio[ext=m4a]/"
-        f"bestvideo[height<={cap}][fps<=30]+bestaudio/"
-        f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]/"
-        f"bestvideo[height<={cap}]+bestaudio/"
-        f"best[height<={cap}][fps<=30][ext=mp4]/"
+        f"best[height<={cap}][vcodec!=none][acodec!=none][ext=mp4]/"
+        f"best[height<={cap}][vcodec!=none][acodec!=none]/"
+        f"best[vcodec!=none][acodec!=none][ext=mp4]/"
+        f"best[vcodec!=none][acodec!=none]/"
         f"best[height<={cap}][ext=mp4]/"
-        f"best[height<={cap}]/best"
+        f"best[height<={cap}]/"
+        f"bestvideo[height<={cap}][fps<=30][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={cap}][ext=mp4]+bestaudio[ext=m4a]/"
+        f"bestvideo[height<={cap}]+bestaudio/best"
     )
 
 
@@ -209,58 +225,67 @@ class MediaDownloaderService:
     def probe_urls(
         self,
         raw_input: str,
-        max_playlist_items: int = 50,
+        max_playlist_items: int = 200,
     ) -> Dict[str, Any]:
-        _ensure_yt_dlp()
         urls = parse_input_urls(raw_input)
         if not urls:
             raise ValueError("Vui lòng nhập ít nhất 1 đường link Video hoặc Playlist.")
 
         entries: List[Dict[str, Any]] = []
-        ydl_opts: Dict[str, Any] = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": "in_playlist",
-            "playlistend": max_playlist_items,
-            "http_headers": {"User-Agent": CHROME_UA},
-        }
+        non_hg_urls: List[str] = []
+        for root_url in urls:
+            if hongguo_svc.is_hongguo_input(root_url):
+                hg_items = hongguo_svc.probe_series(root_url, max_items=max_playlist_items)
+                entries.extend(hg_items)
+            else:
+                non_hg_urls.append(root_url)
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            for root_url in urls:
-                info = ydl.extract_info(root_url, download=False)
-                if not info:
-                    continue
-                if "entries" in info and info["entries"]:
-                    pl_title = info.get("title") or "Playlist"
-                    for item in info["entries"]:
-                        if not item:
-                            continue
-                        item_url = item.get("webpage_url") or item.get("url") or ""
-                        if not item_url:
-                            continue
-                        if not item_url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
-                            item_url = f"https://www.youtube.com/watch?v={item_url}"
+        if non_hg_urls:
+            _ensure_yt_dlp()
+            ydl_opts: Dict[str, Any] = {
+                "quiet": True,
+                "no_warnings": True,
+                "extract_flat": "in_playlist",
+                "playlistend": max_playlist_items,
+                "http_headers": {"User-Agent": CHROME_UA},
+            }
+
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                for root_url in non_hg_urls:
+                    info = ydl.extract_info(root_url, download=False)
+                    if not info:
+                        continue
+                    if "entries" in info and info["entries"]:
+                        pl_title = info.get("title") or "Playlist"
+                        for item in info["entries"]:
+                            if not item:
+                                continue
+                            item_url = item.get("webpage_url") or item.get("url") or ""
+                            if not item_url:
+                                continue
+                            if not item_url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
+                                item_url = f"https://www.youtube.com/watch?v={item_url}"
+                            entries.append(
+                                {
+                                    "title": item.get("title") or item_url,
+                                    "url": item_url,
+                                    "duration_sec": int(item.get("duration") or 0),
+                                    "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
+                                    "playlist_title": pl_title,
+                                    "selected": True,
+                                }
+                            )
+                    else:
                         entries.append(
                             {
-                                "title": item.get("title") or item_url,
-                                "url": item_url,
-                                "duration_sec": int(item.get("duration") or 0),
-                                "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
-                                "playlist_title": pl_title,
+                                "title": info.get("title") or root_url,
+                                "url": info.get("webpage_url") or root_url,
+                                "duration_sec": int(info.get("duration") or 0),
+                                "extractor": info.get("extractor_key") or "Web",
+                                "playlist_title": "",
                                 "selected": True,
                             }
                         )
-                else:
-                    entries.append(
-                        {
-                            "title": info.get("title") or root_url,
-                            "url": info.get("webpage_url") or root_url,
-                            "duration_sec": int(info.get("duration") or 0),
-                            "extractor": info.get("extractor_key") or "Web",
-                            "playlist_title": "",
-                            "selected": True,
-                        }
-                    )
 
         return {"items": entries, "total": len(entries)}
 
@@ -280,10 +305,27 @@ class MediaDownloaderService:
         fast_threads = int(tuned["threads"])
         chunk_size = int(tuned["chunk_size"])
 
-        # Fast path: Bilibili direct progressive MP4 CDN with 16-thread HTTP Range
+        # Fast path 1: Hongguo Short Drama (红果免费短剧) HD + native CENC-AES-CTR decryption
+        if hongguo_svc.is_hongguo_input(target_url):
+            return hongguo_svc.download_episode(
+                raw_url=target_url,
+                output_mp4=output_mp4,
+                quality=quality,
+                progress_callback=progress_callback,
+            )
+
+        # Fast path 2: Bilibili single combined MP4 (video + audio muxed together, no splitting) via 16-thread HTTP Range
         is_bili = "bilibili.com/video/" in target_url or "b23.tv/" in target_url
-        if is_bili and quality in ("16", "32", "360", "480"):
-            qn = 16 if quality in ("16", "360") else 32
+        if is_bili:
+            q_str = (quality or "1080").strip().lower()
+            if q_str in ("16", "360"):
+                qn = 16
+            elif q_str in ("32", "480"):
+                qn = 32
+            elif q_str in ("64", "720"):
+                qn = 64
+            else:
+                qn = 80
             try:
                 bili_res = bili_svc.download_bilibili_video(
                     raw_input=target_url,
@@ -300,8 +342,8 @@ class MediaDownloaderService:
                     "cues": cues,
                     "sub_source": "bilibili_cc" if cues else "none",
                 }
-            except Exception:
-                pass
+            except Exception as exc:
+                print(f"[MediaDownloader] Bilibili combined MP4 fallback: {exc}")
 
         _ensure_yt_dlp()
         work_dir = output_mp4.parent
@@ -378,10 +420,14 @@ class MediaDownloaderService:
             if not info:
                 raise RuntimeError("Không trích xuất được thông tin video từ URL.")
 
-            req_streams = list(info.get("requested_downloads") or ([info] if info.get("url") else []))
+            req_streams = list(
+                info.get("requested_formats")
+                or info.get("requested_downloads")
+                or ([info] if info.get("url") else [])
+            )
             can_turbo_range = bool(req_streams) and all(
                 s.get("url")
-                and str(s.get("protocol", "")).startswith("http")
+                and str(s.get("protocol", "")).lower() in ("http", "https")
                 and not s.get("fragments")
                 for s in req_streams
             )
@@ -395,6 +441,7 @@ class MediaDownloaderService:
                         ext = str(s.get("ext") or "mp4").lstrip(".")
                         out_part = work_dir / f"_dl_stream_{idx}.{ext}"
                         s_headers = dict(ydl_opts["http_headers"])
+                        s_headers.update(info.get("http_headers") or {})
                         s_headers.update(s.get("http_headers") or {})
                         workers_here = fast_threads if idx == 0 else 8
                         parallel_range_download(
@@ -405,6 +452,7 @@ class MediaDownloaderService:
                             max_workers=workers_here,
                             part_size=chunk_size,
                             label=extractor_lbl,
+                            cookiejar=getattr(ydl, "cookiejar", None),
                         )
                         return out_part
 
@@ -443,7 +491,8 @@ class MediaDownloaderService:
                             turbo_done = True
                         for sf in stream_files:
                             sf.unlink(missing_ok=True)
-                except Exception:
+                except Exception as exc:
+                    print(f"[MediaDownloader] Turbo Range fallback: {exc}")
                     for sf in work_dir.glob("_dl_stream_*"):
                         sf.unlink(missing_ok=True)
                     turbo_done = False

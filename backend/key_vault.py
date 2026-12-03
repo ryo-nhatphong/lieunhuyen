@@ -1,0 +1,176 @@
+"""
+CineWeave Studio - Encrypted Cross-Machine API Key Vault (data/api_keys.vault)
+Pure Python stdlib (PBKDF2-HMAC-SHA256 + SHA-256 CTR keystream + HMAC-SHA256 MAC).
+Allows safely carrying Gemini API keys across machines (even via GitHub) without
+exposing raw plaintext keys or triggering Google/GitHub key revocation.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from backend.config import DATA_DIR
+
+VAULT_FILE = DATA_DIR / "api_keys.vault"
+BILIBILI_COOKIE_FILE = DATA_DIR / "cookies" / "bilibili.txt"
+_PBKDF2_ITERS = 200_000
+
+
+def _derive_keys(passphrase: str, salt: bytes) -> tuple[bytes, bytes]:
+    master = hashlib.pbkdf2_hmac(
+        "sha256", passphrase.encode("utf-8"), salt, _PBKDF2_ITERS, dklen=64
+    )
+    return master[:32], master[32:]
+
+
+def _keystream_xor(data: bytes, enc_key: bytes, nonce: bytes) -> bytes:
+    out = bytearray(len(data))
+    counter = 0
+    pos = 0
+    n = len(data)
+    while pos < n:
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(8, "big")).digest()
+        chunk = min(32, n - pos)
+        for i in range(chunk):
+            out[pos + i] = data[pos + i] ^ block[i]
+        pos += chunk
+        counter += 1
+    return bytes(out)
+
+
+def get_vault_status(vault_path: Path = VAULT_FILE) -> Dict[str, Any]:
+    if not vault_path.exists():
+        return {
+            "exists": False,
+            "key_count": 0,
+            "deepseek_key_count": 0,
+            "has_bilibili_cookie": False,
+            "updated_at": 0,
+        }
+    try:
+        meta = json.loads(vault_path.read_text(encoding="utf-8"))
+        return {
+            "exists": True,
+            "key_count": int(meta.get("key_count") or 0),
+            "deepseek_key_count": int(meta.get("deepseek_key_count") or 0),
+            "has_bilibili_cookie": bool(meta.get("has_bilibili_cookie")),
+            "updated_at": int(meta.get("updated_at") or 0),
+        }
+    except Exception:
+        return {
+            "exists": True,
+            "key_count": 0,
+            "deepseek_key_count": 0,
+            "has_bilibili_cookie": False,
+            "updated_at": 0,
+        }
+
+
+def lock_keys_to_vault(
+    api_keys: List[str],
+    passphrase: str,
+    default_model: str = "gemini-3.5-flash",
+    vault_path: Path = VAULT_FILE,
+    bilibili_cookie: Optional[str] = None,
+    deepseek_api_keys: Optional[List[str]] = None,
+    deepseek_base_url: str = "https://api.deepseek.com/v1",
+    deepseek_model: str = "deepseek-flash",
+) -> Dict[str, Any]:
+    clean_keys = [k.strip() for k in (api_keys or []) if k and k.strip()]
+    clean_ds_keys = [k.strip() for k in (deepseek_api_keys or []) if k and k.strip()]
+    if bilibili_cookie is None and BILIBILI_COOKIE_FILE.exists():
+        try:
+            bilibili_cookie = BILIBILI_COOKIE_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        except Exception:
+            bilibili_cookie = ""
+    bili_cookie_clean = (bilibili_cookie or "").strip()
+
+    if not clean_keys and not clean_ds_keys and not bili_cookie_clean:
+        raise ValueError("Chưa có API Key hoặc Cookie Bilibili nào để khóa vào Vault.")
+    pwd = (passphrase or "").strip()
+    if len(pwd) < 4:
+        raise ValueError("Mật khẩu khóa Vault cần tối thiểu 4 ký tự.")
+
+    plaintext = json.dumps(
+        {
+            "gemini_api_keys": clean_keys,
+            "default_model": default_model,
+            "deepseek_api_keys": clean_ds_keys,
+            "deepseek_base_url": (deepseek_base_url or "https://api.deepseek.com/v1").strip(),
+            "deepseek_model": (deepseek_model or "deepseek-flash").strip(),
+            "bilibili_cookie": bili_cookie_clean,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    salt = os.urandom(16)
+    nonce = os.urandom(16)
+    enc_key, mac_key = _derive_keys(pwd, salt)
+    ciphertext = _keystream_xor(plaintext, enc_key, nonce)
+    mac = hmac.new(mac_key, salt + nonce + ciphertext, hashlib.sha256).digest()
+
+    payload = {
+        "v": 1,
+        "kdf": "pbkdf2-sha256",
+        "iters": _PBKDF2_ITERS,
+        "key_count": len(clean_keys),
+        "deepseek_key_count": len(clean_ds_keys),
+        "has_bilibili_cookie": bool(bili_cookie_clean),
+        "updated_at": int(time.time()),
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ct": base64.b64encode(ciphertext).decode("ascii"),
+        "mac": base64.b64encode(mac).decode("ascii"),
+    }
+    vault_path.parent.mkdir(parents=True, exist_ok=True)
+    vault_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return {
+        "exists": True,
+        "key_count": len(clean_keys),
+        "deepseek_key_count": len(clean_ds_keys),
+        "has_bilibili_cookie": bool(bili_cookie_clean),
+        "updated_at": payload["updated_at"],
+    }
+
+
+def unlock_keys_from_vault(
+    passphrase: str,
+    vault_path: Path = VAULT_FILE,
+) -> Dict[str, Any]:
+    if not vault_path.exists():
+        raise FileNotFoundError("Chưa có file data/api_keys.vault trong phần mềm.")
+    pwd = (passphrase or "").strip()
+    if not pwd:
+        raise ValueError("Vui lòng nhập mật khẩu mở khóa Vault.")
+
+    payload = json.loads(vault_path.read_text(encoding="utf-8"))
+    salt = base64.b64decode(payload["salt"])
+    nonce = base64.b64decode(payload["nonce"])
+    ciphertext = base64.b64decode(payload["ct"])
+    expected_mac = base64.b64decode(payload["mac"])
+
+    enc_key, mac_key = _derive_keys(pwd, salt)
+    actual_mac = hmac.new(mac_key, salt + nonce + ciphertext, hashlib.sha256).digest()
+    if not hmac.compare_digest(actual_mac, expected_mac):
+        raise ValueError("Sai mật khẩu mở khóa Vault!")
+
+    plaintext = _keystream_xor(ciphertext, enc_key, nonce)
+    data = json.loads(plaintext.decode("utf-8"))
+    bili_cookie = (data.get("bilibili_cookie") or "").strip()
+    if bili_cookie:
+        BILIBILI_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        BILIBILI_COOKIE_FILE.write_text(bili_cookie + "\n", encoding="utf-8")
+
+    return {
+        "gemini_api_keys": [k.strip() for k in (data.get("gemini_api_keys") or []) if k and k.strip()],
+        "default_model": data.get("default_model") or "gemini-3.5-flash",
+        "deepseek_api_keys": [k.strip() for k in (data.get("deepseek_api_keys") or []) if k and k.strip()],
+        "deepseek_base_url": (data.get("deepseek_base_url") or "https://api.deepseek.com/v1").strip(),
+        "deepseek_model": (data.get("deepseek_model") or "deepseek-flash").strip(),
+    }

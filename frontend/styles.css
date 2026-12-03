@@ -1,17 +1,17 @@
 :root {
-  --bg-root: #060911;
-  --bg-panel: #0c1220;
-  --bg-panel-elevated: #111827;
-  --bg-cluster: #101726;
-  --bg-input: #080d18;
-  --border-subtle: rgba(148, 163, 184, 0.12);
-  --border-strong: rgba(148, 163, 184, 0.22);
+  --bg-root: #000000;
+  --bg-panel: #0d0d0f;
+  --bg-panel-elevated: #18181b;
+  --bg-cluster: #141416;
+  --bg-input: #1e1e21;
+  --border-subtle: rgba(255,255,255,0.09);
+  --border-strong: rgba(255,255,255,0.18);
   --border-focus: #6366f1;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent-indigo: #6366f1;
-  --accent-indigo-hover: #4f46e5;
+  --text-primary: #f2f2f3;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --accent-indigo: #2b3a67;
+  --accent-indigo-hover: #3a4d84;
   --accent-amber: #f59e0b;
   --accent-emerald: #10b981;
   --accent-cyan: #06b6d4;
@@ -53,11 +53,11 @@ body {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(255,255,255,0.09);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
+  background: rgba(255,255,255,0.18);
 }
 
 @keyframes spin {
@@ -71,7 +71,7 @@ body {
    ============================================================================ */
 .topbar {
   height: 48px;
-  background: linear-gradient(180deg, #111827 0%, #0b101d 100%);
+  background: linear-gradient(180deg, #0d0d0f 0%, #050506 100%);
   border-bottom: 1px solid var(--border-subtle);
   display: flex;
   align-items: center;
@@ -98,7 +98,7 @@ body {
   width: 28px;
   height: 28px;
   border-radius: 7px;
-  background: linear-gradient(135deg, #6366f1, #06b6d4);
+  background: linear-gradient(135deg, #3b4d82, #06b6d4);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -153,7 +153,7 @@ body {
   background: rgba(255, 255, 255, 0.04) !important;
 }
 .seg-select option {
-  background: #0f172a;
+  background: #111113;
   color: #f1f5f9;
 }
 
@@ -394,7 +394,7 @@ body {
   white-space: nowrap;
 }
 .btn:hover:not(:disabled) {
-  background: #1e293b;
+  background: #242428;
   border-color: var(--border-strong);
 }
 .btn:disabled {
@@ -714,7 +714,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   cursor: pointer;
 }
 .narrator-quick-select option {
-  background: #0f172a;
+  background: #111113;
   color: #f1f5f9;
 }
 
@@ -1405,7 +1405,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
 }
 
 .timeline-headers {
-  background: #0b101d;
+  background: #0a0a0c;
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -1481,7 +1481,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   position: absolute;
   top: 0;
   bottom: 0;
-  border-left: 1px solid #334155;
+  border-left: 1px solid #2e2e32;
   font-size: 9.5px;
   color: #94a3b8;
   padding-left: 4px;
@@ -1493,7 +1493,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   position: absolute;
   bottom: 0;
   height: 6px;
-  border-left: 1px solid #1e293b;
+  border-left: 1px solid #242428;
   pointer-events: none;
 }
 
@@ -1651,7 +1651,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
 .task-progress-track {
   width: 100%;
   height: 7px;
-  background: #060911;
+  background: #000000;
   border-radius: 999px;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
@@ -1660,7 +1660,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
 .task-progress-fill {
   height: 100%;
   width: 0%;
-  background: linear-gradient(90deg, #6366f1, #06b6d4, #10b981);
+  background: linear-gradient(90deg, #3b4d82, #06b6d4, #10b981);
   border-radius: 999px;
   transition: width 0.25s ease;
 }
@@ -1777,7 +1777,7 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   position: fixed;
   bottom: 248px;
   right: 16px;
-  background: #1e293b;
+  background: #242428;
   border: 1px solid #475569;
   border-left: 4px solid var(--accent-indigo);
   color: #fff;

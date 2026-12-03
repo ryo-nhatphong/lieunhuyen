@@ -172,23 +172,40 @@
      * @returns {string[]}
      */
     _wrapText(ctx, text, maxWidth, letterSpacingPx) {
-      const paragraphs = String(text || "").split(/\r?\n/);
+      const paragraphs = String(text || "").normalize("NFC").split(/\r?\n/);
       /** @type {string[]} */
       const out = [];
+      const pushLongToken = (token) => {
+        let seg = "";
+        for (const ch of token) {
+          const cand = seg + ch;
+          if (seg && this._measureText(ctx, cand, letterSpacingPx) > maxWidth) {
+            out.push(seg);
+            seg = ch;
+          } else {
+            seg = cand;
+          }
+        }
+        return seg;
+      };
       for (const para of paragraphs) {
         const words = para.trim().split(/\s+/).filter(Boolean);
         if (!words.length) continue;
-        let line = words[0];
-        for (let i = 1; i < words.length; i++) {
-          const test = line + " " + words[i];
+        let line = "";
+        for (const word of words) {
+          const test = line ? line + " " + word : word;
           if (this._measureText(ctx, test, letterSpacingPx) <= maxWidth) {
             line = test;
           } else {
-            out.push(line);
-            line = words[i];
+            if (line) out.push(line);
+            if (this._measureText(ctx, word, letterSpacingPx) > maxWidth) {
+              line = pushLongToken(word);
+            } else {
+              line = word;
+            }
           }
         }
-        out.push(line);
+        if (line) out.push(line);
       }
       return out;
     }
@@ -215,9 +232,11 @@
      * @param {number} fontPx
      * @param {number} scaleRatio
      */
-    _drawStyledLine(ctx, text, x, y, style, fillColor, fontPx, scaleRatio) {
+    _drawStyledLine(ctx, text, x, y, style, fillColor, fontPx, scaleRatio, strokeScale = 1.0, forceOpaque = false) {
+      const normText = String(text || "").normalize("NFC");
       const ls = (style.letterSpacing || 0) * scaleRatio;
-      const totalW = this._measureText(ctx, text, ls);
+      const totalW = this._measureText(ctx, normText, ls);
+      const effectiveOpacity = forceOpaque ? 100 : style.opacity;
       let startX = x;
       if (style.textAlign === "center") startX = x - totalW / 2;
       else if (style.textAlign === "right") startX = x - totalW;
@@ -232,12 +251,12 @@
 
       const drawGlyphs = (mode) => {
         if (!ls) {
-          if (mode === "stroke") ctx.strokeText(text, startX, y);
-          else ctx.fillText(text, startX, y);
+          if (mode === "stroke") ctx.strokeText(normText, startX, y);
+          else ctx.fillText(normText, startX, y);
           return;
         }
         let cursor = startX;
-        for (const ch of text) {
+        for (const ch of normText) {
           if (mode === "stroke") ctx.strokeText(ch, cursor, y);
           else ctx.fillText(ch, cursor, y);
           cursor += ctx.measureText(ch).width + ls;
@@ -247,12 +266,12 @@
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
 
-      // Stroke first so outline never eats into fill
+      // Stroke first so outline never eats into fill (scaled consistently with ASS export)
       if (style.strokeEnabled && style.strokeWidth > 0) {
         ctx.lineJoin = "round";
         ctx.miterLimit = 2;
-        ctx.lineWidth = Math.max(1, style.strokeWidth * 2 * scaleRatio);
-        ctx.strokeStyle = hexToRgba(style.strokeColor, style.opacity);
+        ctx.lineWidth = Math.max(1, style.strokeWidth * 2 * scaleRatio * (style.scale || 1.0) * strokeScale);
+        ctx.strokeStyle = hexToRgba(style.strokeColor, effectiveOpacity);
         drawGlyphs("stroke");
       }
 
@@ -260,12 +279,12 @@
       if (style.strokeEnabled && style.strokeWidth > 0) {
         ctx.shadowColor = "transparent";
       }
-      ctx.fillStyle = hexToRgba(fillColor, style.opacity);
+      ctx.fillStyle = hexToRgba(fillColor, effectiveOpacity);
       drawGlyphs("fill");
 
       if (style.underline) {
         ctx.shadowColor = "transparent";
-        ctx.strokeStyle = hexToRgba(fillColor, style.opacity);
+        ctx.strokeStyle = hexToRgba(fillColor, effectiveOpacity);
         ctx.lineWidth = Math.max(1, fontPx * 0.07);
         const uy = y + fontPx * 0.44;
         ctx.beginPath();
@@ -321,7 +340,8 @@
       }
 
       const vRect = this._getVideoRect();
-      const scaleRatio = vRect.h / 1080.0;
+      // Match render_service.py scale_factor (min(vw, vh) / 1080) on both landscape 16:9 and portrait 9:16
+      const scaleRatio = Math.min(vRect.w, vRect.h) / 1080.0;
       const fontPx = Math.max(10, (style.fontSize / 100) * vRect.h * style.scale);
       const secFontPx = Math.max(9, fontPx * 0.78);
       const maxTextWidth = vRect.w * 0.88;
@@ -375,8 +395,11 @@
       const anchorY = vRect.y + (style.posY / 100) * vRect.h;
 
       let boxLeft = anchorX - boxW / 2;
-      if (style.textAlign === "left") boxLeft = anchorX;
-      else if (style.textAlign === "right") boxLeft = anchorX - boxW;
+      if (style.textAlign === "left") boxLeft = anchorX - padX;
+      else if (style.textAlign === "right") boxLeft = anchorX - boxW + padX;
+      if (boxW < vRect.w - 8) {
+        boxLeft = Math.max(vRect.x + 4, Math.min(vRect.x + vRect.w - boxW - 4, boxLeft));
+      }
       const boxTop = anchorY - boxH / 2;
 
       // Smart snap guide lines during drag
@@ -415,34 +438,60 @@
         ctx.restore();
       }
 
-      // Draw text lines
+      // Draw text lines (use offscreen layer when opacity < 100% so inner stroke never bleeds through fill)
       let drawX = boxLeft + boxW / 2;
       if (style.textAlign === "left") drawX = boxLeft + padX;
       else if (style.textAlign === "right") drawX = boxLeft + boxW - padX;
 
+      const useOffscreenAlpha = style.opacity < 99.5 && style.strokeEnabled && style.strokeWidth > 0;
+      let textCtx = ctx;
+      if (useOffscreenAlpha) {
+        if (!this._offCanvas) this._offCanvas = document.createElement("canvas");
+        if (this._offCanvas.width !== this.canvas.width || this._offCanvas.height !== this.canvas.height) {
+          this._offCanvas.width = this.canvas.width;
+          this._offCanvas.height = this.canvas.height;
+        }
+        const offCtx = this._offCanvas.getContext("2d");
+        if (offCtx) {
+          offCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          offCtx.clearRect(0, 0, cw, ch);
+          textCtx = offCtx;
+        }
+      }
+
       let cursorY = boxTop + padY + lineStep / 2;
-      ctx.font = `${fontPrefix}${fontPx}px "${style.fontFamily}", "Segoe UI", sans-serif`;
+      textCtx.font = `${fontPrefix}${fontPx}px "${style.fontFamily}", "Segoe UI", sans-serif`;
       for (const ln of primaryLines) {
-        this._drawStyledLine(ctx, ln, drawX, cursorY, style, style.color, fontPx, scaleRatio);
+        this._drawStyledLine(textCtx, ln, drawX, cursorY, style, style.color, fontPx, scaleRatio, 1.0, useOffscreenAlpha);
         cursorY += lineStep;
       }
 
       if (secondaryLines.length) {
         cursorY += fontPx * 0.15 - lineStep / 2 + secLineStep / 2;
-        ctx.font = `${fontPrefix}${secFontPx}px "${style.fontFamily}", "Segoe UI", sans-serif`;
+        textCtx.font = `${fontPrefix}${secFontPx}px "${style.fontFamily}", "Segoe UI", sans-serif`;
         for (const ln of secondaryLines) {
           this._drawStyledLine(
-            ctx,
+            textCtx,
             ln,
             drawX,
             cursorY,
             style,
             style.secondaryColor,
             secFontPx,
-            scaleRatio
+            scaleRatio,
+            0.78,
+            useOffscreenAlpha
           );
           cursorY += secLineStep;
         }
+      }
+
+      if (useOffscreenAlpha && this._offCanvas) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = Math.max(0, Math.min(1, style.opacity / 100));
+        ctx.drawImage(this._offCanvas, 0, 0);
+        ctx.restore();
       }
 
       this._lastHitBox = { x: boxLeft, y: boxTop, w: boxW, h: boxH };

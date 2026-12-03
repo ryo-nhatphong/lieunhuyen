@@ -31,11 +31,18 @@ cache/
 exports/
 *.log
 data/settings.json
+data/cookies/
 data/projects/
 data/voice_previews/
+data/thumbnails/
 *.mp3
 *.mp4
 *.webm
+*.db
+*.db-wal
+*.db-shm
+data/knowledge/
+knowledge_pack.zip
 
 # Environments
 .env

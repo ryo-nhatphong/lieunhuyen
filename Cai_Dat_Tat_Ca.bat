@@ -45,17 +45,15 @@ if exist "%~dp0..\CineWeaveStudio_v1\runtime\python\python.exe" (
     goto PYTHON_FOUND
 )
 
-REM Uu tien 3: Do tim tren PATH
-where.exe python >nul 2>nul
-if %errorlevel% equ 0 (
-    for /f "delims=" %%I in ('where.exe python') do (
-        if not defined BASE_PY set "BASE_PY=%%I"
-    )
-)
+REM Uu tien 3: Do tim tren PATH (bo qua stub gia WindowsApps cua Microsoft Store)
+for /f "delims=" %%I in ('where.exe python 2^>nul') do call :TRY_PY "%%I"
 
 if not defined BASE_PY (
     where.exe py >nul 2>nul
-    if %errorlevel% equ 0 set "BASE_PY=py"
+    if not errorlevel 1 (
+        py -3 --version >nul 2>nul
+        if not errorlevel 1 set "BASE_PY=py"
+    )
 )
 
 REM Uu tien 4: Quet cac thu muc cai dat tieu chuan tren Windows
@@ -111,13 +109,13 @@ if not exist "%~dp0venv\Scripts\python.exe" (
 echo.
 
 REM ----------------------------------------------------------------------
-REM 4. Cai dat toan bo thu vien tu requirements.txt
+REM 4. Cai dat toan bo thu vien tu requirements.txt (uu tien wheel bien dich san)
 REM ----------------------------------------------------------------------
 echo [4/5] Dang cai dat toan bo thu vien tu requirements.txt...
-echo       (Bao gom: FastAPI, Uvicorn, PyQt6, Webview, RapidOCR, OpenCV, EdgeTTS, FFmpeg...)
+echo       (Bao gom: FastAPI, Uvicorn, PyQt6, EdgeTTS, FFmpeg, yt-dlp...)
 echo.
 "%TARGET_PY%" -m pip install --upgrade pip --quiet
-%TARGET_PIP% install -r "%~dp0requirements.txt"
+%TARGET_PIP% install --prefer-binary -r "%~dp0requirements.txt"
 if %errorlevel% neq 0 (
     echo.
     echo [CANH BAO] Qua trinh tai thu vien bi loi hoac ket noi mang khong on dinh.
@@ -142,8 +140,17 @@ if %errorlevel% neq 0 (
 )
 
 REM ----------------------------------------------------------------------
-REM 6. Tao Shortcut Desktop
+REM 6. Kiem tra Local AI (Ollama) & Tao Shortcut Desktop
 REM ----------------------------------------------------------------------
+echo.
+where.exe ollama >nul 2>nul
+if errorlevel 1 goto NO_OLLAMA
+echo [Local AI] Da phat hien Ollama tren may!
+echo            De dich offline 0d: chay "ollama pull qwen2.5:14b" hoac "ollama pull qwen2.5:7b".
+goto AFTER_OLLAMA
+:NO_OLLAMA
+echo [Local AI] Chua cai Ollama. App van dich ngay duoc bang Gemini API Key, hoac tai Ollama tai https://ollama.com
+:AFTER_OLLAMA
 echo.
 echo [Bonus] Tu dong tao phim tat ra man hinh Desktop...
 if exist "%~dp0Tao_Shortcut_Desktop.vbs" (
@@ -161,4 +168,12 @@ echo    2. Hoac mo bieu tuong "CineWeave Studio" tren man hinh Desktop.
 echo ======================================================================
 echo.
 pause
+exit /b 0
+
+:TRY_PY
+if defined BASE_PY exit /b 0
+set "CAND=%~1"
+if not exist "%CAND%" exit /b 0
+echo "%CAND%" | findstr /I "WindowsApps" >nul && exit /b 0
+"%CAND%" --version >nul 2>nul && set "BASE_PY=%CAND%"
 exit /b 0

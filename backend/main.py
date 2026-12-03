@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -19,11 +20,12 @@ from backend.capcut_service import CapCutService, get_media_duration_ms, get_vid
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
+from backend.knowledge_sync import knowledge_sync
+from backend.knowledge_tm import knowledge_tm
+from backend.local_llm_service import local_llm_svc
 from backend.media_downloader import downloader_svc, parse_input_urls
-from backend.ocr_service import ocr_engine
 from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video
-from backend.smudge_service import smudge_engine
 from capcut_tts_api.models import SubtitleResult, Utterance
 
 app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc")
@@ -97,17 +99,28 @@ def _is_job_cancelled(project_id: str) -> bool:
 
 
 def load_settings() -> Dict[str, Any]:
+    defaults: Dict[str, Any] = {
+        "gemini_api_keys": [],
+        "default_model": "gemini-3.5-flash",
+        "deepseek_api_keys": [],
+        "deepseek_base_url": "https://api.deepseek.com/v1",
+        "deepseek_model": "deepseek-flash",
+    }
     if SETTINGS_FILE.exists():
         try:
-            return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                defaults.update(loaded)
         except Exception:
             pass
-    return {"gemini_api_keys": [], "default_model": "gemini-2.5-flash"}
+    return defaults
 
 
 def save_settings(data: Dict[str, Any]) -> Dict[str, Any]:
-    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return data
+    merged = load_settings()
+    merged.update(data)
+    SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    return merged
 
 
 def load_project(project_id: str) -> Dict[str, Any]:
@@ -119,19 +132,28 @@ def load_project(project_id: str) -> Dict[str, Any]:
     return json.loads(proj_file.read_text(encoding="utf-8"))
 
 
+_PROJECT_SAVE_LOCK = threading.Lock()
+
+
 def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     proj_dir = PROJECTS_DIR / project_id
     proj_dir.mkdir(parents=True, exist_ok=True)
     data["updated_at"] = int(time.time())
-    (proj_dir / "project.json").write_text(
-        json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    target = proj_dir / "project.json"
+    tmp_target = proj_dir / f"project.json.{threading.get_ident()}.tmp"
+    with _PROJECT_SAVE_LOCK:
+        tmp_target.write_text(payload, encoding="utf-8")
+        os.replace(tmp_target, target)
     return data
 
 
 class SettingsPayload(BaseModel):
     gemini_api_keys: List[str] = []
-    default_model: str = "gemini-2.5-flash"
+    default_model: str = "gemini-3.5-flash"
+    deepseek_api_keys: Optional[List[str]] = None
+    deepseek_base_url: Optional[str] = None
+    deepseek_model: Optional[str] = None
 
 
 class VoicePreviewPayload(BaseModel):
@@ -153,12 +175,25 @@ class ExtractCharsPayload(BaseModel):
 class TranslatePayload(BaseModel):
     api_keys: List[str] = []
     model: str = "gemini-3.5-flash"
+    deepseek_api_keys: Optional[List[str]] = None
+    deepseek_base_url: Optional[str] = None
+    deepseek_model: Optional[str] = None
     genre: str = "tien_hiep"
     style_profile: str = ""
     condense_for_dubbing: bool = True
-    mode: str = "gemini"
+    mode: str = "hybrid"
     skip_translated: bool = False
     stop_on_quota_exhausted: bool = True
+
+
+class KnowledgeSyncPayload(BaseModel):
+    token: Optional[str] = None
+
+
+class KnowledgeSaveCuePayload(BaseModel):
+    source_text: str
+    translated_text: str
+    style_profile: str = ""
 
 
 class QTLookupPayload(BaseModel):
@@ -234,6 +269,45 @@ def get_qt_stats() -> Dict[str, Any]:
     return qt_engine.get_stats()
 
 
+@app.get("/api/knowledge/stats")
+def get_knowledge_stats() -> Dict[str, Any]:
+    return knowledge_tm.get_stats()
+
+
+@app.post("/api/knowledge/pull")
+def pull_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[str, Any]:
+    token = payload.token if payload else None
+    try:
+        return knowledge_sync.pull_and_merge(token=token)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi tải Kho Tri Thức: {exc}") from exc
+
+
+@app.post("/api/knowledge/sync-push")
+def push_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[str, Any]:
+    token = payload.token if payload else None
+    try:
+        return knowledge_sync.sync_push(token=token)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi đồng bộ Kho Tri Thức: {exc}") from exc
+
+
+@app.post("/api/knowledge/save-cue")
+def save_knowledge_cue(payload: KnowledgeSaveCuePayload) -> Dict[str, Any]:
+    saved = knowledge_tm.save_batch(
+        [{"source_text": payload.source_text, "translated_text": payload.translated_text}],
+        style_profile=payload.style_profile,
+        source_engine="user",
+        quality_score=1.2,
+    )
+    return {"saved": saved, "stats": knowledge_tm.get_stats()}
+
+
+@app.get("/api/local-llm/status")
+def get_local_llm_status() -> Dict[str, Any]:
+    return local_llm_svc.get_status()
+
+
 @app.post("/api/qt/lookup")
 def lookup_qt_term(payload: QTLookupPayload) -> Dict[str, Any]:
     return qt_engine.lookup_term(payload.query)
@@ -270,27 +344,107 @@ def add_qt_custom_name(payload: QTAddNamePayload) -> Dict[str, Any]:
 
 @app.get("/api/settings")
 def get_app_settings() -> Dict[str, Any]:
-    return load_settings()
+    from backend.key_vault import get_vault_status
+    s = load_settings()
+    s["vault"] = get_vault_status()
+    return s
 
 
 @app.post("/api/settings")
 def update_app_settings(payload: SettingsPayload) -> Dict[str, Any]:
     clean_keys = [k.strip() for k in payload.gemini_api_keys if k and k.strip()]
-    return save_settings(
-        {"gemini_api_keys": clean_keys, "default_model": payload.default_model}
-    )
+    upd: Dict[str, Any] = {
+        "gemini_api_keys": clean_keys,
+        "default_model": payload.default_model,
+    }
+    if payload.deepseek_api_keys is not None:
+        upd["deepseek_api_keys"] = [k.strip() for k in payload.deepseek_api_keys if k and k.strip()]
+    if payload.deepseek_base_url is not None:
+        upd["deepseek_base_url"] = (payload.deepseek_base_url or "https://api.deepseek.com/v1").strip()
+    if payload.deepseek_model is not None:
+        upd["deepseek_model"] = (payload.deepseek_model or "deepseek-flash").strip()
+    return save_settings(upd)
+
+
+@app.get("/api/settings/deepseek/balance")
+def check_deepseek_balance(api_key: Optional[str] = None) -> Dict[str, Any]:
+    import requests as _req
+    s = load_settings()
+    keys = [api_key.strip()] if (api_key and api_key.strip()) else (s.get("deepseek_api_keys") or [])
+    if not keys:
+        raise HTTPException(status_code=400, detail="Chưa cấu hình DeepSeek API Key.")
+    try:
+        r = _req.get(
+            "https://api.deepseek.com/user/balance",
+            headers={"Authorization": f"Bearer {keys[0]}"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=r.status_code, detail=f"DeepSeek HTTP {r.status_code}: {r.text[:200]}")
+        return r.json()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không kiểm tra được số dư DeepSeek: {exc}")
+
+
+class VaultPassphrasePayload(BaseModel):
+    passphrase: str
+    gemini_api_keys: Optional[List[str]] = None
+    default_model: Optional[str] = None
+    deepseek_api_keys: Optional[List[str]] = None
+    deepseek_base_url: Optional[str] = None
+    deepseek_model: Optional[str] = None
+
+
+@app.post("/api/settings/vault/lock")
+def lock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
+    from backend.key_vault import lock_keys_to_vault
+    s = load_settings()
+    keys = payload.gemini_api_keys if payload.gemini_api_keys is not None else (s.get("gemini_api_keys") or [])
+    model = payload.default_model or s.get("default_model") or "gemini-3.5-flash"
+    ds_keys = payload.deepseek_api_keys if payload.deepseek_api_keys is not None else (s.get("deepseek_api_keys") or [])
+    ds_base = payload.deepseek_base_url or s.get("deepseek_base_url") or "https://api.deepseek.com/v1"
+    ds_model = payload.deepseek_model or s.get("deepseek_model") or "deepseek-flash"
+    try:
+        status = lock_keys_to_vault(
+            keys,
+            payload.passphrase,
+            default_model=model,
+            deepseek_api_keys=ds_keys,
+            deepseek_base_url=ds_base,
+            deepseek_model=ds_model,
+        )
+        save_settings(
+            {
+                "gemini_api_keys": [k.strip() for k in keys if k and k.strip()],
+                "default_model": model,
+                "deepseek_api_keys": [k.strip() for k in ds_keys if k and k.strip()],
+                "deepseek_base_url": ds_base.strip(),
+                "deepseek_model": ds_model.strip(),
+            }
+        )
+        return {"ok": True, "vault": status}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/settings/vault/unlock")
+def unlock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
+    from backend.key_vault import get_vault_status, unlock_keys_from_vault
+    try:
+        restored = unlock_keys_from_vault(payload.passphrase)
+        saved = save_settings(restored)
+        saved["vault"] = get_vault_status()
+        return {"ok": True, "settings": saved}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.get("/api/voices")
 def list_voices(lang: Optional[str] = None) -> Dict[str, Any]:
     voices = capcut_svc.get_voice_catalog(lang=lang)
     return {"voices": voices, "total": len(voices)}
-
-
-@app.get("/api/style-profiles")
-def list_style_profiles_endpoint() -> Dict[str, Any]:
-    profiles = gemini_svc.list_style_profiles()
-    return {"profiles": profiles}
 
 
 @app.post("/api/voices/preview")
@@ -368,10 +522,10 @@ def _build_project_dict(
                 "id": "blur-1",
                 "name": "Che Hardsub Tiếng Trung",
                 "enabled": True,
-                "x_pct": 8.0,
+                "x_pct": 8.5,
                 "y_pct": 81.0,
-                "w_pct": 84.0,
-                "h_pct": 8.0,
+                "w_pct": 85.0,
+                "h_pct": 12.0,
                 "sigma": 22,
                 "mode": "gaussian",
                 "start_ms": 0,
@@ -379,21 +533,52 @@ def _build_project_dict(
             }
         ],
         "subtitle_style": {
+            "displayMode": "vi",
+            "fontFamily": "Segoe UI",
+            "fontSize": 4.1,
+            "fontWeight": "bold",
+            "italic": False,
+            "underline": False,
+            "textTransform": "none",
+            "letterSpacing": 4,
+            "lineHeight": 1.3,
+            "textAlign": "center",
+            "color": "#FFFFFF",
+            "secondaryColor": "#FFD54F",
+            "opacity": 100,
+            "strokeEnabled": True,
+            "strokeColor": "#000000",
+            "strokeWidth": 3,
+            "bgEnabled": False,
+            "bgColor": "#090D16",
+            "bgOpacity": 0,
+            "bgPaddingX": 42,
+            "bgPaddingY": 3,
+            "bgBorderRadius": 4,
+            "shadowEnabled": True,
+            "shadowColor": "#000000",
+            "shadowOpacity": 66,
+            "shadowBlur": 11,
+            "shadowOffsetX": 2,
+            "shadowOffsetY": 2,
+            "posX": 49,
+            "posY": 87,
+            "scale": 1.0,
+            "display_mode": "vi",
             "font_family": "Segoe UI",
             "font_size": 44,
-            "font_size_pct": 4.6,
+            "font_size_pct": 4.1,
             "font_weight": "bold",
             "text_color": "#FFFFFF",
             "secondary_color": "#FFD54F",
             "stroke_color": "#000000",
             "stroke_width": 3,
-            "shadow_opacity": 0.65,
+            "shadow_opacity": 0.66,
             "bg_color": "#090D16",
-            "bg_opacity": 0.65,
-            "bg_border_radius": 10,
-            "pos_x_pct": 50.0,
-            "pos_y_pct": 84.0,
-            "display_mode": "vi",
+            "bg_opacity": 0.0,
+            "bg_border_radius": 4,
+            "pos_x_pct": 49,
+            "pos_y_pct": 87,
         },
         "audio_settings": {
             "original_volume": 0.25,
@@ -511,7 +696,7 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
 
 class MediaProbePayload(BaseModel):
     raw_input: str
-    max_items: int = 50
+    max_items: int = 200
 
 
 class UnifiedMediaImportPayload(BaseModel):
@@ -519,8 +704,36 @@ class UnifiedMediaImportPayload(BaseModel):
     raw_input: str = ""
     quality: str = "1080"
     fetch_subs: bool = False
+    merge_episodes: bool = False
     genre: str = "tien_hiep"
     style_profile: str = ""
+
+
+class HongguoAuthPayload(BaseModel):
+    cookie: str = ""
+    device_id: str = ""
+    iid: str = ""
+    proxy: str = ""
+
+
+@app.get("/api/downloader/hongguo-auth")
+def get_hongguo_auth_status() -> Dict[str, Any]:
+    from backend.hongguo_service import hongguo_svc
+    return hongguo_svc.get_auth_status()
+
+
+@app.post("/api/downloader/hongguo-auth")
+def save_hongguo_auth(payload: HongguoAuthPayload) -> Dict[str, Any]:
+    from backend.hongguo_service import hongguo_svc
+    try:
+        return hongguo_svc.save_user_auth(
+            cookie=payload.cookie,
+            device_id=payload.device_id,
+            iid=payload.iid,
+            proxy=payload.proxy,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Không thể lưu Cookie Hồng Quả: {exc}") from exc
 
 
 @app.post("/api/downloader/probe")
@@ -544,13 +757,23 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
     if not target_urls:
         raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 đường link Video hoặc Playlist.")
 
-    # Expand playlist URLs automatically if caller passed a single raw playlist link without probing first
+    # Expand playlist or Hongguo series URLs automatically if caller passed a single raw link without probing first
+    from backend.hongguo_service import hongguo_svc, merge_mp4_files
+
     expanded_urls: List[str] = []
-    if len(target_urls) == 1 and ("list=" in target_urls[0] or "/playlist" in target_urls[0] or "/collection" in target_urls[0]):
+    if len(target_urls) == 1 and (
+        "list=" in target_urls[0]
+        or "/playlist" in target_urls[0]
+        or "/collection" in target_urls[0]
+        or (
+            hongguo_svc.is_hongguo_input(target_urls[0])
+            and not hongguo_svc.parse_episode_url(target_urls[0])
+        )
+    ):
         try:
             probed = downloader_svc.probe_urls(
                 raw_input=target_urls[0],
-                max_playlist_items=50,
+                max_playlist_items=200,
             )
             expanded_urls = [it["url"] for it in (probed.get("items") or []) if it.get("url")]
         except Exception:
@@ -629,16 +852,91 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
     created: List[Dict[str, Any]] = []
     errors: List[Dict[str, str]] = []
     try:
-        workers = 1 if total == 1 else min(2, total)
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            fut_map = {pool.submit(_process_one, idx, u): (idx, u) for idx, u in enumerate(expanded_urls)}
-            for fut in as_completed(fut_map):
-                idx, url = fut_map[fut]
-                try:
-                    res = fut.result()
-                    created.append(res)
-                except Exception as exc:
-                    errors.append({"url": url, "error": str(exc)})
+        if payload.merge_episodes and total > 1:
+            proj_id = f"dl-{uuid.uuid4().hex[:7]}"
+            proj_dir = PROJECTS_DIR / proj_id
+            parts_dir = proj_dir / "_parts"
+            parts_dir.mkdir(parents=True, exist_ok=True)
+            video_filename = "source_video.mp4"
+            video_path = proj_dir / video_filename
+
+            part_results: Dict[int, Dict[str, Any]] = {}
+
+            def _download_part(item_idx: int, url: str) -> Dict[str, Any]:
+                if _is_job_cancelled(job_id):
+                    raise RuntimeError("Đã hủy theo yêu cầu.")
+                part_mp4 = parts_dir / f"ep_{item_idx:04d}.mp4"
+                dl_res = downloader_svc.download_media(
+                    raw_url=url,
+                    output_mp4=part_mp4,
+                    quality=payload.quality,
+                    fetch_subs=False,
+                    progress_callback=lambda c, t, d: _report_item(item_idx, c, t, d),
+                )
+                return {"path": part_mp4, "meta": dl_res}
+
+            try:
+                workers = min(2, total)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    fut_map = {pool.submit(_download_part, idx, u): (idx, u) for idx, u in enumerate(expanded_urls)}
+                    for fut in as_completed(fut_map):
+                        idx, url = fut_map[fut]
+                        try:
+                            part_results[idx] = fut.result()
+                        except Exception as exc:
+                            errors.append({"url": url, "error": str(exc)})
+
+                ordered_indices = sorted(part_results.keys())
+                if not ordered_indices:
+                    raise HTTPException(
+                        status_code=500,
+                        detail=f"Tải thất bại: {errors[0]['error'] if errors else 'Không có tập nào tải thành công'}",
+                    )
+
+                _update_job(
+                    job_id,
+                    max(0, 100 * total - 2),
+                    100 * total,
+                    f"🎬 Đang ghép không nén {len(ordered_indices)} tập bằng FFmpeg...",
+                )
+                ordered_paths = [part_results[i]["path"] for i in ordered_indices]
+                merge_mp4_files(ordered_paths, video_path)
+                shutil.rmtree(parts_dir, ignore_errors=True)
+
+                first_meta = part_results[ordered_indices[0]]["meta"]
+                platform = first_meta.get("platform") or "Web"
+                base_title = first_meta.get("series_title") or first_meta.get("title") or proj_id
+                dims = get_video_dimensions(video_path)
+                proj_data = _build_project_dict(
+                    proj_id=proj_id,
+                    name=f"[{platform}] {base_title[:40]} ({len(ordered_indices)} tập)",
+                    video_filename=video_filename,
+                    dims=dims,
+                    cues=[],
+                    genre=payload.genre,
+                    extra={
+                        "source_url": payload.raw_input or expanded_urls[0],
+                        "bvid": first_meta.get("bvid"),
+                        "style_profile": payload.style_profile,
+                    },
+                )
+                _ensure_webm_preview_async(proj_dir, video_path)
+                saved = save_project(proj_id, proj_data)
+                created.append({"project": saved, "sub_source": "none", "cues_count": 0})
+            except Exception:
+                shutil.rmtree(proj_dir, ignore_errors=True)
+                raise
+        else:
+            workers = 1 if total == 1 else min(2, total)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fut_map = {pool.submit(_process_one, idx, u): (idx, u) for idx, u in enumerate(expanded_urls)}
+                for fut in as_completed(fut_map):
+                    idx, url = fut_map[fut]
+                    try:
+                        res = fut.result()
+                        created.append(res)
+                    except Exception as exc:
+                        errors.append({"url": url, "error": str(exc)})
 
         _finish_job(job_id)
         if not created and errors:
@@ -660,8 +958,31 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
 _WEBM_BUILDING: set[str] = set()
 
 
+def _is_h264_mp4(src_video: Path) -> bool:
+    """Fast check whether MP4 is already H.264/AVC (plays natively in Chrome & QtWebEngine without WebM transcode)."""
+    if src_video.suffix.lower() != ".mp4":
+        return False
+    try:
+        ff = imageio_ffmpeg.get_ffmpeg_exe()
+        proc = subprocess.run(
+            [ff, "-hide_banner", "-i", str(src_video)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=8,
+            check=False,
+        )
+        info = (proc.stderr or "").lower()
+        return "video: h264" in info or "avc1" in info
+    except Exception:
+        return False
+
+
 def _ensure_webm_preview_async(proj_dir: Path, src_video: Path, target_webm: Optional[Path] = None) -> None:
-    """Build a VP8/Vorbis WebM preview proxy in the background for standalone QtWebEngine playback."""
+    """Build a VP8/Vorbis WebM preview proxy in the background ONLY when source is not native H.264 MP4."""
+    if _is_h264_mp4(src_video):
+        return
     out_webm = target_webm or (proj_dir / "preview_proxy.webm")
     key = str(out_webm.resolve())
     if key in _WEBM_BUILDING or (out_webm.exists() and out_webm.stat().st_size > 10000):
@@ -917,18 +1238,8 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
             }
 
         proj["cues"] = cues
-        _update_job(project_id, 92, 100, "👤 Đang quét và chuẩn hoá tên nhân vật Hán-Việt...")
-        settings = load_settings()
-        char_res = gemini_svc.extract_characters_and_glossary(
-            cues,
-            api_keys=settings.get("gemini_api_keys") or [],
-            model=proj.get("gemini_model", "gemini-3-flash-preview"),
-            genre=proj.get("genre", "tien_hiep"),
-            existing_glossary=proj.get("glossary") or [],
-        )
-        proj["glossary"] = char_res["glossary"]
-        proj["cues"] = char_res["cues"]
         save_project(project_id, proj)
+
         _finish_job(project_id)
         return {
             "project": proj,
@@ -949,12 +1260,17 @@ async def import_srt_file(
     proj = load_project(project_id)
     raw_bytes = await file.read()
     trash_temp = Path("F:/Trash/Temp")
+    tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
     if trash_temp.exists() or Path("F:/Trash").exists():
-        trash_temp.mkdir(parents=True, exist_ok=True)
-        tmp_srt = trash_temp / f"imported_{project_id}_{int(time.time()*1000)}.srt"
+        try:
+            trash_temp.mkdir(parents=True, exist_ok=True)
+            cand = trash_temp / f"imported_{project_id}_{int(time.time()*1000)}.srt"
+            cand.write_bytes(raw_bytes)
+            tmp_srt = cand
+        except OSError:
+            tmp_srt.write_bytes(raw_bytes)
     else:
-        tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
-    tmp_srt.write_bytes(raw_bytes)
+        tmp_srt.write_bytes(raw_bytes)
     try:
         sub_res = SubtitleResult.from_srt(tmp_srt)
     except Exception as exc:
@@ -1032,122 +1348,6 @@ def import_srt_from_path(project_id: str, payload: ImportSRTPathPayload) -> Dict
     return {"project": proj, "imported_count": len(cues)}
 
 
-class OCRScanPayload(BaseModel):
-    roi: List[float] = [0.05, 0.78, 0.90, 0.20]
-    fps_sample: float = 4.0
-    min_confidence: float = 0.65
-    similarity_threshold: float = 0.85
-    min_duration_ms: int = 300
-    start_ms: Optional[int] = None
-    end_ms: Optional[int] = None
-    mode: str = "replace"  # "replace" or "append"
-
-
-@app.get("/api/system/ocr-info")
-def get_ocr_info() -> Dict[str, Any]:
-    """Trả về thông tin phần cứng chạy OCR (CUDA, DirectML hoặc CPU)."""
-    return {
-        "provider": ocr_engine.provider_name,
-        "is_gpu": "CUDA" in ocr_engine.provider_name or "Dml" in ocr_engine.provider_name,
-    }
-
-
-class OCRPreviewPayload(BaseModel):
-    time_ms: int = 1000
-    roi: List[float] = [0.05, 0.78, 0.90, 0.20]
-
-
-@app.post("/api/projects/{project_id}/ocr-preview-frame")
-def preview_ocr_roi_frame(project_id: str, payload: OCRPreviewPayload) -> Any:
-    """Trả về ảnh JPEG xem trước vùng quét ROI tại một mốc thời gian."""
-    proj = load_project(project_id)
-    vid_file = proj.get("video_file")
-    if not vid_file:
-        raise HTTPException(status_code=400, detail="Dự án chưa có video")
-
-    vid_path = PROJECTS_DIR / project_id / vid_file
-    if not vid_path.exists():
-        raise HTTPException(status_code=404, detail="File video gốc không tồn tại")
-
-    import cv2
-    roi_tuple = (payload.roi[0], payload.roi[1], payload.roi[2], payload.roi[3]) if len(payload.roi) == 4 else (0.05, 0.78, 0.90, 0.20)
-    cropped = ocr_engine.preview_roi_frame(vid_path, payload.time_ms, roi=roi_tuple)
-    if cropped is None or cropped.size == 0:
-        raise HTTPException(status_code=400, detail="Không thể trích xuất khung hình")
-
-    ret, buf = cv2.imencode(".jpg", cropped, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
-    if not ret:
-        raise HTTPException(status_code=500, detail="Lỗi mã hóa ảnh JPEG")
-
-    return StreamingResponse(iter([buf.tobytes()]), media_type="image/jpeg")
-
-
-@app.post("/api/projects/{project_id}/ocr-scan")
-def start_ocr_scan_endpoint(project_id: str, payload: OCRScanPayload) -> Dict[str, Any]:
-    """Khởi chạy quét phụ đề cứng Hardsub OCR từ video thành danh sách câu thoại (cues)."""
-    proj = load_project(project_id)
-    vid_file = proj.get("video_file")
-    if not vid_file:
-        raise HTTPException(status_code=400, detail="Dự án chưa có file video để quét")
-
-    vid_path = PROJECTS_DIR / project_id / vid_file
-    if not vid_path.exists():
-        raise HTTPException(status_code=404, detail="Không tìm thấy file video trên ổ cứng")
-
-    roi_tuple = (payload.roi[0], payload.roi[1], payload.roi[2], payload.roi[3]) if len(payload.roi) == 4 else (0.05, 0.78, 0.90, 0.20)
-
-    _start_job(project_id, "ocr", f"🔍 Đang quét phụ đề Hardsub OCR ({ocr_engine.provider_name})...", 100)
-
-    def _worker():
-        try:
-            def _progress(pct: int, curr_ms: int, count: int):
-                s_curr = curr_ms / 1000.0
-                _update_job(
-                    project_id,
-                    pct,
-                    100,
-                    f"🔍 Đang quét phụ đề Hardsub: {pct}% ({s_curr:.1f}s) — Đã nhận dạng {count} câu",
-                )
-
-            scanned_cues = ocr_engine.scan_video(
-                video_path=vid_path,
-                roi=roi_tuple,
-                fps_sample=payload.fps_sample,
-                min_confidence=payload.min_confidence,
-                similarity_threshold=payload.similarity_threshold,
-                min_duration_ms=payload.min_duration_ms,
-                start_ms=payload.start_ms,
-                end_ms=payload.end_ms,
-                progress_callback=_progress,
-                cancel_check=lambda: _is_job_cancelled(project_id),
-            )
-
-            p_data = load_project(project_id)
-            if payload.mode == "append":
-                existing = p_data.get("cues") or []
-                start_idx = len(existing) + 1
-                for i, c in enumerate(scanned_cues):
-                    c["id"] = f"cue-{start_idx + i:04d}"
-                    c["index"] = start_idx + i
-                p_data["cues"] = existing + scanned_cues
-            else:
-                p_data["cues"] = scanned_cues
-
-            # Lưu file srt quét được vào thư mục dự án
-            srt_path = PROJECTS_DIR / project_id / "scanned_hardsub.srt"
-            ocr_engine.export_cues_to_srt(p_data["cues"], srt_path)
-
-            save_project(project_id, p_data)
-            _finish_job(project_id)
-        except Exception as exc:
-            import logging
-            logging.error(f"[Hardsub OCR Error] {exc}", exc_info=True)
-            _finish_job(project_id)
-
-    threading.Thread(target=_worker, daemon=True).start()
-    return {"status": "started", "project_id": project_id, "provider": ocr_engine.provider_name}
-
-
 @app.get("/api/projects/{project_id}/export-srt")
 def export_srt_file(project_id: str, mode: str = "vi"):
     proj = load_project(project_id)
@@ -1217,19 +1417,57 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
     proj = load_project(project_id)
     settings = load_settings()
     keys = payload.api_keys or settings.get("gemini_api_keys") or []
+    ds_keys = (
+        [k.strip() for k in payload.deepseek_api_keys if k and k.strip()]
+        if payload.deepseek_api_keys
+        else (settings.get("deepseek_api_keys") or [])
+    )
+    ds_base_url = (payload.deepseek_base_url or settings.get("deepseek_base_url") or "https://api.deepseek.com/v1").strip()
+    ds_model = (payload.deepseek_model or settings.get("deepseek_model") or "deepseek-flash").strip()
+
+    settings_patch: Dict[str, Any] = {}
     if payload.api_keys:
-        save_settings({"gemini_api_keys": payload.api_keys, "default_model": payload.model})
+        settings_patch["gemini_api_keys"] = payload.api_keys
+        settings_patch["default_model"] = payload.model
+    if payload.deepseek_api_keys:
+        settings_patch["deepseek_api_keys"] = ds_keys
+        settings_patch["deepseek_base_url"] = ds_base_url
+        settings_patch["deepseek_model"] = ds_model
+    if settings_patch:
+        save_settings(settings_patch)
 
     cues_list = proj.get("cues") or []
+    mode_label = (
+        "🧠⚡ Đang dịch Hybrid (Kho Tri Thức -> Local AI -> Gemini)..."
+        if payload.mode == "hybrid"
+        else "🧠🐋 Đang dịch Hybrid DeepSeek (Kho Tri Thức -> Local AI -> DeepSeek)..."
+        if payload.mode == "hybrid_deepseek"
+        else "🐋 Đang dịch phim bằng DeepSeek AI (Chuẩn Hán-Việt)..."
+        if payload.mode == "deepseek"
+        else "🖥️ Đang dịch Local AI (Ollama 0đ)..."
+        if payload.mode == "local"
+        else "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)..."
+    )
     _start_job(
         project_id,
         "translate",
-        "✨ Đang dịch phim bằng Gemini AI (Chuẩn Hán-Việt)...",
+        mode_label,
         max(1, len(cues_list)),
     )
     try:
-        def _checkpoint_save(updated_cues: List[Dict[str, Any]]) -> None:
+        last_ckpt_ts = [0.0]
+
+        def _checkpoint_save(updated_cues: List[Dict[str, Any]], force: bool = False) -> None:
             proj["cues"] = updated_cues
+            now_ts = time.time()
+            if force or (now_ts - last_ckpt_ts[0] >= 25.0):
+                last_ckpt_ts[0] = now_ts
+                save_project(project_id, proj)
+
+        def _bible_save(bible_dict: Dict[str, Any], bucket: str) -> None:
+            proj["auto_context_bible"] = bible_dict
+            if bucket:
+                proj["style_profile"] = bucket
             save_project(project_id, proj)
 
         trans_res = gemini_svc.translate_cues(
@@ -1242,17 +1480,27 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             mode=payload.mode,
             skip_translated=payload.skip_translated,
             checkpoint_callback=_checkpoint_save,
+            bible_callback=_bible_save,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
             stop_on_quota_exhausted=payload.stop_on_quota_exhausted,
-            style_profile=payload.style_profile,
+            style_profile=payload.style_profile or proj.get("style_profile") or "",
+            project_title=proj.get("name") or "",
+            auto_context_bible=proj.get("auto_context_bible"),
+            deepseek_api_keys=ds_keys,
+            deepseek_base_url=ds_base_url,
+            deepseek_model=ds_model,
         )
         proj["cues"] = trans_res["cues"]
         if trans_res.get("glossary") is not None:
             proj["glossary"] = trans_res["glossary"]
         proj["genre"] = payload.genre
-        proj["style_profile"] = payload.style_profile
+        if trans_res.get("style_profile"):
+            proj["style_profile"] = trans_res["style_profile"]
+        if trans_res.get("auto_context_bible"):
+            proj["auto_context_bible"] = trans_res["auto_context_bible"]
         proj["gemini_model"] = payload.model
+        proj["translation_mode"] = payload.mode
         proj["condense_for_dubbing"] = payload.condense_for_dubbing
         save_project(project_id, proj)
 
@@ -1267,9 +1515,15 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
                 "quota_message": quota_message,
             },
         )
+        translated_cues_count = sum(
+            1 for c in (proj.get("cues") or []) if (c.get("translated_text") or "").strip()
+        )
         return {
             "project": proj,
             "engine": trans_res["engine"],
+            "translated_cues": translated_cues_count,
+            "cancelled": bool(trans_res.get("cancelled")),
+            "failed_batches": int(trans_res.get("failed_batches", 0)),
             "auto_learned_count": trans_res.get("auto_learned_count", 0),
             "han_viet_fixes_count": trans_res.get("han_viet_fixes_count", 0),
             "quota_paused": quota_paused,
@@ -1332,7 +1586,10 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
         target_cue["tts_file"] = rel_file
         target_cue["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
         target_cue["tts_duration_ms"] = res["duration_ms"]
+        target_cue["tts_baked_duration_ms"] = res["duration_ms"]
         target_cue["tts_speed"] = res["applied_speed"]
+        target_cue["tts_baked_speed"] = res["applied_speed"]
+        target_cue["tts_playback_rate"] = 1.0
         save_project(project_id, proj)
         return {"project": proj, "cue": target_cue, "tts_info": res}
     except Exception as exc:
@@ -1341,7 +1598,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
 
 @app.post("/api/projects/{project_id}/tts-batch")
 def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
     proj = load_project(project_id)
     proj_dir = PROJECTS_DIR / project_id
@@ -1358,7 +1615,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             g["voice_type"] = single_voice
         proj["glossary"] = glossary
 
-    # Check for adjacent duplicate STT cues (e.g. split subtitles with identical text)
+    # Merge adjacent duplicate STT cues ONLY when they are truly contiguous (gap <= 600ms)
     i = 0
     while i < len(cues) - 1:
         c1, c2 = cues[i], cues[i + 1]
@@ -1366,14 +1623,23 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         s2 = (c2.get("source_text") or "").strip()
         t1 = (c1.get("translated_text") or "").strip()
         t2 = (c2.get("translated_text") or "").strip()
-        if (s1 and s1 == s2) or (t1 and t1 == t2):
+        gap_ms = int(c2.get("start_ms", 0)) - int(c1.get("end_ms", 0))
+        if gap_ms <= 600 and ((s1 and s1 == s2) or (t1 and t1 == t2)):
             c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+            if not c1.get("tts_file") and c2.get("tts_file"):
+                c1["tts_file"] = c2.get("tts_file")
+                c1["tts_audio_url"] = c2.get("tts_audio_url")
+                c1["tts_duration_ms"] = c2.get("tts_duration_ms")
+                c1["tts_speed"] = c2.get("tts_speed")
             cues.pop(i + 1)
         else:
             i += 1
     for idx, c in enumerate(cues, 1):
         c["index"] = idx
 
+    has_any_translation = any((c.get("translated_text") or "").strip() for c in cues)
+    skipped_existing_count = 0
+    untranslated_skipped = 0
     tasks = []
     for idx, c in enumerate(cues):
         if c.get("is_merged_duplicate"):
@@ -1384,14 +1650,23 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             and (proj_dir / c["tts_file"]).exists()
             and c.get("voice_type") == single_voice
         ):
+            skipped_existing_count += 1
             continue
-        text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
+
+        tr_text = (c.get("translated_text") or "").strip()
+        src_text = (c.get("source_text") or "").strip()
+        if not tr_text:
+            is_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in src_text)
+            if has_any_translation and is_cjk:
+                untranslated_skipped += 1
+                continue
+        text_to_speak = tr_text or src_text
         if not text_to_speak:
             continue
 
         c["voice_type"] = single_voice
         voice = single_voice
-        
+
         # Next active speech cue start time
         next_start = None
         for j in range(idx + 1, len(cues)):
@@ -1407,7 +1682,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         tasks.append((idx, c, text_to_speak, voice, out_path, rel_file, slot_ms))
 
     total_tasks = max(1, len(tasks))
-    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS (4 luồng)...", total_tasks)
+    max_workers = 6
+    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS ({max_workers} luồng)...", total_tasks)
 
     def _run_one_tts(task_tuple):
         idx, c, text_to_speak, voice, out_path, rel_file, slot_ms = task_tuple
@@ -1430,58 +1706,104 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             c["tts_file"] = rel_file
             c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
             c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_baked_duration_ms"] = res["duration_ms"]
             c["tts_speed"] = res["applied_speed"]
-            return True
+            c["tts_baked_speed"] = res["applied_speed"]
+            c["tts_playback_rate"] = 1.0
+            engine = res.get("engine", "capcut-tts-api")
+            c["tts_engine"] = engine
+            return ("fallback" if "edge-tts" in str(engine) else "ok")
         except Exception as err:
             import logging
             logging.error(f"[TTS Error] Không thể tạo audio cho câu #{c.get('index')}: {err}")
-            return False
+            return "failed"
 
     generated_count = 0
-    chunk_size = 16
+    failed_count = 0
+    fallback_count = 0
+    done_count = 0
     try:
-        for start_i in range(0, len(tasks), chunk_size):
-            if _is_job_cancelled(project_id):
-                break
-            batch = tasks[start_i : start_i + chunk_size]
+        if tasks:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                task_iter = iter(tasks)
+                in_flight = set()
+                # Keep a continuous pipeline of up to max_workers * 2 futures so slow cues never stall fast ones
+                for _ in range(min(len(tasks), max_workers * 2)):
+                    in_flight.add(pool.submit(_run_one_tts, next(task_iter)))
+
+                while in_flight:
+                    done_futs, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        status = fut.result()
+                        done_count += 1
+                        if status == "ok":
+                            generated_count += 1
+                        elif status == "fallback":
+                            generated_count += 1
+                            fallback_count += 1
+                        else:
+                            failed_count += 1
+
+                        if not _is_job_cancelled(project_id):
+                            nxt = next(task_iter, None)
+                            if nxt is not None:
+                                in_flight.add(pool.submit(_run_one_tts, nxt))
+
+                    err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
+                    fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
+                    _update_job(
+                        project_id,
+                        done_count,
+                        total_tasks,
+                        f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
+                    )
+                    if done_count % 80 == 0:
+                        save_project(project_id, proj)
+
+                    if _is_job_cancelled(project_id):
+                        break
+
+        overlaps_fixed_count = 0
+        if payload.auto_speed_fit and not _is_job_cancelled(project_id):
             _update_job(
                 project_id,
-                generated_count,
                 total_tasks,
-                f"🎙️ Đang tạo giọng CapCut TTS: {generated_count}/{total_tasks} câu...",
-            )
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                results = list(pool.map(_run_one_tts, batch))
-                generated_count += sum(1 for r in results if r)
-            _update_job(
-                project_id,
-                generated_count,
                 total_tasks,
-                f"✅ Đã lồng tiếng {generated_count}/{total_tasks} câu (Đã lưu Checkpoint)",
+                "🛡️ Đang tự động khử chồng âm các câu bị tràn...",
             )
-            save_project(project_id, proj)
+            try:
+                overlaps_fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
+            except Exception as ov_exc:
+                print(f"[TTSBatch] Bỏ qua lỗi auto fix-overlaps: {ov_exc}")
 
         save_project(project_id, proj)
         _finish_job(project_id)
-        return {"project": proj, "generated_count": generated_count}
+        return {
+            "project": proj,
+            "generated_count": generated_count,
+            "failed_count": failed_count,
+            "fallback_count": fallback_count,
+            "skipped_existing_count": skipped_existing_count,
+            "untranslated_skipped": untranslated_skipped,
+            "overlaps_fixed_count": overlaps_fixed_count,
+        }
     except Exception as exc:
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=f"Lỗi tạo TTS hàng loạt: {exc}") from exc
 
 
-@app.post("/api/projects/{project_id}/fix-overlaps")
-def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
+def _fix_tts_overlaps_inplace(project_id: str, proj: Dict[str, Any]) -> int:
     """
     Detect overlapping/colliding TTS audio and automatically re-fit speeds and soft-fade tails
-    so that 100% of speech cues fit neatly on the timeline without bleeding into each other!
+    so that 100% of speech cues fit neatly on the timeline without bleeding into each other.
+    Mutates `proj` in-place and returns the number of fixed cues/merges.
     """
-    proj = load_project(project_id)
     proj_dir = PROJECTS_DIR / project_id
     cues = proj.get("cues") or []
     fixed_count = 0
     voice = proj.get("default_voice", "BV074_streaming")
 
-    # 1. First, detect and properly merge adjacent duplicate STT cues
+    # 1. First, detect and properly merge adjacent duplicate STT cues (only if contiguous <= 600ms)
     i = 0
     while i < len(cues) - 1:
         c1, c2 = cues[i], cues[i + 1]
@@ -1489,7 +1811,8 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
         s2 = (c2.get("source_text") or "").strip()
         t1 = (c1.get("translated_text") or "").strip()
         t2 = (c2.get("translated_text") or "").strip()
-        if (s1 and s1 == s2) or (t1 and t1 == t2):
+        gap_ms = int(c2.get("start_ms", 0)) - int(c1.get("end_ms", 0))
+        if gap_ms <= 600 and ((s1 and s1 == s2) or (t1 and t1 == t2)):
             c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
             if (c2.get("tts_duration_ms") or 0) > (c1.get("tts_duration_ms") or 0):
                 c1["tts_duration_ms"] = c2["tts_duration_ms"]
@@ -1534,8 +1857,11 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
             try:
                 ratio = cur_dur / float(slot_ms)
                 cur_speed = float(c.get("tts_speed") or 1.0)
-                max_add = 1.38 / cur_speed if cur_speed < 1.38 else 1.0
+                max_allowed = 1.65 if slot_ms <= 3000 else 1.45
+                max_add = max_allowed / cur_speed if cur_speed < max_allowed else 1.0
                 speed_factor = min(max(ratio, 1.02), max_add)
+                if speed_factor <= 1.01:
+                    continue
 
                 CapCutService._normalize_and_resample_audio(
                     in_path=old_path,
@@ -1582,11 +1908,25 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
             c["tts_file"] = rel_file
             c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
             c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_baked_duration_ms"] = res["duration_ms"]
             c["tts_speed"] = res["applied_speed"]
+            c["tts_baked_speed"] = res["applied_speed"]
+            c["tts_playback_rate"] = 1.0
             fixed_count += 1
         except Exception:
             pass
 
+    return fixed_count
+
+
+@app.post("/api/projects/{project_id}/fix-overlaps")
+def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
+    """
+    Detect overlapping/colliding TTS audio and automatically re-fit speeds and soft-fade tails
+    so that 100% of speech cues fit neatly on the timeline without bleeding into each other!
+    """
+    proj = load_project(project_id)
+    fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
     save_project(project_id, proj)
     return {"project": proj, "fixed_count": fixed_count}
 
@@ -1615,10 +1955,21 @@ def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
             j_zh = "" if any("\u4e00" <= ch <= "\u9fff" for ch in (c1.get("source_text","") + c2.get("source_text",""))) else " "
             c1["source_text"] = f"{c1.get('source_text','').strip()}{j_zh}{c2.get('source_text','').strip()}".strip()
             c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
+            for orphan_rel in (c1.get("tts_file"), c2.get("tts_file")):
+                if orphan_rel:
+                    orphan_p = PROJECTS_DIR / project_id / orphan_rel
+                    if orphan_p.exists():
+                        try:
+                            orphan_p.unlink()
+                        except Exception:
+                            pass
             c1["tts_file"] = None
             c1["tts_audio_url"] = None
             c1["tts_duration_ms"] = 0
+            c1["tts_baked_duration_ms"] = 0
             c1["tts_speed"] = 1.0
+            c1["tts_baked_speed"] = 1.0
+            c1["tts_playback_rate"] = 1.0
             cues.pop(i + 1)
             merged_count += 1
         else:
@@ -1641,7 +1992,7 @@ async def upload_bgm_file(project_id: str, file: UploadFile = File(...)) -> Dict
         shutil.copyfileobj(file.file, out_f)
     proj["bgm_file"] = bgm_rel
     proj["bgm_name"] = file.filename
-    proj["bgm_url"] = f"/api/projects/{project_id}/media/{bgm_rel}"
+    proj["bgm_url"] = f"/api/projects/{project_id}/media/{bgm_rel}?t={int(time.time())}"
     return save_project(project_id, proj)
 
 
@@ -1681,6 +2032,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             quality_mode=payload.quality_mode,
             custom_output_path=payload.custom_output_path,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
+            cancel_check=lambda: _is_job_cancelled(project_id),
         )
         export_record = {
             "id": f"exp-{stamp}",

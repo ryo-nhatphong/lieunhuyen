@@ -11,17 +11,17 @@
   justify-content: space-between;
   gap: 6px;
   padding: 6px 8px;
-  background: #0f172a;
-  border: 1px solid #1e293b;
+  background: #111113;
+  border: 1px solid #242428;
   border-radius: 8px;
 }
 
 .sub-scope-tabs {
   display: inline-flex;
-  background: #020617;
+  background: #050506;
   border-radius: 6px;
   padding: 2px;
-  border: 1px solid #1e293b;
+  border: 1px solid #242428;
 }
 
 .sub-scope-btn {
@@ -36,7 +36,7 @@
 }
 
 .sub-scope-btn.active {
-  background: #4f46e5;
+  background: #2b3a67;
   color: #ffffff;
 }
 
@@ -81,7 +81,7 @@
 }
 
 .sub-preset-card:hover {
-  border-color: #6366f1;
+  border-color: #3b4d82;
   transform: translateY(-1px);
 }
 
@@ -105,8 +105,8 @@
 
 /* Collapsible Accordion Groups */
 .sub-acc-group {
-  background: #0f172a;
-  border: 1px solid #1e293b;
+  background: #111113;
+  border: 1px solid #242428;
   border-radius: 8px;
   overflow: hidden;
 }
@@ -165,13 +165,13 @@
 .sub-slider-wrap input[type="range"] {
   flex: 1;
   min-width: 55px;
-  accent-color: #6366f1;
+  accent-color: #3b4d82;
 }
 
 .sub-num-input {
   width: 48px;
-  background: #020617;
-  border: 1px solid #334155;
+  background: #050506;
+  border: 1px solid #2e2e32;
   border-radius: 5px;
   color: #f1f5f9;
   font-size: 11px;
@@ -197,7 +197,7 @@
 .sub-color-wrap input[type="color"] {
   width: 28px;
   height: 24px;
-  border: 1px solid #334155;
+  border: 1px solid #2e2e32;
   border-radius: 5px;
   background: transparent;
   padding: 0;
@@ -206,8 +206,8 @@
 
 .sub-hex-input {
   width: 76px;
-  background: #020617;
-  border: 1px solid #334155;
+  background: #050506;
+  border: 1px solid #2e2e32;
   border-radius: 5px;
   color: #f1f5f9;
   font-family: Consolas, monospace;
@@ -238,8 +238,8 @@
 }
 
 .sub-icon-btn {
-  background: #020617;
-  border: 1px solid #334155;
+  background: #050506;
+  border: 1px solid #2e2e32;
   border-radius: 5px;
   color: #cbd5e1;
   font-size: 11px;
@@ -249,8 +249,8 @@
 }
 
 .sub-icon-btn.active {
-  background: #4f46e5;
-  border-color: #6366f1;
+  background: #2b3a67;
+  border-color: #3b4d82;
   color: #ffffff;
 }
 

@@ -5,10 +5,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 
-from backend.config import DATA_DIR
 from backend.qt_dictionary import qt_engine
-
-STYLE_PROFILES_DIR = DATA_DIR / "style_profiles"
 
 BUILTIN_HAN_VIET_GLOSSARY: List[Dict[str, str]] = [
     {"zh_name": "萧炎", "pinyin": "Tiêu Viêm", "vi_name": "Tiêu Viêm", "gender": "male", "role": "Nam chính (Tiên hiệp)", "pronouns": "Ta / Ngươi", "voice_type": "BV075_streaming"},
@@ -84,54 +81,8 @@ class GeminiService:
         self._key_idx = 0
         self.last_used_model = "gemini-3.5-flash"
         self._exhausted_until: Dict[Tuple[str, str], float] = {}
-
-    @staticmethod
-    def list_style_profiles() -> List[Dict[str, Any]]:
-        profiles: List[Dict[str, Any]] = []
-        if not STYLE_PROFILES_DIR.exists():
-            return profiles
-        for fp in sorted(STYLE_PROFILES_DIR.glob("*.json")):
-            try:
-                data = json.loads(fp.read_text(encoding="utf-8"))
-                profiles.append(
-                    {
-                        "id": data.get("id") or fp.stem,
-                        "name": data.get("name") or fp.stem,
-                        "channel": data.get("channel", ""),
-                        "source_url": data.get("source_url", ""),
-                        "style_summary": data.get("style_summary", ""),
-                    }
-                )
-            except Exception:
-                continue
-        return profiles
-
-    @staticmethod
-    def load_style_profile(profile_id: Optional[str]) -> Optional[Dict[str, Any]]:
-        pid = (profile_id or "").strip()
-        if not pid:
-            return None
-        fp = STYLE_PROFILES_DIR / f"{pid}.json"
-        if not fp.exists():
-            return None
-        try:
-            return json.loads(fp.read_text(encoding="utf-8"))
-        except Exception:
-            return None
-
-    @classmethod
-    def build_style_reference_block(cls, profile_id: Optional[str]) -> str:
-        prof = cls.load_style_profile(profile_id)
-        if not prof:
-            return ""
-        rules = "\n".join(f"- {r}" for r in (prof.get("pronoun_rules") or []))
-        examples = "\n".join(f'  * "{ex}"' for ex in (prof.get("examples") or []))
-        return (
-            f"\nMẫu tham chiếu phong cách đang chọn: [{prof.get('name', profile_id)}]\n"
-            f"Mô tả văn phong: {prof.get('style_summary', '')}\n"
-            f"Quy tắc xưng hô & viết hoa của mẫu:\n{rules}\n"
-            f"Các câu mẫu tham chiếu (hãy bắt chước đúng nhịp văn & ngôi xưng):\n{examples}\n"
-        )
+        self._no_thinking_cfg_models: set[str] = set()
+        self._dead_models: set[str] = set()
 
     def _pick_key(self, api_keys: List[str]) -> str:
         clean_keys = [k.strip() for k in api_keys if k and k.strip()]
@@ -178,16 +129,28 @@ class GeminiService:
 
         last_err: Optional[Exception] = None
         last_quota_err: Optional[QuotaExhaustedError] = None
+        min_cooldown_remaining: Optional[float] = None
         now = time.time()
         for _ in range(len(clean_keys)):
             key = self._pick_key(clean_keys)
             for candidate_model in candidate_models:
-                if self._exhausted_until.get((key, candidate_model), 0.0) > now:
+                if candidate_model in self._dead_models:
+                    continue
+                model_until = self._exhausted_until.get(("*", candidate_model), 0.0)
+                if model_until > now:
+                    continue
+                until = self._exhausted_until.get((key, candidate_model), 0.0)
+                if until > now:
+                    rem = until - now
+                    if min_cooldown_remaining is None or rem < min_cooldown_remaining:
+                        min_cooldown_remaining = rem
                     continue
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate_model}:generateContent"
                 gen_cfg: Dict[str, Any] = {"temperature": temperature}
                 if json_mode:
                     gen_cfg["responseMimeType"] = "application/json"
+                if candidate_model not in self._no_thinking_cfg_models:
+                    gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
@@ -201,18 +164,28 @@ class GeminiService:
                             headers={"x-goog-api-key": key},
                             params={"key": key},
                             json=payload,
-                            timeout=90,
+                            timeout=45,
                         )
                     except requests.RequestException as req_err:
                         last_err = RuntimeError(f"Gemini ({candidate_model}) lỗi kết nối/timeout: {req_err}")
                         resp = None
                         if retry == 0:
-                            time.sleep(1.5)
+                            time.sleep(1.0)
                             continue
+                        self._exhausted_until[("*", candidate_model)] = time.time() + 600
                         break
+                    if (
+                        resp.status_code == 400
+                        and "thinking" in (resp.text or "").lower()
+                        and "thinkingConfig" in gen_cfg
+                    ):
+                        self._no_thinking_cfg_models.add(candidate_model)
+                        gen_cfg.pop("thinkingConfig", None)
+                        payload["generationConfig"] = gen_cfg
+                        continue
                     if resp.status_code == 503 and retry == 0:
                         last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP 503")
-                        time.sleep(2.0)
+                        time.sleep(1.5)
                         continue
                     break
 
@@ -232,8 +205,13 @@ class GeminiService:
                         f"Gemini API Key bị từ chối quyền (HTTP 401). Hãy kiểm tra mục API Restrictions trên Google Cloud Console (chọn 'Don't restrict key' hoặc 'Generative Language API'). Chi tiết: {resp.text[:200]}"
                     )
                     break
-                if resp.status_code in (404, 503) and candidate_model != candidate_models[-1]:
-                    last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP {resp.status_code}")
+                if resp.status_code == 404:
+                    self._dead_models.add(candidate_model)
+                    last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP 404")
+                    continue
+                if resp.status_code == 503 and candidate_model != candidate_models[-1]:
+                    self._exhausted_until[("*", candidate_model)] = time.time() + 300
+                    last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP 503")
                     continue
                 if resp.status_code >= 400:
                     last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP {resp.status_code}: {resp.text[:250]}")
@@ -248,11 +226,139 @@ class GeminiService:
                 self.last_used_model = candidate_model
                 return text
 
-        if last_quota_err is not None and last_err is None:
-            raise last_quota_err
         if last_quota_err is not None:
             raise last_quota_err
+        if last_err is None and min_cooldown_remaining is not None:
+            wait_s = max(10, int(min_cooldown_remaining) + 2)
+            raise QuotaExhaustedError(
+                f"Tất cả Gemini API Key đang trong thời gian chờ hạn mức (HTTP 429). Tự chạy lại sau {wait_s}s.",
+                reset_seconds=wait_s,
+                is_daily=wait_s >= 1800,
+            )
         raise RuntimeError(f"Gọi Gemini API thất bại: {last_err}")
+
+    def _call_openai_compat(
+        self,
+        prompt: str,
+        api_keys: List[str],
+        base_url: str = "https://api.deepseek.com/v1",
+        model: str = "deepseek-flash",
+        temperature: float = 0.2,
+        json_object: bool = False,
+        disable_thinking: bool = True,
+    ) -> str:
+        clean_keys = [k.strip() for k in (api_keys or []) if k and k.strip()]
+        if not clean_keys:
+            raise ValueError("Chưa cấu hình DeepSeek / OpenAI-Compatible API Key.")
+
+        url = f"{(base_url or 'https://api.deepseek.com/v1').strip().rstrip('/')}/chat/completions"
+        target_model = (model or "deepseek-flash").strip()
+        last_err: Optional[Exception] = None
+        last_quota_err: Optional[QuotaExhaustedError] = None
+        min_cooldown_remaining: Optional[float] = None
+        now = time.time()
+
+        for _ in range(len(clean_keys)):
+            key = self._pick_key(clean_keys)
+            cache_k = (key, f"oai:{target_model}")
+            until = self._exhausted_until.get(cache_k, 0.0)
+            if until > now:
+                rem = until - now
+                if min_cooldown_remaining is None or rem < min_cooldown_remaining:
+                    min_cooldown_remaining = rem
+                continue
+
+            payload: Dict[str, Any] = {
+                "model": target_model,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Bạn là chuyên gia biên dịch phim Trung - Việt chuẩn Hán-Việt cho lồng tiếng. "
+                            "Luôn trả về đúng định dạng JSON hợp lệ theo yêu cầu, không giải thích thừa."
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                "temperature": temperature,
+            }
+            if json_object:
+                payload["response_format"] = {"type": "json_object"}
+            if disable_thinking and ("deepseek" in url.lower() or target_model.lower().startswith("deepseek")) and target_model.lower() != "deepseek-reasoner":
+                payload["thinking"] = {"type": "disabled"}
+
+            headers = {
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            }
+            resp = None
+            for retry in range(2):
+                try:
+                    resp = requests.post(url, headers=headers, json=payload, timeout=120)
+                except requests.RequestException as req_err:
+                    last_err = RuntimeError(f"DeepSeek ({target_model}) lỗi kết nối/timeout: {req_err}")
+                    resp = None
+                    if retry == 0:
+                        time.sleep(1.5)
+                        continue
+                    break
+                if resp.status_code in (502, 503, 504) and retry == 0:
+                    last_err = RuntimeError(f"DeepSeek ({target_model}) HTTP {resp.status_code}")
+                    time.sleep(2.0)
+                    continue
+                break
+
+            if resp is None:
+                continue
+            if resp.status_code == 429:
+                retry_hdr = resp.headers.get("Retry-After") or ""
+                try:
+                    r_sec = max(10, int(float(retry_hdr)) + 2)
+                except Exception:
+                    r_sec = 30
+                self._exhausted_until[cache_k] = time.time() + r_sec
+                last_quota_err = QuotaExhaustedError(
+                    f"Chạm giới hạn tốc độ DeepSeek API (HTTP 429) trên {target_model}. Chờ {r_sec}s.",
+                    reset_seconds=r_sec,
+                    is_daily=False,
+                )
+                continue
+            if resp.status_code == 402:
+                raise RuntimeError(
+                    f"DeepSeek API hết số dư tài khoản (HTTP 402 Insufficient Balance). Vui lòng nạp thêm hoặc đổi key. Chi tiết: {resp.text[:200]}"
+                )
+            if resp.status_code == 401:
+                last_err = RuntimeError(
+                    f"DeepSeek API Key không hợp lệ (HTTP 401). Hãy kiểm tra lại Key/Base URL. Chi tiết: {resp.text[:200]}"
+                )
+                continue
+            if resp.status_code >= 400:
+                last_err = RuntimeError(f"DeepSeek ({target_model}) HTTP {resp.status_code}: {resp.text[:250]}")
+                continue
+
+            data = resp.json()
+            choices = data.get("choices") or []
+            if not choices:
+                last_err = RuntimeError(f"DeepSeek không trả về nội dung: {data}")
+                continue
+            msg = choices[0].get("message") or {}
+            text = (msg.get("content") or "").strip()
+            if not text:
+                last_err = RuntimeError(f"DeepSeek trả về nội dung rỗng: {data}")
+                continue
+            self.last_used_model = target_model
+            return text
+
+        if last_quota_err is not None:
+            raise last_quota_err
+        if last_err is None and min_cooldown_remaining is not None:
+            wait_s = max(10, int(min_cooldown_remaining) + 2)
+            raise QuotaExhaustedError(
+                f"Tất cả DeepSeek API Key đang trong thời gian chờ hạn mức (HTTP 429). Tự chạy lại sau {wait_s}s.",
+                reset_seconds=wait_s,
+                is_daily=False,
+            )
+        raise RuntimeError(f"Gọi DeepSeek API thất bại: {last_err}")
 
     def extract_characters_and_glossary(
         self,
@@ -389,8 +495,23 @@ Transcript:
         cancel_check: Optional[Callable[[], bool]] = None,
         stop_on_quota_exhausted: bool = True,
         style_profile: str = "",
+        mode: str = "hybrid",
+        project_title: str = "",
+        auto_context_bible: Optional[Dict[str, Any]] = None,
+        bible_callback: Optional[Callable[[Dict[str, Any], str], None]] = None,
+        deepseek_api_keys: Optional[List[str]] = None,
+        deepseek_base_url: str = "https://api.deepseek.com/v1",
+        deepseek_model: str = "deepseek-flash",
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        from backend.auto_context_service import (
+            build_auto_story_bible,
+            format_badge_label,
+            format_story_bible_prompt,
+        )
+        from backend.knowledge_tm import knowledge_tm
+        from backend.local_llm_service import local_llm_svc
+
         total_all = len(cues)
         target_cues = [
             c for c in cues if not (skip_translated and (c.get("translated_text") or "").strip())
@@ -399,47 +520,153 @@ Transcript:
         if not target_cues:
             if progress_callback:
                 progress_callback(total_all, total_all, "Tất cả câu thoại đã được dịch đầy đủ!")
-            return {"cues": cues, "glossary": glossary, "engine": "Skip Translated"}
-
-        style_preset = STYLE_PRESETS.get(
-            genre,
-            "Tự động phân biệt bối cảnh (Cổ trang / Hiện đại / Thuyết minh) theo mạch hội thoại và đổi ngôi xưng hô linh hoạt",
-        )
-        style_reference_block = self.build_style_reference_block(style_profile)
-
-        # Silently match verified Quick Translator dictionary names/terms (no heuristic auto-learning)
-        try:
-            extracted = qt_engine.extract_names_and_terms_from_cues(
-                cues=cues,
-                existing_glossary=glossary or [],
-                auto_learn_to_names2=False,
-            )
-            glossary = [g for g in extracted if not g.get("is_new_learned")]
-        except Exception:
-            glossary = glossary or []
-
-        glossary_clean = [
-            {
-                "zh": g["zh_name"],
-                "vi": g["vi_name"],
-                **({"role": g["role"]} if g.get("role") else {}),
-                **({"pronouns": g["pronouns"]} if g.get("pronouns") else {}),
+            return {
+                "cues": cues,
+                "glossary": glossary,
+                "engine": "Skip Translated",
+                "style_profile": style_profile,
+                "auto_context_bible": auto_context_bible,
             }
-            for g in (glossary or [])
-            if g.get("zh_name") and g.get("vi_name")
-        ]
-        glossary_json_str = (
-            json.dumps(glossary_clean, ensure_ascii=False, indent=2)
-            if glossary_clean
-            else "[]"
+
+        norm_mode = (mode or "hybrid").strip().lower()
+        if norm_mode not in ("hybrid", "local", "gemini", "deepseek", "hybrid_deepseek"):
+            norm_mode = "hybrid"
+        use_deepseek = norm_mode in ("deepseek", "hybrid_deepseek")
+        ds_keys = [k.strip() for k in (deepseek_api_keys or []) if k and k.strip()]
+        ds_base_url = (deepseek_base_url or "https://api.deepseek.com/v1").strip()
+        ds_model = (deepseek_model or "deepseek-flash").strip()
+
+        # TIER 0: Automatic Context, Genre & Pronoun Detection (1-shot Story Bible, cached per project)
+        if progress_callback:
+            progress_callback(
+                already_done,
+                total_all,
+                "🧭 Đang tự động phân tích bối cảnh phim & quy tắc xưng hô...",
+            )
+        ai_bible_fn: Optional[Callable[[str], str]] = None
+        if use_deepseek and ds_keys:
+            ai_bible_fn = lambda p: self._call_openai_compat(
+                prompt=p,
+                api_keys=ds_keys,
+                base_url=ds_base_url,
+                model=ds_model,
+                temperature=0.1,
+                json_object=True,
+            )
+        elif norm_mode in ("hybrid", "gemini") and api_keys:
+            ai_bible_fn = lambda p: self._call_gemini(
+                prompt=p,
+                api_keys=api_keys,
+                model=model,
+                temperature=0.1,
+                json_mode=True,
+            )
+        elif local_llm_svc.is_available():
+            ai_bible_fn = lambda p: local_llm_svc.call_json_text(p, timeout=60.0)
+
+        auto_bible = build_auto_story_bible(
+            title=project_title,
+            cues=cues,
+            ai_call_fn=ai_bible_fn,
+            existing_bible=auto_context_bible,
         )
+        style_profile = auto_bible["bucket"]
+        if bible_callback is not None:
+            try:
+                bible_callback(auto_bible, style_profile)
+            except Exception:
+                pass
+        auto_context_block = format_story_bible_prompt(auto_bible)
+        if progress_callback:
+            progress_callback(
+                already_done,
+                total_all,
+                f"🧭 Bối cảnh tự nhận diện: {format_badge_label(auto_bible)}",
+            )
 
-        batch_size = 15
-        total_batches = max(1, (len(target_cues) + batch_size - 1) // batch_size)
+        tm_hit_count = 0
+        local_hit_count = 0
+        gemini_hit_count = 0
         done_so_far = already_done
-        cue_pos_by_idx = {int(c["index"]): pos for pos, c in enumerate(cues)}
+        remaining_cues = list(target_cues)
 
-        for b_idx, start_i in enumerate(range(0, len(target_cues), batch_size)):
+        # TIER 1: Knowledge TM exact/normalized lookup (< 1 ms) — enabled for all modes
+        if norm_mode in ("hybrid", "local", "gemini", "deepseek", "hybrid_deepseek"):
+            tm_hits, remaining_cues = knowledge_tm.lookup_batch(
+                remaining_cues, style_profile=style_profile
+            )
+            if tm_hits:
+                for c in target_cues:
+                    cid = int(c["index"])
+                    if cid in tm_hits:
+                        c["translated_text"] = tm_hits[cid]
+                tm_hit_count = len(tm_hits)
+                done_so_far = min(total_all, done_so_far + tm_hit_count)
+                if progress_callback:
+                    progress_callback(
+                        done_so_far,
+                        total_all,
+                        f"🧠 Kho Tri Thức khớp {tm_hit_count} câu (0ms) · Còn {len(remaining_cues)} câu",
+                    )
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+
+            if not remaining_cues:
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "auto_learned_count": 0,
+                    "han_viet_fixes_count": 0,
+                    "engine": f"Knowledge TM ({tm_hit_count}/{len(target_cues)} câu, 0ms)",
+                    "quota_paused": False,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+
+        # Only scan Quick Translator dictionary when Auto Story Bible has not already locked characters
+        if not (auto_bible.get("key_characters") or []):
+            try:
+                extracted = qt_engine.extract_names_and_terms_from_cues(
+                    cues=cues,
+                    existing_glossary=glossary or [],
+                    auto_learn_to_names2=False,
+                )
+                glossary = [g for g in extracted if not g.get("is_new_learned")]
+            except Exception:
+                glossary = glossary or []
+
+        glossary_clean: List[Dict[str, str]] = []
+        seen_gl_zh = set()
+        # Priority 1: Characters locked by Auto Story Bible (guarantees name, gender & pronoun consistency)
+        for ch in (auto_bible.get("key_characters") or []):
+            zh = (ch.get("zh") or "").strip()
+            vi = (ch.get("vi") or "").strip()
+            if zh and vi and zh not in seen_gl_zh:
+                seen_gl_zh.add(zh)
+                entry: Dict[str, str] = {"zh": zh, "vi": vi}
+                if ch.get("gender"):
+                    entry["gender"] = ch["gender"]
+                if ch.get("role"):
+                    entry["role"] = ch["role"]
+                if ch.get("pronouns"):
+                    entry["pronouns"] = ch["pronouns"]
+                glossary_clean.append(entry)
+        # Priority 2: Verified project & Quick Translator dictionary entries
+        for g in (glossary or []):
+            zh = (g.get("zh_name") or "").strip()
+            vi = (g.get("vi_name") or "").strip()
+            if zh and vi and zh not in seen_gl_zh:
+                seen_gl_zh.add(zh)
+                entry = {"zh": zh, "vi": vi}
+                if g.get("role"):
+                    entry["role"] = g["role"]
+                if g.get("pronouns"):
+                    entry["pronouns"] = g["pronouns"]
+                glossary_clean.append(entry)
+
+        # TIER 2: Local AI (Ollama) fast pass with Contextual RAG Few-Shot & Meaning Guard
+        local_model_used = ""
+        if norm_mode in ("hybrid", "hybrid_deepseek", "local") and remaining_cues:
             if cancel_check and cancel_check():
                 if checkpoint_callback:
                     checkpoint_callback(cues)
@@ -449,28 +676,170 @@ Transcript:
                     "engine": "Đã tạm dừng theo yêu cầu",
                     "cancelled": True,
                 }
+            if local_llm_svc.is_available():
+                local_base_done = done_so_far
 
-            batch = target_cues[start_i : start_i + batch_size]
-            if progress_callback:
-                progress_callback(
-                    done_so_far,
-                    total_all,
-                    f"✨ Đang dịch Lô {b_idx + 1}/{total_batches} ({len(batch)} câu) · Model: {model}...",
+                def _local_prog(cur: int, tot: int, msg: str) -> None:
+                    if progress_callback:
+                        progress_callback(min(total_all, local_base_done + cur), total_all, f"🖥️ {msg}")
+
+                def _on_local_batch_done(resolved_map: Dict[int, str], batch_items: List[Dict[str, Any]]) -> None:
+                    nonlocal local_hit_count, done_so_far
+                    saved_here: List[Dict[str, Any]] = []
+                    for c in batch_items:
+                        cid = int(c["index"])
+                        if cid in resolved_map:
+                            c["translated_text"] = resolved_map[cid]
+                            saved_here.append(c)
+                    if saved_here:
+                        local_hit_count += len(saved_here)
+                        done_so_far = min(total_all, done_so_far + len(saved_here))
+                        knowledge_tm.save_batch(
+                            saved_here,
+                            style_profile=style_profile,
+                            source_engine=f"local:{local_llm_svc.select_best_model() or 'ollama'}",
+                            quality_score=0.80,
+                        )
+                        if checkpoint_callback:
+                            checkpoint_callback(cues)
+
+                local_resolved, escalated_cues, local_model_used = local_llm_svc.translate_cues_local(
+                    cues=remaining_cues,
+                    style_profile=style_profile,
+                    condense_for_dubbing=condense_for_dubbing,
+                    few_shot_fn=lambda b: knowledge_tm.get_contextual_few_shot(
+                        b, style_profile=style_profile, limit=5
+                    ),
+                    glossary=glossary_clean,
+                    all_cues=cues,
+                    auto_context_block=auto_context_block,
+                    batch_size=20,
+                    on_progress=_local_prog,
+                    cancel_check=cancel_check,
+                    on_batch_resolved=_on_local_batch_done,
                 )
+                if cancel_check and cancel_check():
+                    if checkpoint_callback:
+                        checkpoint_callback(cues)
+                    return {
+                        "cues": cues,
+                        "glossary": glossary,
+                        "engine": f"Đã tạm dừng Local AI (đã lưu {local_hit_count} câu)",
+                        "cancelled": True,
+                        "style_profile": style_profile,
+                        "auto_context_bible": auto_bible,
+                    }
+                remaining_cues = escalated_cues
 
-            first_pos = cue_pos_by_idx.get(int(batch[0]["index"]), 0)
-            prev_slice = cues[max(0, first_pos - 4) : first_pos]
+            if norm_mode == "local":
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "auto_learned_count": local_hit_count,
+                    "han_viet_fixes_count": 0,
+                    "engine": f"Local AI ({local_model_used or 'unavailable'}) · TM {tm_hit_count} · Local {local_hit_count}",
+                    "quota_paused": False,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+            if not remaining_cues:
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "auto_learned_count": local_hit_count,
+                    "han_viet_fixes_count": 0,
+                    "engine": f"Hybrid (TM {tm_hit_count} + Local {local_hit_count} · {local_model_used})",
+                    "quota_paused": False,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+
+        target_cues = remaining_cues
+
+        style_preset = auto_bible.get("setting_summary") or STYLE_PRESETS.get(
+            genre,
+            "Tự động phân biệt bối cảnh (Cổ trang / Hiện đại / Mạt thế / Thuyết minh) theo mạch hội thoại và đổi ngôi xưng hô linh hoạt",
+        )
+        style_reference_block = auto_context_block
+
+        batch_size = 36
+        total_batches = max(1, (len(target_cues) + batch_size - 1) // batch_size)
+        cue_pos_by_idx = {int(c["index"]): pos for pos, c in enumerate(cues)}
+
+        cjk_re = re.compile(r"[\u4e00-\u9fff]+")
+
+        def _has_cjk(txt: str) -> bool:
+            return bool(cjk_re.search(txt or ""))
+
+        def _scrub_leftover_cjk(txt: str) -> str:
+            if not txt or not _has_cjk(txt):
+                return txt
+            def _repl(m: re.Match) -> str:
+                span = m.group(0)
+                try:
+                    hv = (qt_engine.to_han_viet(span, title_case=False) or "").strip()
+                    if hv and not _has_cjk(hv):
+                        return f" {hv} "
+                except Exception:
+                    pass
+                return " "
+            cleaned = cjk_re.sub(_repl, txt)
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+            cleaned = re.sub(r" ([.,!?;:])", r"\1", cleaned)
+            return cleaned.strip()
+
+        def _translate_gemini_subbatch(
+            sub_batch: List[Dict[str, Any]],
+            strict_no_cjk: bool = False,
+        ) -> Dict[int, str]:
+            first_pos = cue_pos_by_idx.get(int(sub_batch[0]["index"]), 0)
+            last_pos = cue_pos_by_idx.get(int(sub_batch[-1]["index"]), first_pos)
+
+            # Compact 2-way Context Bridge: 2 previous cues + 1 lookahead Chinese cue
+            prev_slice = cues[max(0, first_pos - 2) : first_pos]
             prev_lines = [
                 f"[{pc['index']}] ({pc.get('speaker') or 'Nhân vật'}): {(pc.get('translated_text') or pc.get('source_text') or '').strip()}"
                 for pc in prev_slice
                 if (pc.get("translated_text") or pc.get("source_text") or "").strip()
             ]
-            previous_context_block = (
-                "Ngữ cảnh 4 câu liền trước (chỉ để nối mạch và giữ đúng ngôi xưng, không dịch lại):\n"
-                + "\n".join(prev_lines)
-                + "\n"
-                if prev_lines
-                else ""
+            next_slice = cues[last_pos + 1 : last_pos + 2]
+            next_lines = [
+                f"[{nc['index']}]: {(nc.get('source_text') or '').strip()}"
+                for nc in next_slice
+                if (nc.get("source_text") or "").strip()
+            ]
+            ctx_parts: List[str] = []
+            if prev_lines:
+                ctx_parts.append(
+                    "Ngữ cảnh 2 câu liền trước (chỉ để nối mạch và giữ đúng ngôi xưng, không dịch lại):\n"
+                    + "\n".join(prev_lines)
+                )
+            if next_lines:
+                ctx_parts.append(
+                    "Ngữ cảnh 1 câu kế tiếp (chỉ đọc để hiểu câu bị ASR ngắt lửng, KHÔNG dịch lại):\n"
+                    + "\n".join(next_lines)
+                )
+
+            # Contextual RAG Few-Shot from Knowledge TM (compact top-3 examples)
+            ctx_examples = knowledge_tm.get_contextual_few_shot(
+                sub_batch, style_profile=style_profile, limit=3
+            )
+            if ctx_examples:
+                ex_lines = [f'- "{s}" => "{t}"' for s, t in ctx_examples]
+                ctx_parts.append(
+                    "Ví dụ mẫu gần ngữ cảnh đã duyệt từ Kho Tri Thức (ưu tiên giữ đúng văn phong này):\n"
+                    + "\n".join(ex_lines)
+                )
+
+            previous_context_block = ("\n\n".join(ctx_parts) + "\n") if ctx_parts else ""
+
+            # Per-Batch Glossary Filtering: only include terms appearing in this sub-batch
+            joined_zh = " ".join((c.get("source_text") or "") for c in sub_batch)
+            batch_glossary = [g for g in glossary_clean if g["zh"] in joined_zh]
+            glossary_json_str = (
+                json.dumps(batch_glossary, ensure_ascii=False, indent=2)
+                if batch_glossary
+                else "[]"
             )
 
             batch_input = [
@@ -483,7 +852,7 @@ Transcript:
                     ),
                     "text": (c.get("source_text") or "").strip(),
                 }
-                for c in batch
+                for c in sub_batch
             ]
             transcript_block = json.dumps(batch_input, ensure_ascii=False, indent=2)
 
@@ -494,20 +863,97 @@ Transcript:
                 previous_context_block=previous_context_block,
                 transcript_block=transcript_block,
             )
-
-            try:
+            if strict_no_cjk:
+                prompt += (
+                    "\n\n[CẢNH BÁO BẮT BUỘC — CẤM SÓT CHỮ HÁN]: "
+                    "TUYỆT ĐỐI KHÔNG ĐƯỢC để sót bất kỳ ký tự tiếng Trung/chữ Hán (中文) nào trong bản dịch tiếng Việt. "
+                    "Mọi từ lóng, tên riêng, thuật ngữ đều PHẢI dịch sang tiếng Việt tự nhiên hoặc phiên âm Hán-Việt 100%, "
+                    "không kèm ngoặc giải thích chữ Hán."
+                )
+            if use_deepseek:
+                raw_out = self._call_openai_compat(
+                    prompt=prompt,
+                    api_keys=ds_keys,
+                    base_url=ds_base_url,
+                    model=ds_model,
+                    temperature=0.15 if strict_no_cjk else 0.2,
+                    json_object=False,
+                )
+            else:
                 raw_out = self._call_gemini(
                     prompt=prompt,
                     api_keys=api_keys,
                     model=model,
-                    temperature=0.2,
+                    temperature=0.15 if strict_no_cjk else 0.2,
                     json_mode=True,
                 )
-                parsed_map = self._parse_gemini_json_output(raw_out, batch)
+            return self._parse_gemini_json_output(raw_out, sub_batch)
+
+        failed_batches = 0
+        consecutive_errors = 0
+        active_cloud_model = ds_model if use_deepseek else model
+        active_cloud_icon = "🐋 DeepSeek" if use_deepseek else "✨ Gemini"
+        for b_idx, start_i in enumerate(range(0, len(target_cues), batch_size)):
+            if cancel_check and cancel_check():
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "engine": "Đã tạm dừng theo yêu cầu",
+                    "cancelled": True,
+                    "failed_batches": failed_batches,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+
+            batch = target_cues[start_i : start_i + batch_size]
+            if progress_callback:
+                progress_callback(
+                    done_so_far,
+                    total_all,
+                    f"{active_cloud_icon} · Đang dịch Lô {b_idx + 1}/{total_batches} ({len(batch)} câu) · Model: {active_cloud_model}...",
+                )
+
+            try:
+                parsed_map = _translate_gemini_subbatch(batch)
+                # Adaptive fallback + CJK Leakage Guard:
+                # retry any missed cues OR any cue containing leftover Chinese characters
+                retry_needed = [
+                    c for c in batch
+                    if int(c["index"]) not in parsed_map or _has_cjk(parsed_map.get(int(c["index"]), ""))
+                ]
+                if retry_needed:
+                    for m_start in range(0, len(retry_needed), 16):
+                        retry_sub = retry_needed[m_start : m_start + 16]
+                        retry_map = _translate_gemini_subbatch(retry_sub, strict_no_cjk=True)
+                        for r_idx, r_txt in retry_map.items():
+                            if r_txt and (not _has_cjk(r_txt) or r_idx not in parsed_map):
+                                parsed_map[r_idx] = r_txt
+
+                saved_in_batch: List[Dict[str, Any]] = []
+                clean_for_tm: List[Dict[str, Any]] = []
                 for c in batch:
                     idx = int(c["index"])
                     if idx in parsed_map:
-                        c["translated_text"] = parsed_map[idx]
+                        val = parsed_map[idx]
+                        had_cjk = _has_cjk(val)
+                        if had_cjk:
+                            val = _scrub_leftover_cjk(val)
+                        c["translated_text"] = val
+                        saved_in_batch.append(c)
+                        if not had_cjk and val and not _has_cjk(val):
+                            clean_for_tm.append(c)
+                if saved_in_batch:
+                    gemini_hit_count += len(saved_in_batch)
+                if clean_for_tm:
+                    knowledge_tm.save_batch(
+                        clean_for_tm,
+                        style_profile=style_profile,
+                        source_engine=f"deepseek:{self.last_used_model}" if use_deepseek else f"gemini:{self.last_used_model}",
+                        quality_score=0.95,
+                    )
+                consecutive_errors = 0
             except QuotaExhaustedError as q_err:
                 if checkpoint_callback:
                     checkpoint_callback(cues)
@@ -521,7 +967,24 @@ Transcript:
                     "quota_message": str(q_err),
                     "completed_cues": done_so_far,
                     "total_cues": total_all,
+                    "failed_batches": failed_batches,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
                 }
+            except Exception as batch_err:
+                failed_batches += 1
+                consecutive_errors += 1
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+                if "HTTP 401" in str(batch_err) or "HTTP 402" in str(batch_err) or consecutive_errors >= 3:
+                    raise
+                if progress_callback:
+                    progress_callback(
+                        done_so_far,
+                        total_all,
+                        f"⚠️ Lô {b_idx + 1}/{total_batches} lỗi tạm thời, bỏ qua để tiếp tục...",
+                    )
+                continue
 
             done_so_far = min(total_all, done_so_far + len(batch))
             if progress_callback:
@@ -533,11 +996,28 @@ Transcript:
             if checkpoint_callback:
                 checkpoint_callback(cues)
 
+        if norm_mode == "hybrid_deepseek":
+            engine_label = f"Hybrid DeepSeek (TM {tm_hit_count} · Local {local_hit_count} · DeepSeek {gemini_hit_count})"
+        elif norm_mode == "deepseek":
+            engine_label = (
+                f"DeepSeek ({self.last_used_model}) · TM {tm_hit_count} · API {gemini_hit_count}"
+                if tm_hit_count > 0
+                else f"DeepSeek ({self.last_used_model}) — Master Transcript Prompt"
+            )
+        elif norm_mode == "hybrid":
+            engine_label = f"Hybrid (TM {tm_hit_count} · Local {local_hit_count} · Gemini {gemini_hit_count})"
+        elif tm_hit_count > 0:
+            engine_label = f"Gemini ({self.last_used_model}) · TM {tm_hit_count} · API {gemini_hit_count}"
+        else:
+            engine_label = f"Gemini ({self.last_used_model}) — Master Transcript Prompt"
         return {
             "cues": cues,
             "glossary": glossary,
-            "auto_learned_count": 0,
+            "auto_learned_count": local_hit_count + gemini_hit_count,
             "han_viet_fixes_count": 0,
-            "engine": f"Gemini ({self.last_used_model}) — Master Transcript Prompt",
+            "failed_batches": failed_batches,
+            "engine": engine_label,
             "quota_paused": False,
+            "style_profile": style_profile,
+            "auto_context_bible": auto_bible,
         }
