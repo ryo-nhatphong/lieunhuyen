@@ -2801,10 +2801,19 @@ function setupTopbarActions() {
     });
   }
 
-  // Knowledge TM Stats & GitHub Releases Sync (Rule 13)
+  // Knowledge TM Stats, Mandatory Gate & GitHub Releases Sync (Rule 13 & Rule 17)
+  window.applyKnowledgeGate = (totalEntries) => {
+    const gate = el("knowledgeMissingGateModal");
+    if (!gate) return;
+    if (Number(totalEntries || 0) <= 0) {
+      gate.style.display = "flex";
+    } else {
+      gate.style.display = "none";
+    }
+  };
+
   window.refreshKnowledgeStats = async () => {
     const infoEl = el("knowledgeStatsText");
-    if (!infoEl) return;
     try {
       const [kRes, lRes] = await Promise.all([
         fetch("/api/knowledge/stats"),
@@ -2812,13 +2821,49 @@ function setupTopbarActions() {
       ]);
       const k = kRes.ok ? await kRes.json() : {};
       const l = lRes.ok ? await lRes.json() : {};
-      const llmBadge = l.available ? `Ollama: ${l.selected_model}` : "Ollama: Chưa bật";
-      infoEl.textContent = `${k.total_entries || 0} cặp câu · ${k.size_mb || 0} MB · ${llmBadge}`;
+      const entries = Number(k.total_entries || 0);
+      window.applyKnowledgeGate(entries);
+      if (infoEl) {
+        const llmBadge = l.available ? `Ollama: ${l.selected_model}` : "Ollama: Chưa bật";
+        infoEl.textContent = `${entries} cặp câu · ${k.size_mb || 0} MB · ${llmBadge}`;
+      }
     } catch {
-      infoEl.textContent = "Không đọc được trạng thái Kho Tri Thức";
+      if (infoEl) infoEl.textContent = "Không đọc được trạng thái Kho Tri Thức";
     }
   };
   refreshKnowledgeStats();
+
+  if (el("btnGatePullKnowledge")) {
+    el("btnGatePullKnowledge").addEventListener("click", async () => {
+      const btn = el("btnGatePullKnowledge");
+      const statusEl = el("knowledgeGateStatus");
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tải & giải nén knowledge_pack.zip...";
+      if (statusEl) statusEl.textContent = "Đang kết nối GitHub Releases (knowledge-latest)...";
+      try {
+        const res = await fetch("/api/knowledge/pull", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi tải Kho Tri Thức");
+        const entries = Number(data.total_entries || 0);
+        if (entries <= 0) {
+          throw new Error(data.message || "Tải xong nhưng Kho Tri Thức vẫn trống (0 câu).");
+        }
+        if (statusEl) statusEl.textContent = `✅ Đã tải thành công ${entries} câu (${data.size_mb || 0} MB)! Đang mở khóa...`;
+        showToast(`✅ Đã tải Kho Tri Thức (${entries} câu) — Mở khóa Bước 1!`);
+        await refreshKnowledgeStats();
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `❌ Lỗi: ${err.message}`;
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "⬇️ Tải Gấp Kho Tri Thức Ngay (1-Click)";
+      }
+    });
+  }
 
   if (el("btnPullKnowledge")) {
     el("btnPullKnowledge").addEventListener("click", async () => {

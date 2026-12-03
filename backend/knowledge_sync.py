@@ -216,3 +216,58 @@ class KnowledgeSyncService:
 
 
 knowledge_sync = KnowledgeSyncService()
+
+
+def _cli_main() -> int:
+    import sys
+
+    cmd = (sys.argv[1] if len(sys.argv) > 1 else "check").strip().lower()
+    stats = knowledge_tm.get_stats()
+    entries = int(stats.get("total_entries") or 0)
+    db_path = stats.get("db_path") or ""
+
+    if cmd == "check":
+        if entries > 0:
+            print(f"[OK] Kho Tri Thuc san sang: {entries} cau ({stats.get('size_mb', 0)} MB) tai {db_path}")
+            return 0
+        print("[LOI NGHIEM TRONG] KHONG CO KHO TRI THUC (translation_memory.db trong 0 cau)!")
+        print("Yeu cau tai gap knowledge_pack.zip tu GitHub Releases (knowledge-latest) truoc khi chay!")
+        return 2
+
+    if cmd == "pull":
+        print("[CineWeave] Dang tai gap Kho Tri Thuc (knowledge_pack.zip) tu GitHub Releases...")
+        try:
+            res = knowledge_sync.pull_and_merge()
+            new_entries = int(res.get("total_entries") or 0)
+            if new_entries > 0:
+                print(f"[OK] Da tai xong Kho Tri Thuc: {new_entries} cau ({res.get('size_mb', 0)} MB).")
+                return 0
+            print(f"[LOI] Khong tai duoc du lieu Kho Tri Thuc: {res.get('message', 'Kho tren mang dang trong')}")
+            return 1
+        except Exception as exc:
+            print(f"[LOI] Khong the tai Kho Tri Thuc tu GitHub Releases: {exc}")
+            return 1
+
+    if cmd == "ensure":
+        if entries > 0:
+            print(f"[OK] Kho Tri Thuc da co san: {entries} cau ({stats.get('size_mb', 0)} MB).")
+            return 0
+        print("[CANH BAO] Chua co Kho Tri Thuc (translation_memory.db trong 0 cau) -> Tu dong tai gap...")
+        try:
+            res = knowledge_sync.pull_and_merge()
+            new_entries = int(res.get("total_entries") or 0)
+            if new_entries > 0:
+                print(f"[OK] Da tai & gop Kho Tri Thuc thanh cong: {new_entries} cau ({res.get('size_mb', 0)} MB).")
+                return 0
+            print(f"[LOI NGHIEM TRONG] Kho Tri Thuc van trong sau khi tai: {res.get('message', '')}")
+            return 1
+        except Exception as exc:
+            print(f"[LOI NGHIEM TRONG] Khong the tai Kho Tri Thuc: {exc}")
+            return 1
+
+    print(f"Usage: python -m backend.knowledge_sync [check|pull|ensure] (got: {cmd})")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

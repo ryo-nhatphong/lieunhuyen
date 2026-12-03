@@ -34,8 +34,23 @@ for name, mod in modules:
         all_ok = False
 
 if all_ok:
-    print(f"\n[XÁC NHẬN] Toàn bộ {len(modules)}/{len(modules)} Module đã sẵn sàng và hoạt động hoàn hảo!")
+    try:
+        from backend.knowledge_tm import knowledge_tm
+        tm_stats = knowledge_tm.get_stats()
+        tm_entries = int(tm_stats.get("total_entries") or 0)
+        if tm_entries > 0:
+            print(f"  [OK] Kho Tri Thức (translation_memory.db: {tm_entries} câu, {tm_stats.get('size_mb', 0)} MB)")
+        else:
+            print("  [LỖI] Thiếu Kho Tri Thức (translation_memory.db trống 0 câu) — Yêu cầu tải gấp knowledge_pack.zip!")
+            if "--allow-empty-tm" not in sys.argv:
+                all_ok = False
+    except Exception as exc:
+        print(f"  [LỖI] Không đọc được Kho Tri Thức: {exc}")
+        all_ok = False
+
+if all_ok:
+    print(f"\n[XÁC NHẬN] Toàn bộ {len(modules)}/{len(modules)} Module & Kho Tri Thức đã sẵn sàng hoạt động hoàn hảo!")
     sys.exit(0)
 else:
-    print("\n[CẢNH BÁO] Phát hiện module chưa tải được. Vui lòng kiểm tra lại.")
+    print("\n[CẢNH BÁO] Phát hiện module hoặc Kho Tri Thức chưa sẵn sàng. Vui lòng kiểm tra/tải lại.")
     sys.exit(1)

@@ -130,11 +130,26 @@ echo.
 REM ----------------------------------------------------------------------
 REM 5. Kiem tra toan ven cac Engine cot loi bang check_env.py
 REM ----------------------------------------------------------------------
-echo [5/5] Kiem tra ket noi va kiem thu cac Module cot loi...
-"%TARGET_PY%" "%~dp0check_env.py"
+echo [5/6] Kiem tra ket noi va kiem thu cac Module cot loi...
+"%TARGET_PY%" "%~dp0check_env.py" --allow-empty-tm
 if %errorlevel% neq 0 (
     echo.
     echo [CANH BAO] Mot so module chua duoc nap day du. Vui long kiem tra lai.
+    pause
+    exit /b 1
+)
+
+REM ----------------------------------------------------------------------
+REM 6. Bat buoc kiem tra & tai gap Kho Tri Thuc (translation_memory.db)
+REM ----------------------------------------------------------------------
+echo.
+echo [6/6] Kiem tra & tai Kho Tri Thuc (translation_memory.db)...
+"%TARGET_PY%" -m backend.knowledge_sync ensure
+if %errorlevel% neq 0 (
+    echo.
+    echo [LOI NGHIEM TRONG] Khong co Kho Tri Thuc translation_memory.db va khong the tai ve!
+    echo Ung dung se CHAN HOAN TOAN tu Buoc 1 cho den khi tai xong knowledge_pack.zip.
+    mshta "javascript:alert('LOI CAI DAT CINEWEAVE STUDIO:\n\nChua tai duoc Kho Tri Thuc (translation_memory.db)!\nVui long kiem tra mang Internet roi chay lai Cai_Dat_Tat_Ca.bat hoac start_cineweave.bat.');close();"
     pause
     exit /b 1
 )

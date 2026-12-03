@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 import imageio_ffmpeg
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -37,6 +37,34 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def enforce_knowledge_db_gate(request: Request, call_next):
+    """
+    Rule 17 / Điều 13 Mục 4: Chặn hoàn toàn mọi thao tác từ Bước 1 trở đi
+    nếu máy chưa có Kho Tri Thức (translation_memory.db trống 0 câu).
+    """
+    path = request.url.path or ""
+    method = (request.method or "GET").upper()
+    is_blocked_workflow = (
+        method in ("POST", "PUT", "PATCH", "DELETE")
+        and (path.startswith("/api/projects") or path.startswith("/api/downloader"))
+    )
+    if is_blocked_workflow:
+        tm_stats = knowledge_tm.get_stats()
+        if int(tm_stats.get("total_entries") or 0) <= 0:
+            return JSONResponse(
+                status_code=428,
+                content={
+                    "code": "KNOWLEDGE_DB_MISSING",
+                    "detail": (
+                        "⛔ CHẶN TỪ BƯỚC 1: Thiếu Kho Tri Thức (translation_memory.db chưa có dữ liệu). "
+                        "Bắt buộc bấm 'Tải Gấp Kho Tri Thức' để tải knowledge_pack.zip trước khi sử dụng!"
+                    ),
+                },
+            )
+    return await call_next(request)
 
 capcut_svc = CapCutService()
 gemini_svc = GeminiService()
@@ -253,14 +281,18 @@ def on_startup() -> None:
 def health_check() -> Dict[str, Any]:
     settings = load_settings()
     qt_stats = qt_engine.get_stats()
+    tm_stats = knowledge_tm.get_stats()
+    tm_entries = int(tm_stats.get("total_entries") or 0)
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "2.1.0",
+        "version": "2.0.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
         "qt_dictionary": qt_stats,
+        "knowledge_ready": tm_entries > 0,
+        "knowledge_entries": tm_entries,
     }
 
 

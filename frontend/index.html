@@ -717,6 +717,27 @@
   <div class="toast-banner" id="toastBanner"></div>
 
   <!-- Hidden Audio Players -->
+  <!-- Mandatory Knowledge DB Gate Modal (Rule 17 / Điều 13 Mục 4) -->
+  <div id="knowledgeMissingGateModal" style="display:none; position:fixed; inset:0; z-index:99999; background:rgba(8,10,16,0.92); backdrop-filter:blur(8px); align-items:center; justify-content:center; padding:20px;">
+    <div style="max-width:520px; width:100%; background:#161a24; border:2px solid #ef4444; border-radius:14px; padding:24px; box-shadow:0 20px 60px rgba(0,0,0,0.65); color:#f3f4f6; text-align:center;">
+      <div style="font-size:40px; line-height:1; margin-bottom:10px;">⛔</div>
+      <h2 style="margin:0 0 10px; font-size:19px; color:#f87171;">CHẶN TỪ BƯỚC 1 — THIẾU KHO TRI THỨC (.DB)</h2>
+      <p style="margin:0 0 14px; font-size:13.5px; line-height:1.55; color:#d1d5db;">
+        Máy tính này chưa có dữ liệu <code>translation_memory.db</code> (<code>0</code> câu).
+        Theo quy chuẩn CineWeave Studio, hệ thống <strong>khóa hoàn toàn từ Bước 1</strong> cho đến khi tải xong gói Kho Tri Thức mới nhất (<code>knowledge_pack.zip</code>).
+      </p>
+      <div id="knowledgeGateStatus" style="min-height:22px; font-size:12.5px; color:#fbbf24; margin-bottom:16px;">
+        Vui lòng bấm nút bên dưới để tải gấp Kho Tri Thức về máy.
+      </div>
+      <button id="btnGatePullKnowledge" class="btn btn-primary" style="width:100%; padding:12px 18px; font-size:14.5px; font-weight:700; background:#dc2626; border-color:#ef4444;">
+        ⬇️ Tải Gấp Kho Tri Thức Ngay (1-Click)
+      </button>
+      <div style="margin-top:12px; font-size:11.5px; color:#9ca3af;">
+        Nguồn: <a href="https://github.com/ryo-nhatphong/lieunhuyen/releases/tag/knowledge-latest" target="_blank" rel="noopener" style="color:#60a5fa;">GitHub Releases (knowledge-latest)</a>
+      </div>
+    </div>
+  </div>
+
   <audio id="ttsPreviewAudio"></audio>
   <audio id="bgmPreviewAudio" loop></audio>
 
