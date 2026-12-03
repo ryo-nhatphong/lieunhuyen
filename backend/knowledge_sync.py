@@ -36,6 +36,24 @@ def _detect_repo_and_token() -> Tuple[str, Optional[str]]:
                 token = tok_m.group(1)
     except Exception:
         pass
+    if not token:
+        try:
+            cred = subprocess.run(
+                ["git", "credential", "fill"],
+                input="protocol=https\nhost=github.com\n\n",
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if cred.returncode == 0:
+                for line in (cred.stdout or "").splitlines():
+                    if line.startswith("password="):
+                        pw = line.split("=", 1)[1].strip()
+                        if pw:
+                            token = pw
+                            break
+        except Exception:
+            pass
     return repo, token
 
 

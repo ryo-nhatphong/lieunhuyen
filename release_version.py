@@ -125,6 +125,16 @@ def release(version_tag, commit_message=None, create_branch=True):
     if ok_push_t: log(f"  ✔ Đã đẩy thành công Git Tag: {version_tag}")
     else: log(f"  ⚠ Lỗi đẩy tag: {err_t}", YELLOW)
 
+    # Bước 6: Bắt buộc đồng bộ Kho Tri Thức knowledge_pack.zip lên GitHub Releases knowledge-latest (Điều 12 & 13)
+    log("[Bước 6/6] Đóng gói & đẩy Kho Tri Thức (knowledge_pack.zip) lên GitHub Releases knowledge-latest...", CYAN)
+    try:
+        sys.path.insert(0, APP_DIR)
+        from backend.knowledge_sync import knowledge_sync
+        sync_res = knowledge_sync.sync_push()
+        log(f"  ✔ Đã đẩy knowledge_pack.zip ({sync_res.get('asset_size_mb')} MB, {sync_res.get('total_entries')} câu) lên {sync_res.get('tag')}.")
+    except Exception as e:
+        log(f"  ⚠ Không thể đồng bộ knowledge_pack.zip: {e}", YELLOW)
+
     log(f"\n==============================================================================", GREEN)
     log(f"   XUẤT BẢN THÀNH CÔNG PHIÊN BẢN {version_tag} LÊN GITHUB!", GREEN)
     log(f"   Người dùng có thể clone ngay: git clone --branch {version_tag} https://github.com/ryo-nhatphong/lieunhuyen.git", GREEN)
