@@ -1,4 +1,8 @@
-# CINEWEAVE STUDIO (Liễu Như Yên)
+# CINEWEAVE STUDIO 3.0 (Liễu Như Yên)
+
+Phiên bản **v3.0** — xem [ghi chú phát hành](docs/RELEASE_3.0.md).
+
+**Bản làm việc 4 cửa sổ:** Download → Dịch video / Biên tập thumbnail & nội dung → Upload. Xem [hướng dẫn, kết nối tài khoản và kết quả kiểm tra](docs/FOUR_WINDOWS.md).
 
 > **Phần mềm Thuyết Minh & Biên Tập Phụ Đề Video Tự Động Độc Lập**  
 > Bản quyền: CineWeave Studio Team (Edit by Liễu Như Yên)

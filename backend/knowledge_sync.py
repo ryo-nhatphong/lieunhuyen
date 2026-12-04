@@ -146,10 +146,8 @@ class KnowledgeSyncService:
         headers = self._gh_headers(tok)
 
         # 1. Pull & Merge first if remote exists
-        try:
-            self.pull_and_merge(token=tok)
-        except Exception:
-            pass
+        # Never replace the remote pack if its latest contents could not be merged.
+        self.pull_and_merge(token=tok)
 
         tmp_dir = Path(tempfile.mkdtemp(prefix="cw_tm_push_"))
         try:
@@ -186,11 +184,12 @@ class KnowledgeSyncService:
             # 3. Delete old `knowledge_pack.zip` asset(s)
             for asset in rel_data.get("assets") or []:
                 if asset.get("name") == ASSET_FILENAME:
-                    requests.delete(
+                    deleted = requests.delete(
                         f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}",
                         headers=headers,
                         timeout=20,
                     )
+                    deleted.raise_for_status()
 
             # 4. Upload latest `knowledge_pack.zip`
             upload_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?name={ASSET_FILENAME}"

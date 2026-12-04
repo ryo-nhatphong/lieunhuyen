@@ -59,8 +59,10 @@ def run_quality_gate():
         log("  ✘ Không tìm thấy check_env.py!", RED)
         return False
     ok, out, err = run_cmd([sys.executable, check_env_script])
-    # Lưu ý: nếu môi trường global thiếu package thì bỏ qua cảnh báo môi trường để cho phép đóng gói source-only
     print(out)
+    if not ok:
+        log(f"  ✘ Quality Gate thất bại: {err}", RED)
+        return False
     log("  ✔ Hoàn tất kiểm tra cú pháp và cấu trúc module lõi.")
     return True
 
@@ -80,7 +82,8 @@ def release(version_tag, commit_message=None, create_branch=True):
     sanitize_cache()
 
     # Bước 2
-    run_quality_gate()
+    if not run_quality_gate():
+        raise RuntimeError("Dừng phát hành: Quality Gate chưa đạt.")
 
     # Bước 3: Cập nhật nhật ký
     log("[Bước 3/5] Cập nhật nhật ký tiến độ tien-do.md...", CYAN)

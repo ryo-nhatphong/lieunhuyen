@@ -396,7 +396,8 @@ window.updateAutoContextBadge = function (proj) {
     renderProjectSelector();
 
     if (state.projects.length > 0) {
-      await loadProject(state.projects[0].id);
+      const requestedProject = new URLSearchParams(location.search).get("project");
+      await loadProject(state.projects.some(p => p.id === requestedProject) ? requestedProject : state.projects[0].id);
     }
   } catch (err) {
     showToast("Lỗi khởi tạo ứng dụng: " + err.message, true);
@@ -3181,7 +3182,7 @@ function setupTopbarActions() {
     const modal = el("bilibiliModal");
     if (modal) modal.classList.remove("active");
   };
-  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", openBiliModal);
+  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", () => window.open("/workspace.html?view=download", "_blank", "width=1480,height=940"));
   if (el("btnCloseBiliModal")) el("btnCloseBiliModal").addEventListener("click", closeBiliModal);
   if (el("btnCancelBiliModal")) el("btnCancelBiliModal").addEventListener("click", closeBiliModal);
 

@@ -250,6 +250,9 @@ class MediaDownloaderService:
                 "http_headers": {"User-Agent": CHROME_UA},
             }
 
+            cookie_file = Path(__file__).resolve().parent.parent / "data/cookies/downloader.txt"
+            if cookie_file.exists():
+                ydl_opts["cookiefile"] = str(cookie_file)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 for root_url in non_hg_urls:
                     info = ydl.extract_info(root_url, download=False)
@@ -336,6 +339,7 @@ class MediaDownloaderService:
                 cues = (bili_res.get("cc_cues") or []) if fetch_subs else []
                 return {
                     "title": bili_res["title"],
+                    "metadata": bili_res.get("metadata"),
                     "platform": "Bilibili",
                     "source_url": target_url,
                     "bvid": bili_res.get("bvid"),
@@ -415,6 +419,9 @@ class MediaDownloaderService:
         info: Optional[Dict[str, Any]] = None
         turbo_done = False
 
+        cookie_file = Path(__file__).resolve().parent.parent / "data/cookies/downloader.txt"
+        if cookie_file.exists():
+            ydl_opts["cookiefile"] = str(cookie_file)
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(target_url, download=False)
             if not info:
@@ -564,6 +571,7 @@ class MediaDownloaderService:
             "platform": extractor,
             "source_url": target_url,
             "bvid": info.get("id") if "Bili" in extractor else None,
+            "metadata": {"title": title, "description": info.get("description", ""), "tags": info.get("tags") or [], "thumbnail_url": info.get("thumbnail", ""), "source_url": target_url},
             "cues": cues,
             "sub_source": sub_source,
         }

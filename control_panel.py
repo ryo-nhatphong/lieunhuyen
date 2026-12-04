@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -103,11 +103,12 @@ def save_panel_config(cfg: dict) -> None:
 
 
 def is_server_alive(port: int = PORT) -> bool:
+    # TCP connect only: no HTTP request -> no uvicorn access-log spam, and no
+    # client-side abort mid-response (which caused WinError 10054 on Proactor).
     try:
-        req = urllib.request.Request(f"http://{HOST}:{port}/api/settings", headers={"User-Agent": "CineWeavePanel"})
-        with urllib.request.urlopen(req, timeout=0.3) as resp:
-            return resp.status == 200
-    except Exception:
+        with socket.create_connection((HOST, port), timeout=0.5):
+            return True
+    except OSError:
         return False
 
 
@@ -139,9 +140,10 @@ def create_desktop_shortcut() -> tuple[bool, str]:
     if ps_script.exists():
         try:
             subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)],
+                ["powershell", "-NoProfile", "-File", str(ps_script)],
                 capture_output=True,
                 text=True,
+                check=True,
             )
             return True, "Đã tạo phím tắt CineWeave Studio trên màn hình Desktop!"
         except Exception as e:
@@ -184,7 +186,7 @@ class ControlPanelWindow(QMainWindow):
         # Polling Timer for Server Status
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_server_status)
-        self.timer.start(1200)
+        self.timer.start(3000)
 
         self.check_server_status()
 
@@ -371,6 +373,16 @@ class ControlPanelWindow(QMainWindow):
 
         actions_layout.addLayout(btn_row)
 
+        workspace_row = QHBoxLayout()
+        for route, label in [('download', '1 · Download'), ('translate', '2 · Dịch video'), ('editor', '3 · Biên tập'), ('publish', '4 · Upload')]:
+            button = QPushButton(label)
+            button.setProperty('class', 'btn-dark')
+            button.clicked.connect(lambda checked=False, view=route: subprocess.Popen(
+                [PYTHONW_EXE, str(BASE_DIR / 'desktop_app.py'), view], cwd=str(BASE_DIR),
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0))
+            workspace_row.addWidget(button)
+        actions_layout.addLayout(workspace_row)
+
         # Secondary links: Projects folder & Shortcut
         sec_row = QHBoxLayout()
         sec_row.setContentsMargins(2, 2, 2, 0)
@@ -521,24 +533,15 @@ class ControlPanelWindow(QMainWindow):
         def _proc():
             try:
                 creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-                self.server_proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(BASE_DIR),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    bufsize=1,
-                    creationflags=creation_flags,
-                )
-                for line in iter(self.server_proc.stdout.readline, ""):
-                    if line:
-                        self.log_signal.emit(line)
-                self.server_proc.stdout.close()
-                self.server_proc.wait()
+                log_path = BASE_DIR / "data" / "workspace_server.log"
+                with log_path.open("a", encoding="utf-8") as log:
+                    self.server_proc = subprocess.Popen(
+                        cmd, cwd=str(BASE_DIR), stdout=log, stderr=log,
+                        creationflags=creation_flags,
+                    )
+                self.log_signal.emit("Server ch?y ??c l?p; log: data/workspace_server.log")
             except Exception as exc:
-                self.log_signal.emit(f"Lỗi tiến trình server: {exc}")
+                self.log_signal.emit(f"L?i ti?n tr?nh server: {exc}")
 
         threading.Thread(target=_proc, daemon=True).start()
 
@@ -604,13 +607,8 @@ class ControlPanelWindow(QMainWindow):
             QMessageBox.warning(self, "Thông Báo", f"Không thể tạo Shortcut: {msg}")
 
     def closeEvent(self, event):
-        if self.server_proc is not None:
-            try:
-                self.server_proc.terminate()
-            except Exception:
-                pass
-            self.server_proc = None
-            kill_processes_on_port(PORT)
+        # Closing a panel must not terminate downloads/uploads in other windows.
+        # The explicit Stop action remains available when the panel is reopened.
         event.accept()
 
 

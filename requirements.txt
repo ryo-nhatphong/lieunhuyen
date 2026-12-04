@@ -11,3 +11,4 @@ Pillow>=10.0.0
 python-multipart>=0.0.9
 yt-dlp>=2024.10.0
 pycryptodome>=3.20.0
+rapidocr-onnxruntime>=1.2.3,<2

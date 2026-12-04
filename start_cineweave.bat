@@ -18,14 +18,12 @@ REM 1. Kiem tra tinh toan ven file host & giao dien
 REM ----------------------------------------------------------------------
 if not exist "%~dp0backend\main.py" (
     echo [CANH BAO NGHIEP TRONG] Khong tim thay file host: backend\main.py!
-    mshta "javascript:alert('CANH BAO CINEWEAVE STUDIO:\n\nKhong tim thay file host server: backend\\main.py!\nVui long kiem tra lai ma nguon tai ve.');close();"
     pause
     exit /b 1
 )
 
 if not exist "%~dp0frontend\index.html" (
     echo [CANH BAO] Khong tim thay file giao dien: frontend\index.html!
-    mshta "javascript:alert('CANH BAO CINEWEAVE STUDIO:\n\nKhong tim thay file giao dien: frontend\\index.html!\nVui long kiem tra lai ma nguon tai ve.');close();"
     pause
     exit /b 1
 )
@@ -155,7 +153,6 @@ echo ======================================================================
 echo  [LOI NGHIEM TRONG] KHONG CO KHO TRI THUC (translation_memory.db)!
 echo  He thong CHAN HOAN TOAN khoi chay tu Buoc 1 cho den khi tai xong!
 echo ======================================================================
-mshta "javascript:alert('LOI KHOI CHAY CINEWEAVE STUDIO:\n\nKhong tim thay Kho Tri Thuc (translation_memory.db trong 0 cau)!\nHe thong chan hoan toan tu Buoc 1. Vui long chon Y o cua so den de tai gap knowledge_pack.zip ngay lap tuc.');close();"
 set "DL_TM="
 set /p "DL_TM=Tai gap Kho Tri Thuc (knowledge_pack.zip) ngay bay gio? [Y/N]: "
 if /I not "%DL_TM%"=="Y" (
@@ -182,7 +179,7 @@ exit /b 0
 echo [OK] Khong co PyQt6 - Chuyen sang che do Web nhe tren trinh duyet Port 8765...
 start "CineWeave Studio Web" "%PY_RUN%" -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
 timeout /t 2 >nul
-start "" "http://127.0.0.1:8765"
+start "" "http://127.0.0.1:8765/workspace.html?view=download"
 exit /b 0
 
 :TRY_PY

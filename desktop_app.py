@@ -8,10 +8,11 @@ native file download support — completely independent of any web browser.
 from __future__ import annotations
 
 import os
+import socket
+import subprocess
 import sys
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -33,10 +34,11 @@ ICON_PATH = BASE_DIR / "cineweave.ico"
 
 
 def _is_server_alive() -> bool:
+    # TCP connect only (same as control_panel.is_server_alive): no HTTP request, no access-log spam.
     try:
-        with urllib.request.urlopen(f"{APP_URL}/api/settings", timeout=1.0) as resp:
-            return resp.status == 200
-    except Exception:
+        with socket.create_connection((HOST, PORT), timeout=1.0):
+            return True
+    except OSError:
         return False
 
 
@@ -58,10 +60,10 @@ def _start_backend_server() -> None:
     server.run()
 
 
-def launch_qt_desktop() -> None:
-    from PyQt6.QtCore import QObject, QUrl, pyqtSignal
-    from PyQt6.QtGui import QColor, QIcon
-    from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineProfile
+def launch_qt_desktop(on_ready=None) -> int:
+    from PyQt6.QtCore import QObject, QUrl, QTimer, pyqtSignal
+    from PyQt6.QtGui import QColor, QIcon, QDesktopServices
+    from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineProfile, QWebEnginePage, QWebEngineSettings
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
@@ -76,7 +78,34 @@ def launch_qt_desktop() -> None:
     win.setMinimumSize(1040, 660)
     win.setStyleSheet("background-color: #070a12;")
 
-    view = QWebEngineView(win)
+    windows = [win]
+
+    class LocalPage(QWebEnginePage):
+        def acceptNavigationRequest(self, url, navigation_type, is_main_frame):
+            if is_main_frame and url.scheme() in ('http', 'https') and url.host() not in ('127.0.0.1', 'localhost'):
+                QDesktopServices.openUrl(url)
+                return False
+            return super().acceptNavigationRequest(url, navigation_type, is_main_frame)
+
+    class WorkspaceView(QWebEngineView):
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.setPage(LocalPage(self))
+            self.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
+
+        def createWindow(self, window_type):
+            child = QMainWindow()
+            child.resize(1480, 940)
+            child.setWindowIcon(QIcon(str(ICON_PATH)))
+            child_view = WorkspaceView(child)
+            child_view.titleChanged.connect(child.setWindowTitle)
+            child.setCentralWidget(child_view)
+            windows.append(child)
+            child_view.urlChanged.connect(lambda url: child.show() if url.host() in ('127.0.0.1', 'localhost') else None)
+            return child_view
+
+    view = WorkspaceView(win)
+    view.titleChanged.connect(win.setWindowTitle)
     view.page().setBackgroundColor(QColor("#070a12"))
 
     # Handle .SRT / .MP4 file downloads natively inside the desktop app
@@ -133,23 +162,32 @@ def launch_qt_desktop() -> None:
     except Exception:
         pass
 
-    view.setUrl(QUrl(APP_URL))
+    selected = sys.argv[1] if len(sys.argv) > 1 else 'download'
+    route = '/' if selected == 'translate' else '/workspace.html?view=' + (selected if selected in ('download', 'editor', 'publish') else 'download')
+    view.setUrl(QUrl(APP_URL + route))
     win.setCentralWidget(view)
     win.show()
-    sys.exit(qt_app.exec())
+    if on_ready is not None:
+        QTimer.singleShot(0, lambda: on_ready(qt_app, win, windows))
+    return qt_app.exec()
 
 
 def main() -> None:
     if not _is_server_alive():
-        server_thread = threading.Thread(target=_start_backend_server, daemon=True)
-        server_thread.start()
+        # Backend lifetime is independent of every window, including the first one.
+        python_cli = Path(sys.executable).with_name('python.exe')
+        log_path = BASE_DIR / 'data' / 'workspace_server.log'
+        with log_path.open('a', encoding='utf-8') as log:
+            subprocess.Popen([str(python_cli), '-m', 'uvicorn', 'backend.main:app', '--host', HOST,
+                              '--port', str(PORT), '--log-level', 'warning'], cwd=str(BASE_DIR),
+                             stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
         for _ in range(60):
             if _is_server_alive():
                 break
             time.sleep(0.15)
 
-    launch_qt_desktop()
+    raise SystemExit(launch_qt_desktop())
 
 
 if __name__ == "__main__":

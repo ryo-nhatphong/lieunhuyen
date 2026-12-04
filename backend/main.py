@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import shutil
@@ -33,7 +34,8 @@ app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Qu�
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[],
+    allow_origin_regex=r"http://(127\.0\.0\.1|localhost):[0-9]+",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -50,7 +52,7 @@ async def enforce_knowledge_db_gate(request: Request, call_next):
     method = (request.method or "GET").upper()
     is_blocked_workflow = (
         method in ("POST", "PUT", "PATCH", "DELETE")
-        and (path.startswith("/api/projects") or path.startswith("/api/downloader"))
+        and (path.startswith("/api/projects") or path.startswith("/api/downloader") or path.startswith("/api/workspace"))
     )
     if is_blocked_workflow:
         tm_stats = knowledge_tm.get_stats()
@@ -65,6 +67,19 @@ async def enforce_knowledge_db_gate(request: Request, call_next):
                     ),
                 },
             )
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def workspace_local_access(request: Request, call_next):
+    if request.url.path.startswith('/api/workspace'):
+        from urllib.parse import urlparse
+        host = request.url.hostname
+        origin = request.headers.get('origin')
+        if host not in ('127.0.0.1', 'localhost', 'testserver') or (origin and urlparse(origin).netloc != request.url.netloc):
+            return JSONResponse(status_code=403, content={'detail': 'Chỉ cho phép ứng dụng local cùng nguồn.'})
+        if request.method in ('POST', 'PUT', 'DELETE', 'PATCH') and request.headers.get('x-cineweave') != 'workspace':
+            return JSONResponse(status_code=403, content={'detail': 'Thiếu xác nhận nguồn yêu cầu.'})
     return await call_next(request)
 
 capcut_svc = CapCutService()
@@ -278,6 +293,21 @@ def on_startup() -> None:
     ensure_demo_project()
 
 
+def _ignore_connection_reset(loop: asyncio.AbstractEventLoop, context: Dict[str, Any]) -> None:
+    # Windows ProactorEventLoop logs a harmless traceback in
+    # _ProactorBasePipeTransport._call_connection_lost when a client drops the
+    # socket abruptly (WinError 10054). Swallow only that; delegate the rest.
+    exc = context.get("exception")
+    if isinstance(exc, ConnectionResetError) or getattr(exc, "winerror", None) == 10054:
+        return
+    loop.default_exception_handler(context)
+
+
+@app.on_event("startup")
+async def install_loop_exception_handler() -> None:
+    asyncio.get_running_loop().set_exception_handler(_ignore_connection_reset)
+
+
 @app.get("/api/health")
 def health_check() -> Dict[str, Any]:
     settings = load_settings()
@@ -287,7 +317,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "2.1.0",
+        "version": "3.0.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -497,6 +527,8 @@ def list_projects() -> Dict[str, Any]:
         if p.is_dir() and (p / "project.json").exists():
             try:
                 data = json.loads((p / "project.json").read_text(encoding="utf-8"))
+                if not data.get("video_file"):
+                    continue
                 items.append(
                     {
                         "id": data["id"],
@@ -870,6 +902,7 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                 genre=payload.genre,
                 extra={
                     "source_url": dl_res.get("source_url") or url,
+                    "source_metadata": dl_res.get("metadata"),
                     "bvid": dl_res.get("bvid"),
                     "style_profile": payload.style_profile,
                 },
@@ -2137,6 +2170,11 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
+
+from backend.workspace_api import router as workspace_router
+from backend.workspace_store import recover_tasks
+app.include_router(workspace_router)
+app.on_event("startup")(recover_tasks)
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_DIR.mkdir(parents=True, exist_ok=True)

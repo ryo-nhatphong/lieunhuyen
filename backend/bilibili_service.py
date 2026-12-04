@@ -464,6 +464,7 @@ class BilibiliService:
             "aid": aid,
             "cid": cid,
             "title": title,
+            "metadata": {"title": title, "description": vdata.get("desc", ""), "thumbnail_url": vdata.get("pic", ""), "tags": [], "source_url": f"https://www.bilibili.com/video/{bvid}"},
             "duration_sec": duration_sec,
             "cc_cues": cc_cues,
             "video_path": output_mp4,

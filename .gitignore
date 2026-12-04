@@ -35,6 +35,9 @@ data/cookies/
 data/projects/
 data/voice_previews/
 data/thumbnails/
+data/maintenance/
+data/publishing/
+data/workspace/
 *.mp3
 *.mp4
 *.webm

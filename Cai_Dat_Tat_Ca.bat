@@ -76,7 +76,6 @@ if not defined BASE_PY (
     echo   2. Tai va cai dat Python 3.10 hoac 3.11 hoac 3.12
     echo   3. QUAN TRONG: Nho tich chon vao muc "Add Python to PATH" luc cai dat!
     echo.
-    mshta "javascript:alert('CHUA CO PYTHON:\n\nMay tinh chua co Python 3.10+.\nVui long vao https://www.python.org/downloads/ tai va cai dat (nho tich Add Python to PATH) roi chay lai file nay.');close();"
     pause
     exit /b 1
 )
@@ -149,7 +148,6 @@ if %errorlevel% neq 0 (
     echo.
     echo [LOI NGHIEM TRONG] Khong co Kho Tri Thuc translation_memory.db va khong the tai ve!
     echo Ung dung se CHAN HOAN TOAN tu Buoc 1 cho den khi tai xong knowledge_pack.zip.
-    mshta "javascript:alert('LOI CAI DAT CINEWEAVE STUDIO:\n\nChua tai duoc Kho Tri Thuc (translation_memory.db)!\nVui long kiem tra mang Internet roi chay lai Cai_Dat_Tat_Ca.bat hoac start_cineweave.bat.');close();"
     pause
     exit /b 1
 )
