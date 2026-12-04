@@ -115,7 +115,7 @@ echo [4/5] Dang cai dat toan bo thu vien tu requirements.txt...
 echo       (Bao gom: FastAPI, Uvicorn, PyQt6, EdgeTTS, FFmpeg, yt-dlp...)
 echo.
 "%TARGET_PY%" -m pip install --upgrade pip --quiet
-%TARGET_PIP% install --prefer-binary -r "%~dp0requirements.txt"
+"%TARGET_PY%" -m pip install --prefer-binary -r "%~dp0requirements.txt"
 if %errorlevel% neq 0 (
     echo.
     echo [CANH BAO] Qua trinh tai thu vien bi loi hoac ket noi mang khong on dinh.

@@ -36,6 +36,14 @@ for name, mod in modules:
 
 if all_ok:
     try:
+        from check_http import check_http
+        check_http()
+    except Exception as exc:
+        print(f"[ERROR] HTTP runtime check failed: {exc}")
+        all_ok = False
+
+if all_ok:
+    try:
         from backend.knowledge_tm import knowledge_tm
         tm_stats = knowledge_tm.get_stats()
         tm_entries = int(tm_stats.get("total_entries") or 0)
@@ -50,7 +58,7 @@ if all_ok:
         all_ok = False
 
 if all_ok:
-    print(f"\n[XÁC NHẬN] Toàn bộ {len(modules)}/{len(modules)} Module & Kho Tri Thức đã sẵn sàng hoạt động hoàn hảo!")
+    print(f"[OK] {len(modules)}/{len(modules)} imports and HTTP runtime passed. --allow-empty-tm may allow a missing knowledge DB.")
     sys.exit(0)
 else:
     print("\n[CẢNH BÁO] Phát hiện module hoặc Kho Tri Thức chưa sẵn sàng. Vui lòng kiểm tra/tải lại.")
