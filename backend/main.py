@@ -30,7 +30,7 @@ from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc")
+app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
