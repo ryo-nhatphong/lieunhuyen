@@ -8,7 +8,8 @@ import re
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from backend.tab_context import ContextPool as ThreadPoolExecutor
+from backend import tab_context
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,6 +21,7 @@ from PIL import Image
 import requests
 
 from backend.config import DATA_DIR, PROJECTS_DIR
+PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 from backend import workspace_store as store
 from backend import publishing_service as publishing
 
@@ -52,7 +54,7 @@ def metadata(url):
                 'thumbnail_url': info.get('pic', ''), 'source_url': url}
     if yt_dlp is None:
         raise ValueError('Chưa cài yt-dlp')
-    cookie = DATA_DIR / 'cookies' / 'downloader.txt'
+    cookie = tab_context.storage_dir(DATA_DIR / 'cookies') / 'downloader.txt'
     opts = {'quiet': True, 'no_warnings': True, 'noplaylist': True, 'skip_download': True}
     if cookie.exists():
         opts['cookiefile'] = str(cookie)
@@ -99,6 +101,8 @@ def execute(jid):
         payload = j['payload']
         if j['kind'] == 'download':
             run_download(jid, payload)
+        elif j['kind'] == 'merge':
+            run_merge(jid, payload['project_ids'], payload.get('name', ''))
         elif j['kind'] == 'publish':
             run_publish(jid, payload)
     except InterruptedError as exc:
@@ -108,6 +112,9 @@ def execute(jid):
         message = 'Lỗi kết nối mạng. Thử tiếp tục.' if isinstance(exc, requests.RequestException) else str(exc)
         store.update_task(jid, status='failed', error=message[:800])
     finally:
+        latest = store.get_task(jid)
+        if latest.get('cancel'):
+            store.update_task(jid, status='cancelled')
         with store.LOCK:
             ACTIVE.discard(jid)
 
@@ -117,12 +124,14 @@ def enqueue(jid):
             raise HTTPException(409, 'Tác vụ đang chạy')
         ACTIVE.add(jid)
         store.update_task(jid, status='queued', cancel=False)
-        pool = DOWNLOAD_POOL if store.get_task(jid)['kind'] == 'download' else UPLOAD_POOL
+        pool = DOWNLOAD_POOL if store.get_task(jid)['kind'] in ('download', 'merge') else UPLOAD_POOL
         pool.submit(execute, jid)
 
 def run_download(jid, payload):
     main = main_module()
-    results = list(store.get_task(jid).get('project_ids', []))
+    job = store.get_task(jid)
+    results = list(job.get('source_project_ids', job.get('project_ids', [])))
+    url_projects = dict(job.get('url_projects', {}))
     errors = []
     urls = payload['urls']
     completed = list(store.get_task(jid).get('completed_urls', []))
@@ -155,11 +164,56 @@ def run_download(jid, payload):
                 except Exception:
                     errors.append('Video đã tải; chưa lấy được thumbnail/nội dung cho ' + pid + '. Có thể lấy lại tại Tab 3.')
             completed.append(url)
-            store.update_task(jid, project_ids=results, completed_urls=completed)
+            url_projects[url] = [p['id'] for p in projects]
+            store.update_task(jid, project_ids=results, completed_urls=completed, url_projects=url_projects)
         except Exception as exc:
             errors.append(f'{url}: {str(exc)[:200]}')
+    if payload.get('merge_episodes'):
+        if any(url not in completed for url in urls):
+            errors.append('Chưa gộp: còn video tải lỗi. Bấm Tiếp tục để tải phần thiếu rồi gộp đủ danh sách.')
+        else:
+            ordered = [pid for url in urls for pid in url_projects.get(url, [])]
+            store.update_task(jid, source_project_ids=ordered)
+            run_merge(jid, ordered)
+            results = store.get_task(jid)['project_ids']
     store.update_task(jid, status='completed' if not errors else 'partial', percent=100,
                       project_ids=results, warnings=errors, detail='Tải hoàn tất' if not errors else 'Có mục cần kiểm tra')
+
+
+def merge_source(pid):
+    folder = store.project_dir(pid).resolve()
+    project = store.read_json(folder / 'project.json')
+    path = (folder / project.get('video_file', '__missing__')).resolve()
+    if not path.is_relative_to(folder) or not path.is_file() or not path.stat().st_size:
+        raise HTTPException(400, 'Video nguồn không hợp lệ: ' + pid)
+    return path
+
+
+def run_merge(jid, project_ids, name=''):
+    from backend.video_merge import merge_videos
+    if len(project_ids) < 2 or len(set(project_ids)) != len(project_ids):
+        raise ValueError('Cần ít nhất 2 video khác nhau để gộp.')
+    main = main_module()
+    paths = [merge_source(pid) for pid in project_ids]
+    merged_id = 'merge-' + jid[:16]
+    folder = PROJECTS_DIR / merged_id
+    output = folder / 'source_video.mp4'
+    cancelled = lambda: store.get_task(jid).get('cancel', False)
+    if cancelled():
+        raise InterruptedError('Đã dừng gộp video.')
+    # Reuse an atomic MP4 if the app stopped just before saving its project record.
+    if not output.exists():
+        merge_videos(paths, output, cancelled,
+                     lambda detail: store.update_task(jid, detail=detail, percent=95))
+    if cancelled():
+        raise InterruptedError('Đã dừng gộp video.')
+    if not (folder / 'project.json').exists():
+        dims = main.get_video_dimensions(output)
+        project = main._build_project_dict(merged_id, name.strip() or f'Video gộp ({len(paths)} tập)',
+                                          output.name, dims, [], extra={'merged_from': project_ids})
+        main.save_project(merged_id, project)
+    store.update_task(jid, status='completed', percent=100, project_ids=[merged_id],
+                      source_project_ids=project_ids, detail=f'Đã gộp {len(paths)} video; giữ nguyên các video nguồn.')
 
 def resolve_video(pid, export_id):
     folder = store.project_dir(pid)
@@ -181,7 +235,9 @@ def public_job(j):
     out['project_id'] = payload.get('project_id')
     out['platform'] = payload.get('platform')
     out['auto_handoff'] = payload.get('auto_handoff', False)
-    if j['kind'] == 'download' and j['status'] == 'running':
+    if payload.get('merge_episodes') and j.get('project_ids') != ['merge-' + j['id'][:16]]:
+        out['auto_handoff'] = False
+    if j['kind'] == 'download' and j['status'] == 'running' and not j.get('source_project_ids'):
         live = main_module().PROJECT_JOBS.get('global_import', {})
         out['detail'] = live.get('detail', out.get('detail', ''))
     return out
@@ -195,7 +251,7 @@ def projects():
     items = []
     for f in PROJECTS_DIR.glob('*/project.json'):
         p = store.read_json(f)
-        e = store.editorial(p['id'])
+        e = store.read_json(f.parent / 'editorial.json', {})
         items.append({'id': p['id'], 'name': p.get('name', p['id']), 'source_url': p.get('source_url', ''),
                       'has_video': bool(p.get('video_file')) and (f.parent / p['video_file']).is_file(),
                       'exports': p.get('exports', []), 'editorial_ready': e.get('approved_revision') is not None,
@@ -209,18 +265,56 @@ class DownloadInput(BaseModel):
     metadata_only: bool = False
     auto_handoff: bool = True
     allow_duplicate: bool = False
+    merge_episodes: bool = False
+
+
+class MergeInput(BaseModel):
+    project_ids: list[str] = Field(min_length=2, max_length=200)
+    name: str = Field(default='', max_length=200)
+    auto_handoff: bool = False
+
+
+@router.post('/merge')
+def merge_projects(payload: MergeInput):
+    if len(set(payload.project_ids)) != len(payload.project_ids):
+        raise HTTPException(400, 'Không chọn trùng video.')
+    for pid in payload.project_ids:
+        merge_source(pid)
+    j = store.create_task('merge', payload.model_dump())
+    enqueue(j['id'])
+    return public_job(j)
 
 @router.post('/download')
 def download(payload: DownloadInput):
+    if payload.merge_episodes and payload.metadata_only:
+        raise HTTPException(400, 'Không thể gộp khi chỉ tải thumbnail và thông tin.')
     values = payload.model_dump()
     from backend.media_downloader import normalize_input_url
     values['urls'] = list(dict.fromkeys(normalize_input_url(u.strip()) for u in payload.urls if u.strip()))
     if not values['urls'] or any(urlparse(u).scheme not in ('http', 'https') for u in values['urls']):
         raise HTTPException(400, 'Link tải không hợp lệ')
+    from backend.bilibili_service import bili_svc
+    expanded = []
+    for url in values['urls']:
+        if bili_svc.is_space_list_url(url):
+            try:
+                items = bili_svc.probe_space_list(url, max_items=200)
+            except Exception as exc:
+                raise HTTPException(400, str(exc)) from exc
+            if not items:
+                raise HTTPException(400, 'Danh sách Bilibili không có video khả dụng.')
+            expanded.extend(item['url'] for item in items)
+        else:
+            expanded.append(url)
+    values['urls'] = list(dict.fromkeys(expanded))
+    if len(values['urls']) > 200:
+        raise HTTPException(400, 'Mỗi lượt tải tối đa 200 video. Hãy chia nhỏ danh sách.')
+    if payload.merge_episodes and len(values['urls']) < 2:
+        raise HTTPException(400, 'Chọn ít nhất 2 video để gộp.')
     with store.LOCK:
         if not payload.allow_duplicate:
             existing = {p['source_url'] for p in projects() if p['has_video']}
-            pending = {u for j in store.task_list() if j['kind'] == 'download' and j['status'] in ('queued', 'running') for u in j['payload']['urls']}
+            pending = {u for j in store.task_list() if j.get('tab_id') == tab_context.current_id() and j['kind'] == 'download' and j['status'] in ('queued', 'running') for u in j['payload']['urls']}
             duplicates = existing.union(pending).intersection(values['urls'])
             if duplicates:
                 raise HTTPException(409, 'Link đã tải/đang chờ. Bật cho phép tải lại nếu cần: ' + ', '.join(duplicates))
@@ -230,19 +324,25 @@ def download(payload: DownloadInput):
 
 @router.get('/jobs')
 def jobs():
-    return [public_job(j) for j in store.task_list()]
+    return [public_job(j) for j in store.task_list() if j.get('tab_id') == tab_context.current_id()]
 
 @router.post('/jobs/{jid}/cancel')
 def cancel(jid: str):
     j = store.get_task(jid)
+    if j.get('tab_id') != tab_context.current_id():
+        raise HTTPException(404, 'Tác vụ không thuộc tab này')
     if j['status'] not in ('queued', 'running'):
         raise HTTPException(409, 'Tác vụ không đang chạy')
     store.update_task(jid, cancel=True)
+    if j['kind'] == 'download':
+        main_module().cancel_project_job('global_import')
     return {'ok': True, 'detail': 'Sẽ dừng sau phần dữ liệu đang xử lý.'}
 
 @router.post('/jobs/{jid}/retry')
 def retry(jid: str):
     j = store.get_task(jid)
+    if j.get('tab_id') != tab_context.current_id():
+        raise HTTPException(404, 'Tác vụ không thuộc tab này')
     if j['status'] not in ('failed', 'interrupted', 'partial', 'cancelled'):
         raise HTTPException(409, 'Không thể tiếp tục tác vụ này')
     enqueue(jid)
@@ -413,7 +513,7 @@ def cookies(payload: CookiesInput):
     names = {'bilibili': 'bilibili.txt', 'generic': 'downloader.txt'}
     if payload.platform not in names:
         raise HTTPException(400, 'Nền tảng không hợp lệ')
-    folder = DATA_DIR / 'cookies'
+    folder = tab_context.storage_dir(DATA_DIR / 'cookies')
     folder.mkdir(exist_ok=True)
     (folder / names[payload.platform]).write_text(payload.content, encoding='utf-8')
     return {'ok': True}

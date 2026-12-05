@@ -19,6 +19,9 @@ from pydantic import BaseModel
 from backend.bilibili_service import bili_svc
 from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
+from backend import tab_context, cancellation
+from backend.capcut_service import generate_tts_cancellable
+PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
 from backend.hardsub_detector import detect_hardsub_region
@@ -30,7 +33,7 @@ from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc")
+app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -72,7 +75,7 @@ async def enforce_knowledge_db_gate(request: Request, call_next):
 
 @app.middleware("http")
 async def workspace_local_access(request: Request, call_next):
-    if request.url.path.startswith('/api/workspace'):
+    if request.url.path.startswith(('/api/workspace', '/api/tabs')):
         from urllib.parse import urlparse
         host = request.url.hostname
         origin = request.headers.get('origin')
@@ -86,31 +89,40 @@ capcut_svc = CapCutService()
 gemini_svc = GeminiService()
 
 SETTINGS_FILE = DATA_DIR / "settings.json"
-PROJECT_JOBS: Dict[str, Dict[str, Any]] = {}
+PROJECT_JOBS = tab_context.JobMap()
 
 
 def _start_job(project_id: str, task_type: str, title: str, total_items: int = 100) -> None:
-    PROJECT_JOBS[project_id] = {
-        "active": True,
-        "task_type": task_type,
-        "title": title,
-        "completed_items": 0,
-        "total_items": max(1, total_items),
-        "percent": 0.0,
-        "detail": title,
-        "started_at": time.time(),
-        "eta_sec": None,
-        "cancel_requested": False,
-        "quota_paused": False,
-        "quota_reset_seconds": 0,
-        "quota_message": "",
-    }
+    with tab_context.LOCK:
+        existing = PROJECT_JOBS.get(project_id)
+        if existing and existing.get("active"):
+            raise HTTPException(409, "Dự án này đang có tác vụ. Hãy hủy hoặc chờ tác vụ kết thúc.")
+        PROJECT_JOBS[project_id] = {
+            "active": True,
+            "task_type": task_type,
+            "title": title,
+            "completed_items": 0,
+            "total_items": max(1, total_items),
+            "percent": 0.0,
+            "detail": title,
+            "started_at": time.time(),
+            "eta_sec": None,
+            "cancel_requested": False,
+            "quota_paused": False,
+            "quota_reset_seconds": 0,
+            "quota_message": "",
+        }
+
+    owned_job = PROJECT_JOBS[project_id]
+    cancellation.CHECK.set(lambda: bool(owned_job.get("cancel_requested")))
 
 
 def _update_job(project_id: str, completed: int, total: int, detail: str) -> None:
     job = PROJECT_JOBS.get(project_id)
     if not job:
         return
+    if job.get("cancel_requested"):
+        raise cancellation.TaskCancelled("Tác vụ đã được dừng bởi workspace sở hữu")
     tot = max(1, total)
     comp = max(0, min(tot, completed))
     pct = round((comp / tot) * 100.0, 1)
@@ -132,7 +144,10 @@ def _finish_job(project_id: str, extra: Optional[Dict[str, Any]] = None) -> None
     if not job:
         return
     job["active"] = False
-    job["percent"] = 100.0 if not (extra and extra.get("quota_paused")) else job.get("percent", 0.0)
+    job["cancelled"] = bool(job.get("cancel_requested"))
+    job["status"] = "cancelled" if job["cancelled"] else "completed"
+    if job["cancelled"]: job["detail"] = "Đã hủy tác vụ."
+    job["percent"] = 100.0 if not job["cancelled"] and not (extra and extra.get("quota_paused")) else job.get("percent", 0.0)
     if extra:
         job.update(extra)
 
@@ -157,13 +172,14 @@ def load_settings() -> Dict[str, Any]:
                 defaults.update(loaded)
         except Exception:
             pass
-    return defaults
+    return tab_context.settings(defaults)
 
 
 def save_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     merged = load_settings()
     merged.update(data)
-    SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not tab_context.save_settings(merged):
+        SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
     return merged
 
 
@@ -180,6 +196,7 @@ _PROJECT_SAVE_LOCK = threading.Lock()
 
 
 def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    tab_context.check_open()
     proj_dir = PROJECTS_DIR / project_id
     proj_dir.mkdir(parents=True, exist_ok=True)
     data["updated_at"] = int(time.time())
@@ -317,7 +334,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -814,9 +831,11 @@ def probe_media_urls(payload: MediaProbePayload) -> Dict[str, Any]:
 
 @app.post("/api/downloader/import")
 def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
-    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from concurrent.futures import as_completed
+    from backend.tab_context import ContextPool as ThreadPoolExecutor
 
-    target_urls = [u.strip() for u in (payload.urls or []) if u and u.strip()]
+    from backend.media_downloader import normalize_input_url
+    target_urls = [normalize_input_url(u) for u in (payload.urls or []) if u and u.strip()]
     if not target_urls and payload.raw_input:
         target_urls = parse_input_urls(payload.raw_input)
     if not target_urls:
@@ -830,6 +849,7 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
         "list=" in target_urls[0]
         or "/playlist" in target_urls[0]
         or "/collection" in target_urls[0]
+        or bili_svc.is_space_list_url(target_urls[0])
         or (
             hongguo_svc.is_hongguo_input(target_urls[0])
             and not hongguo_svc.parse_episode_url(target_urls[0])
@@ -841,8 +861,12 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                 max_playlist_items=200,
             )
             expanded_urls = [it["url"] for it in (probed.get("items") or []) if it.get("url")]
-        except Exception:
+        except Exception as exc:
+            if bili_svc.is_space_list_url(target_urls[0]):
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             expanded_urls = target_urls
+        if not expanded_urls and bili_svc.is_space_list_url(target_urls[0]):
+            raise HTTPException(status_code=400, detail="Danh sách Bilibili không có video khả dụng.")
     if not expanded_urls:
         expanded_urls = target_urls
 
@@ -1261,6 +1285,7 @@ def cancel_project_job(project_id: str) -> Dict[str, Any]:
     job = PROJECT_JOBS.get(project_id)
     if job:
         job["cancel_requested"] = True
+        job["status"] = "cancelling"
         job["detail"] = "⏹ Đang tạm dừng và lưu Checkpoint..."
     return {"ok": True}
 
@@ -1664,7 +1689,8 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
 
 @app.post("/api/projects/{project_id}/tts-batch")
 def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str, Any]:
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, wait
+    from backend.tab_context import ContextPool as ThreadPoolExecutor
 
     proj = load_project(project_id)
     proj_dir = PROJECTS_DIR / project_id
@@ -1754,7 +1780,9 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     def _run_one_tts(task_tuple):
         idx, c, text_to_speak, voice, out_path, rel_file, slot_ms = task_tuple
         try:
-            res = capcut_svc.generate_tts_file(
+            cancellation.check_cancelled()
+            res = generate_tts_cancellable(
+                cancel_check=lambda: _is_job_cancelled(project_id),
                 text=text_to_speak,
                 voice_type=voice,
                 output_path=out_path,
@@ -1763,6 +1791,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 max_speed=1.38,
                 hard_limit_slot=False,
             )
+            cancellation.check_cancelled()
             old_file = c.get("tts_file")
             if old_file and old_file != rel_file and (proj_dir / old_file).exists():
                 try:
@@ -1779,6 +1808,9 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             engine = res.get("engine", "capcut-tts-api")
             c["tts_engine"] = engine
             return ("fallback" if "edge-tts" in str(engine) else "ok")
+        except cancellation.TaskCancelled:
+            out_path.unlink(missing_ok=True)
+            return "cancelled"
         except Exception as err:
             import logging
             logging.error(f"[TTS Error] Không thể tạo audio cho câu #{c.get('index')}: {err}")
@@ -1798,7 +1830,11 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                     in_flight.add(pool.submit(_run_one_tts, next(task_iter)))
 
                 while in_flight:
-                    done_futs, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+                    if _is_job_cancelled(project_id):
+                        for future in in_flight: future.cancel()
+                        break
+                    done_futs, in_flight = wait(in_flight, timeout=.15, return_when=FIRST_COMPLETED)
+                    if not done_futs: continue
                     for fut in done_futs:
                         status = fut.result()
                         done_count += 1
@@ -1842,10 +1878,12 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             except Exception as ov_exc:
                 print(f"[TTSBatch] Bỏ qua lỗi auto fix-overlaps: {ov_exc}")
 
-        save_project(project_id, proj)
+        if not (tab_context.CURRENT.get() or {}).get("closed"):
+            save_project(project_id, proj)
         _finish_job(project_id)
         return {
             "project": proj,
+            "cancelled": _is_job_cancelled(project_id),
             "generated_count": generated_count,
             "failed_count": failed_count,
             "fallback_count": fallback_count,
@@ -1853,6 +1891,11 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             "untranslated_skipped": untranslated_skipped,
             "overlaps_fixed_count": overlaps_fixed_count,
         }
+    except cancellation.TaskCancelled:
+        if not (tab_context.CURRENT.get() or {}).get("closed"):
+            save_project(project_id, proj)
+        _finish_job(project_id)
+        return {"project": proj, "cancelled": True, "generated_count": generated_count}
     except Exception as exc:
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=f"Lỗi tạo TTS hàng loạt: {exc}") from exc
@@ -1957,7 +2000,8 @@ def _fix_tts_overlaps_inplace(project_id: str, proj: Dict[str, Any]) -> int:
         if not text_to_speak:
             continue
         try:
-            res = capcut_svc.generate_tts_file(
+            res = generate_tts_cancellable(
+                cancel_check=lambda: _is_job_cancelled(project_id),
                 text=text_to_speak,
                 voice_type=c.get("voice_type") or voice,
                 output_path=out_path,
@@ -2166,6 +2210,9 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
         save_project(project_id, proj)
         _finish_job(project_id)
         return {"project": proj, "export": export_record}
+    except cancellation.TaskCancelled:
+        _finish_job(project_id)
+        return {"project": proj, "cancelled": True}
     except Exception as exc:
         _finish_job(project_id)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -2178,4 +2225,5 @@ app.on_event("startup")(recover_tasks)
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_DIR.mkdir(parents=True, exist_ok=True)
+tab_context.install(app)
 app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")

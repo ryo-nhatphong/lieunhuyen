@@ -95,6 +95,7 @@ def run():
             for mode in ('download','translate','editor','publish'):
                 view.resize(1500,1100)
                 route = '/?project=test-ui' if mode=='translate' else f'/workspace.html?view={mode}&project=test-ui'
+                route += ('&' if '?' in route else '?') + 'embedded=1'
                 view.setUrl(QUrl(f'http://127.0.0.1:{port}'+route))
                 if mode=='translate':
                     eventually(view,"Boolean(typeof state!=='undefined' && state.project?.id==='test-ui')")

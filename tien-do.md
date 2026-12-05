@@ -1,9 +1,9 @@
 # BÁO CÁO TIẾN ĐỘ & NHẬT KÝ NÂNG CẤP DỰ ÁN CINEWEAVE STUDIO
 
-> **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`  
-> **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)  
-> **Phiên bản hiện tại:** `v2.1`  
-> **Cập nhật lần cuối:** 2026-12-03  
+> **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
+> **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
+> **Phiên bản hiện tại:** `v3.1`
+> **Cập nhật lần cuối:** 2026-12-05
 > **Trạng thái:** Hoàn tất nâng cấp v2.1 (Tự nhận diện Hardsub thuần FFmpeg+NumPy & căn đồng bộ Blur + Phụ đề, Cổng Chặn Cứng Kho Tri Thức 3 tầng & Đồng bộ Knowledge Pack theo Rule 17).
 
 ---
@@ -120,3 +120,11 @@
 1. **Đóng gói bộ cài đặt / Runtime di động tự giải nén:** Tạo script tự động tải gói `runtime-portable.zip` khi người dùng chạy lần đầu trên máy trắng.
 2. **Hỗ trợ thêm các model TTS phụ trợ:** Mở rộng kết nối các engine TTS chất lượng cao khác ngoài CapCut và Edge TTS.
 3. **Kiểm thử quy trình xuất video toàn diện:** Đảm bảo xuất video MP4 với phụ đề hardsub và thuyết minh đa kênh hoạt động ổn định trên các cấu hình máy khác nhau.
+
+## 2026-12-05 — v3.1
+
+- Một cửa sổ ứng dụng, nhiều workspace tab; state và tác vụ độc lập theo tabId.
+- Chuyển tab giữ tác vụ; đóng tab chỉ hủy tác vụ của tab đó.
+- Sửa Cancel lồng tiếng và xuất video: dừng worker/FFmpeg đang chạy, bỏ câu chờ, không báo hoàn tất giả.
+- Giữ các cải tiến Bilibili/Gemini và ghép video; khóa bộ thư viện Windows/Python 3.13 đã kiểm tra.
+- Phát hành nhánh/tag v3.1 độc lập, không thay đổi các bản cũ; đồng bộ kho tri thức cùng lượt.

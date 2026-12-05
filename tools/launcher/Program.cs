@@ -7,8 +7,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("CineWeave Studio")]
 [assembly: AssemblyDescription("Local video translation and publishing workspace launcher")]
 [assembly: AssemblyProduct("CineWeave Studio")]
-[assembly: AssemblyVersion("3.0.0.0")]
-[assembly: AssemblyFileVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyFileVersion("3.1.0.0")]
 
 internal static class Program {
     [STAThread]

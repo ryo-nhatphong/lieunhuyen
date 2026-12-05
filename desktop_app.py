@@ -8,6 +8,7 @@ native file download support — completely independent of any web browser.
 from __future__ import annotations
 
 import os
+import json
 import socket
 import subprocess
 import sys
@@ -62,7 +63,8 @@ def _start_backend_server() -> None:
 
 def launch_qt_desktop(on_ready=None) -> int:
     from PyQt6.QtCore import QObject, QUrl, QTimer, pyqtSignal
-    from PyQt6.QtGui import QColor, QIcon, QDesktopServices
+    from PyQt6.QtGui import QColor, QIcon
+    from PyQt6.QtNetwork import QLocalServer, QLocalSocket
     from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineProfile, QWebEnginePage, QWebEngineSettings
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow
@@ -71,6 +73,22 @@ def launch_qt_desktop(on_ready=None) -> int:
     qt_app.setApplicationName("CineWeave Studio")
     if ICON_PATH.exists():
         qt_app.setWindowIcon(QIcon(str(ICON_PATH)))
+
+    # A second invocation forwards intent, then exits before constructing a window.
+    instance_name = 'CineWeave-' + __import__('hashlib').sha256((str(BASE_DIR) + APP_URL).encode()).hexdigest()[:16]
+    selected = sys.argv[1] if len(sys.argv) > 1 else 'download'
+    if selected not in ('download', 'translate', 'editor', 'publish'): selected = 'download'
+    peer = QLocalSocket()
+    peer.connectToServer(instance_name)
+    if peer.waitForConnected(500):
+        peer.write(selected.encode())
+        peer.waitForBytesWritten(1000)
+        peer.disconnectFromServer()
+        return 0
+    instance = QLocalServer()
+    if not instance.listen(instance_name):
+        # Do not risk a second UI when another launch won the race.
+        return 1
 
     win = QMainWindow()
     win.setWindowTitle("CineWeave Studio — Dịch & Lồng Tiếng Phim Chuyên Nghiệp (Standalone Desktop)")
@@ -82,8 +100,9 @@ def launch_qt_desktop(on_ready=None) -> int:
 
     class LocalPage(QWebEnginePage):
         def acceptNavigationRequest(self, url, navigation_type, is_main_frame):
-            if is_main_frame and url.scheme() in ('http', 'https') and url.host() not in ('127.0.0.1', 'localhost'):
-                QDesktopServices.openUrl(url)
+            if url.scheme() in ('http', 'https') and url.host() not in ('127.0.0.1', 'localhost'):
+                if is_main_frame:
+                    self.runJavaScript('window.cineShell?.external(' + json.dumps(url.toString()) + ')')
                 return False
             return super().acceptNavigationRequest(url, navigation_type, is_main_frame)
 
@@ -91,18 +110,10 @@ def launch_qt_desktop(on_ready=None) -> int:
         def __init__(self, parent=None):
             super().__init__(parent)
             self.setPage(LocalPage(self))
-            self.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, True)
+            self.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanOpenWindows, False)
 
         def createWindow(self, window_type):
-            child = QMainWindow()
-            child.resize(1480, 940)
-            child.setWindowIcon(QIcon(str(ICON_PATH)))
-            child_view = WorkspaceView(child)
-            child_view.titleChanged.connect(child.setWindowTitle)
-            child.setCentralWidget(child_view)
-            windows.append(child)
-            child_view.urlChanged.connect(lambda url: child.show() if url.host() in ('127.0.0.1', 'localhost') else None)
-            return child_view
+            return None
 
     view = WorkspaceView(win)
     view.titleChanged.connect(win.setWindowTitle)
@@ -162,9 +173,21 @@ def launch_qt_desktop(on_ready=None) -> int:
     except Exception:
         pass
 
-    selected = sys.argv[1] if len(sys.argv) > 1 else 'download'
-    route = '/' if selected == 'translate' else '/workspace.html?view=' + (selected if selected in ('download', 'editor', 'publish') else 'download')
-    view.setUrl(QUrl(APP_URL + route))
+    view.setUrl(QUrl(APP_URL + '/tabs.html?view=' + selected))
+    sockets = []
+    def receive_intent():
+        connection = instance.nextPendingConnection()
+        sockets.append(connection)
+        def read_intent():
+            mode = bytes(connection.readAll()).decode('utf-8', errors='replace')
+            if mode in ('download', 'translate', 'editor', 'publish'):
+                view.page().runJavaScript('window.cineShell?.openView(window.workspaces.activeTabId,' + json.dumps(mode) + ')')
+                win.showNormal(); win.raise_(); win.activateWindow()
+            connection.disconnectFromServer()
+        connection.readyRead.connect(read_intent)
+        connection.disconnected.connect(lambda: sockets.remove(connection) if connection in sockets else None)
+        if connection.bytesAvailable(): read_intent()
+    instance.newConnection.connect(receive_intent)
     win.setCentralWidget(view)
     win.show()
     if on_ready is not None:

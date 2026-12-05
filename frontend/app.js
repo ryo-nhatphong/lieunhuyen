@@ -1,6 +1,6 @@
 /* CineWeave Studio — Frontend Controller (Minimalist Adobe Workspace + CapCut Multi-Track Timeline) */
 
-const state = {
+const state = Object.assign(window.CineWorkspaceState || {}, {
   projects: [],
   project: null,
   voices: [],
@@ -23,7 +23,7 @@ const state = {
   quotaRemainSec: 0,
   lastSavedExportPath: "",
   workspace: "translate",
-};
+});
 
 // DOM Elements
 const el = (id) => document.getElementById(id);
@@ -46,6 +46,7 @@ function showToast(msg, isError = false) {
 function startProgressPolling(projectId, initialTitle = "Đang xử lý tác vụ...") {
   stopProgressPolling(true);
   state.activeJobProjectId = projectId;
+  state.jobCancelled = false;
   state.progressStartTime = Date.now();
   const isDlModal = projectId === "global_import" && Boolean(el("dlModalProgressWrap"));
   const wrap = el("taskProgressWrap");
@@ -74,7 +75,11 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
       const res = await fetch(`/api/projects/${projectId}/progress`);
       if (!res.ok) return;
       const job = await res.json();
-      if (!job || job.active === false) return;
+      if (!job) return;
+      if (job.active === false) {
+        if (job.cancelled) { state.jobCancelled = true; stopProgressPolling(true); showToast('⏹ Tác vụ đã dừng.'); }
+        return;
+      }
 
       const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
       const pctLabel = `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`;
@@ -116,6 +121,7 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
 }
 
 function stopProgressPolling(hideImmediate = true) {
+  hideImmediate = hideImmediate || Boolean(state.jobCancelled);
   if (state.progressTimer) {
     clearInterval(state.progressTimer);
     state.progressTimer = null;
@@ -328,6 +334,16 @@ function scheduleSaveProject() {
   }, 450);
 }
 
+window.cinePrepareClose = async () => {
+  clearTimeout(state.saveTimer);
+  if (!state.project) return;
+  const result = await fetch(`/api/projects/${state.project.id}`, {
+    method: 'PUT', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(state.project),
+  });
+  if (!result.ok) throw Error('Không lưu được timeline; workspace được giữ lại.');
+};
+
 // ---------------------------------------------------------------------------
 // INITIALIZATION
 // ---------------------------------------------------------------------------
@@ -436,6 +452,7 @@ function renderProjectSelector() {
 }
 
 async function loadProject(projectId) {
+  window.cineProject?.(projectId);
   const res = await fetch(`/api/projects/${projectId}`);
   const proj = await res.json();
   state.project = proj;
@@ -2567,8 +2584,11 @@ function setupTopbarActions() {
     el("btnCancelActiveJob").addEventListener("click", async () => {
       const targetJobId = state.activeJobProjectId || (state.project && state.project.id);
       if (!targetJobId) return;
-      await fetch(`/api/projects/${targetJobId}/cancel-job`, { method: "POST" });
-      showToast("⏹ Đã gửi lệnh dừng tác vụ & lưu an toàn!");
+      try {
+        const result = await fetch(`/api/projects/${targetJobId}/cancel-job`, { method: 'POST' });
+        if (!result.ok) throw Error('Không gửi được yêu cầu hủy.');
+        showToast('⏳ Đang dừng worker và FFmpeg…');
+      } catch (error) { showToast(error.message, true); }
     });
   }
 
@@ -2621,7 +2641,7 @@ function setupTopbarActions() {
   const triggerSrtDownload = () => {
     if (!state.project) return;
     const mode = el("exportSrtMode") ? el("exportSrtMode").value : "vi";
-    window.open(`/api/projects/${state.project.id}/export-srt?mode=${mode}`, "_blank");
+    cineOpen(`/api/projects/${state.project.id}/export-srt?mode=${mode}`, "_blank");
   };
 
   if (el("btnDownloadSrt")) el("btnDownloadSrt").addEventListener("click", triggerSrtDownload);
@@ -2815,6 +2835,7 @@ function setupTopbarActions() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi tạo TTS hàng loạt");
+      if (data.cancelled) { state.jobCancelled=true;state.project=data.project;renderAllViews();showToast('⏹ Đã hủy lồng tiếng; giữ các câu hoàn thành.');return; }
       state.project = data.project;
       renderAllViews();
       const notes = [];
@@ -3182,7 +3203,7 @@ function setupTopbarActions() {
     const modal = el("bilibiliModal");
     if (modal) modal.classList.remove("active");
   };
-  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", () => window.open("/workspace.html?view=download", "_blank", "width=1480,height=940"));
+  if (el("btnOpenBiliModal")) el("btnOpenBiliModal").addEventListener("click", () => cineOpen("/workspace.html?view=download", "_blank", "width=1480,height=940"));
   if (el("btnCloseBiliModal")) el("btnCloseBiliModal").addEventListener("click", closeBiliModal);
   if (el("btnCancelBiliModal")) el("btnCancelBiliModal").addEventListener("click", closeBiliModal);
 
@@ -3413,6 +3434,7 @@ function setupTopbarActions() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi xuất video");
+      if (data.cancelled) { state.jobCancelled=true;showToast('⏹ Đã hủy xuất video; không tạo bản xuất hoàn tất.');return; }
       state.project = data.project;
       renderExportsList();
 

@@ -1,4 +1,6 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
+from backend.tab_context import ContextPool as ThreadPoolExecutor
+from backend import cancellation
 import shutil
 import subprocess
 import textwrap
@@ -21,7 +23,7 @@ def has_nvenc() -> bool:
     if _NVENC_AVAILABLE is not None:
         return _NVENC_AVAILABLE
     try:
-        proc = subprocess.run(
+        proc = cancellation.run(
             [FFMPEG_EXE, "-hide_banner", "-encoders"],
             capture_output=True,
             text=True,
@@ -30,6 +32,8 @@ def has_nvenc() -> bool:
             timeout=10,
         )
         _NVENC_AVAILABLE = proc.returncode == 0 and "h264_nvenc" in (proc.stdout or "")
+    except cancellation.TaskCancelled:
+        raise
     except Exception:
         _NVENC_AVAILABLE = False
     return _NVENC_AVAILABLE
@@ -64,6 +68,8 @@ def resolve_font(font_family: str, size: int) -> ImageFont.FreeTypeFont:
                 fnt = ImageFont.truetype(p, size=size)
                 _FONT_CACHE[cache_key] = fnt
                 return fnt
+            except cancellation.TaskCancelled:
+                raise
             except Exception:
                 continue
     fnt = ImageFont.load_default()
@@ -113,6 +119,8 @@ def _wrap_ass_lines(
         try:
             bbox = pil_font.getbbox(s)
             return float(bbox[2] - bbox[0])
+        except cancellation.TaskCancelled:
+            raise
         except Exception:
             return float(len(s)) * px_size * 0.56
 
@@ -193,6 +201,8 @@ def _estimate_ass_text_box(
         try:
             bbox = pil_font.getbbox(ln)
             w = float(bbox[2] - bbox[0])
+        except cancellation.TaskCancelled:
+            raise
         except Exception:
             w = float(len(ln)) * px_size * 0.56
         if letter_spacing and len(ln) > 1:
@@ -206,6 +216,8 @@ def _estimate_ass_text_box(
             try:
                 bbox = sec_font.getbbox(ln)
                 w = float(bbox[2] - bbox[0])
+            except cancellation.TaskCancelled:
+                raise
             except Exception:
                 w = float(len(ln)) * sec_px_size * 0.56
             if letter_spacing and len(ln) > 1:
@@ -544,7 +556,7 @@ def render_subtitle_card_png(
 def _video_has_audio_stream(video_path: Path) -> bool:
     """Return True if the source video container has at least one audio stream."""
     try:
-        proc = subprocess.run(
+        proc = cancellation.run(
             [FFMPEG_EXE, "-i", str(video_path)],
             capture_output=True,
             text=True,
@@ -553,6 +565,8 @@ def _video_has_audio_stream(video_path: Path) -> bool:
             timeout=15,
         )
         return "Audio:" in (proc.stderr or "")
+    except cancellation.TaskCancelled:
+        raise
     except Exception:
         return True
 
@@ -587,6 +601,8 @@ def _run_ffmpeg_with_progress(
                     stderr_chunks.append(err_line)
                     if len(stderr_chunks) > 80:
                         stderr_chunks.pop(0)
+            except cancellation.TaskCancelled:
+                raise
             except Exception:
                 pass
 
@@ -594,41 +610,32 @@ def _run_ffmpeg_with_progress(
     err_thread.start()
 
     assert proc.stdout is not None
-    cancelled = False
-    for line in proc.stdout:
-        if cancel_check and cancel_check():
-            cancelled = True
-            try:
-                proc.terminate()
-                proc.wait(timeout=4)
-            except Exception:
+    effective_check = cancel_check or cancellation.CHECK.get()
+    stopped, cancelled, monitor = cancellation.watchdog(proc, effective_check)
+    try:
+        for line in proc.stdout:
+            cancellation.check_cancelled(effective_check)
+            line = line.strip()
+            if line.startswith(('out_time_us=', 'out_time_ms=')):
                 try:
-                    proc.kill()
-                except Exception:
-                    pass
-            break
-        line = line.strip()
-        if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
-            try:
-                val_us = int(line.split("=", 1)[1])
-                cur_s = max(0.0, val_us / 1_000_000.0)
-                ratio = min(1.0, cur_s / max(0.5, total_dur_sec))
+                    cur_s = max(0.0, int(line.split('=', 1)[1]) / 1_000_000.0)
+                except ValueError:
+                    continue
+                ratio = min(1.0, cur_s / max(.5, total_dur_sec))
                 pct = min(99, base_pct + int(round(ratio * span_pct)))
                 if progress_callback:
-                    progress_callback(
-                        pct,
-                        100,
-                        f"{stage_label} ({cur_s:.1f}s / {total_dur_sec:.1f}s — {pct}%)",
-                    )
-            except Exception:
-                pass
-    err_thread.join(timeout=2.0)
-    stderr_out = "".join(stderr_chunks)
-    ret = proc.wait()
-    if cancelled:
-        raise RuntimeError("Đã hủy tác vụ xuất video theo yêu cầu người dùng.")
-    if ret != 0:
-        raise RuntimeError(f"Lỗi xuất video FFmpeg: {stderr_out[-600:]}")
+                    progress_callback(pct, 100, f'{stage_label} ({cur_s:.1f}s / {total_dur_sec:.1f}s - {pct}%)')
+        ret = proc.wait()
+        if cancelled.is_set(): raise cancellation.TaskCancelled('Đã hủy xuất video.')
+        cancellation.check_cancelled(effective_check)
+        if ret: raise RuntimeError('Lỗi xuất video FFmpeg: ' + ''.join(stderr_chunks)[-600:])
+    finally:
+        stopped.set()
+        cancellation.terminate_tree(proc)
+        monitor.join(timeout=6)
+        err_thread.join(timeout=2)
+        proc.stdout.close()
+        if proc.stderr: proc.stderr.close()
 
 
 def _merge_ducking_intervals(
@@ -673,7 +680,7 @@ def _decode_tts_pcm(tts_abs: Path, volume: float, playback_rate: float = 1.0) ->
             "pipe:1",
         ]
     )
-    res = subprocess.run(cmd, capture_output=True, timeout=30)
+    res = cancellation.run(cmd, capture_output=True, timeout=30)
     if res.returncode != 0 or not res.stdout:
         return np.empty(0, dtype=np.int32)
     samples = np.frombuffer(res.stdout, dtype=np.int16).astype(np.float32)
@@ -733,6 +740,7 @@ def _build_timeline_narration_track(
                 for tts_abs, sched_ms, vol, rel_rate in scheduled_items
             }
             for fut in as_completed(fut_map):
+                cancellation.check_cancelled()
                 sched_ms = fut_map[fut]
                 pcm = fut.result()
                 if pcm.size == 0:
@@ -747,17 +755,22 @@ def _build_timeline_narration_track(
         chunk_samples = 4_000_000
         with s16_pcm.open("wb") as out_f:
             for pos in range(0, total_samples, chunk_samples):
+                cancellation.check_cancelled()
                 sl = mix_buf[pos : min(total_samples, pos + chunk_samples)]
                 out_f.write(np.clip(sl, -32768, 32767).astype(np.int16).tobytes())
     finally:
         try:
             if getattr(mix_buf, "_mmap", None) is not None:
                 mix_buf._mmap.close()
+        except cancellation.TaskCancelled:
+            raise
         except Exception:
             pass
         del mix_buf
         try:
             mix_pcm.unlink(missing_ok=True)
+        except cancellation.TaskCancelled:
+            raise
         except Exception:
             pass
 
@@ -781,7 +794,7 @@ def _build_timeline_narration_track(
         "192k",
         str(out_master),
     ]
-    res = subprocess.run(enc_cmd, capture_output=True, text=True, timeout=300)
+    res = cancellation.run(enc_cmd, capture_output=True, text=True, timeout=300)
     s16_pcm.unlink(missing_ok=True)
     if res.returncode == 0 and out_master.exists():
         return out_master
@@ -814,6 +827,7 @@ def export_project_video(
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """Assemble MP4 and always clean up temporary render artifacts."""
+    cancel_token = cancellation.CHECK.set(cancel_check)
     trash_temp = Path("F:/Trash/Temp")
     temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}"
     if trash_temp.exists() or Path("F:/Trash").exists():
@@ -826,6 +840,7 @@ def export_project_video(
             temp_dir.mkdir(parents=True, exist_ok=True)
     else:
         temp_dir.mkdir(parents=True, exist_ok=True)
+    existed_before = output_mp4.exists()
     try:
         return _export_project_video_impl(
             project=project,
@@ -842,7 +857,11 @@ def export_project_video(
             progress_callback=progress_callback,
             cancel_check=cancel_check,
         )
+    except cancellation.TaskCancelled:
+        if not existed_before: output_mp4.unlink(missing_ok=True)
+        raise
     finally:
+        cancellation.CHECK.reset(cancel_token)
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -1023,7 +1042,7 @@ def _export_project_video_impl(
         "192k",
         str(mixed_audio_path),
     ]
-    audio_proc = subprocess.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
     has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
     if not has_mixed_audio and (has_tts or has_bgm):
         raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
@@ -1076,11 +1095,12 @@ def _export_project_video_impl(
             cancel_check=cancel_check,
         )
         saved_custom_path = None
+        cancellation.check_cancelled()
         if custom_output_path:
             dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if output_mp4.resolve() != dest.resolve():
-                shutil.copy2(output_mp4, dest)
+                cancellation.copy_file(output_mp4, dest)
             saved_custom_path = str(dest)
         if progress_callback:
             progress_callback(100, 100, "✅ Đã xuất xong video chất lượng gốc!")
@@ -1231,6 +1251,8 @@ def _export_project_video_impl(
                     span_pct=76,
                     cancel_check=cancel_check,
                 )
+            except cancellation.TaskCancelled:
+                raise
             except Exception as gpu_exc:
                 if cancel_check and cancel_check():
                     raise
@@ -1264,11 +1286,12 @@ def _export_project_video_impl(
             )
 
     saved_custom_path = None
+    cancellation.check_cancelled()
     if custom_output_path:
         dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
         if output_mp4.resolve() != dest.resolve():
-            shutil.copy2(output_mp4, dest)
+            cancellation.copy_file(output_mp4, dest)
         saved_custom_path = str(dest)
 
     if progress_callback:

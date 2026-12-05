@@ -82,6 +82,7 @@ class GeminiService:
         self.last_used_model = "gemini-3.5-flash"
         self._exhausted_until: Dict[Tuple[str, str], float] = {}
         self._no_thinking_cfg_models: set[str] = set()
+        self._thinking_stage: Dict[str, int] = {}
         self._dead_models: set[str] = set()
 
     def _pick_key(self, api_keys: List[str]) -> str:
@@ -149,41 +150,50 @@ class GeminiService:
                 gen_cfg: Dict[str, Any] = {"temperature": temperature}
                 if json_mode:
                     gen_cfg["responseMimeType"] = "application/json"
-                if candidate_model not in self._no_thinking_cfg_models:
+                think_stage = self._thinking_stage.get(candidate_model, 0)
+                if candidate_model in self._no_thinking_cfg_models:
+                    think_stage = 2
+                if think_stage == 0:
                     gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
+                elif think_stage == 1:
+                    gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
 
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": gen_cfg,
                 }
                 resp = None
-                for retry in range(2):
+                transient_retries = 0
+                for retry in range(4):
                     try:
                         resp = requests.post(
                             url,
                             headers={"x-goog-api-key": key},
-                            params={"key": key},
                             json=payload,
                             timeout=45,
                         )
                     except requests.RequestException as req_err:
-                        last_err = RuntimeError(f"Gemini ({candidate_model}) lỗi kết nối/timeout: {req_err}")
+                        last_err = RuntimeError(f"Gemini ({candidate_model}) lỗi kết nối/timeout: {type(req_err).__name__}")
                         resp = None
-                        if retry == 0:
+                        if transient_retries == 0:
+                            transient_retries += 1
                             time.sleep(1.0)
                             continue
                         self._exhausted_until[("*", candidate_model)] = time.time() + 600
                         break
                     if (
                         resp.status_code == 400
-                        and "thinking" in (resp.text or "").lower()
                         and "thinkingConfig" in gen_cfg
                     ):
-                        self._no_thinking_cfg_models.add(candidate_model)
-                        gen_cfg.pop("thinkingConfig", None)
+                        think_stage += 1
+                        if think_stage == 1:
+                            gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
+                        else:
+                            gen_cfg.pop("thinkingConfig", None)
                         payload["generationConfig"] = gen_cfg
                         continue
-                    if resp.status_code == 503 and retry == 0:
+                    if resp.status_code == 503 and transient_retries == 0:
+                        transient_retries += 1
                         last_err = RuntimeError(f"Gemini ({candidate_model}) HTTP 503")
                         time.sleep(1.5)
                         continue
@@ -223,6 +233,10 @@ class GeminiService:
                     last_err = RuntimeError(f"Gemini không trả về nội dung: {data}")
                     continue
                 text = candidates[0]["content"]["parts"][0]["text"]
+                # Cache only a configuration that actually succeeded, not arbitrary bad requests.
+                self._thinking_stage[candidate_model] = think_stage
+                if think_stage == 2:
+                    self._no_thinking_cfg_models.add(candidate_model)
                 self.last_used_model = candidate_model
                 return text
 

@@ -15,10 +15,12 @@ import time
 from urllib.parse import urlencode, urlparse, parse_qs
 import requests
 from backend.config import DATA_DIR
+from backend import tab_context
+from contextvars import copy_context
 
 ROOT = DATA_DIR / 'publishing'
 LOCK = threading.RLock()
-AUTH_STATUS = {'status': 'idle'}
+AUTH_STATUS = tab_context.AuthMap()
 
 class Blob(ctypes.Structure):
     _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_ubyte))]
@@ -39,13 +41,13 @@ def protect(data, decrypt=False):
 
 def read_secret(name):
     with LOCK:
-        p = ROOT / (name + '.bin')
+        p = tab_context.storage_dir(ROOT) / (name + '.bin')
         return json.loads(protect(p.read_bytes(), True)) if p.exists() else {}
 
 def save_secret(name, value):
     with LOCK:
-        ROOT.mkdir(parents=True, exist_ok=True)
-        p = ROOT / (name + '.bin')
+        tab_context.storage_dir(ROOT).mkdir(parents=True, exist_ok=True)
+        p = tab_context.storage_dir(ROOT) / (name + '.bin')
         tmp = p.with_suffix('.tmp')
         tmp.write_bytes(protect(json.dumps(value).encode()))
         os.replace(tmp, p)
@@ -116,13 +118,14 @@ def begin_youtube_auth():
         def wait():
             deadline = time.time() + 300
             try:
-                while AUTH_STATUS['status'] == 'waiting' and time.time() < deadline:
+                while AUTH_STATUS['status'] == 'waiting' and time.time() < deadline and not (tab_context.CURRENT.get() or {}).get('closed'):
                     server.handle_request()
                 if AUTH_STATUS['status'] == 'waiting':
                     AUTH_STATUS.update(status='error', error='Đăng nhập hết thời gian chờ.')
             finally:
                 server.server_close()
-        threading.Thread(target=wait, daemon=True).start()
+        ctx = copy_context()
+        threading.Thread(target=lambda: ctx.run(wait), daemon=True).start()
         return 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode({
             'client_id': cfg['client_id'], 'redirect_uri': redirect, 'response_type': 'code',
             'scope': 'https://www.googleapis.com/auth/youtube.upload', 'state': state,

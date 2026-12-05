@@ -11,12 +11,40 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.config import FFMPEG_EXE, VOICE_PREVIEW_DIR
 from capcut_tts_api import CapCutClient
 from capcut_tts_api.models import SubtitleResult, Utterance
+from backend import cancellation
+
+
+def generate_tts_cancellable(*, cancel_check, output_path, **values):
+    """Isolate blocking third-party HTTP/retry calls so Cancel really stops them."""
+    import json, os, sys
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cancellation.check_cancelled(cancel_check)
+    with tempfile.TemporaryDirectory(prefix='_tts_job_', dir=output_path.parent) as temp:
+        pending = Path(temp) / 'speech.mp3'
+        values['output_path'] = str(pending)
+        python = Path(sys.executable)
+        if python.name.lower() == 'pythonw.exe': python = python.with_name('python.exe')
+        result = cancellation.run([str(python), '-X', 'utf8', '-m', 'backend.tts_worker'],
+            cwd=str(Path(__file__).resolve().parents[1]), input=json.dumps(values),
+            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=360,
+            cancel_check=cancel_check)
+        cancellation.check_cancelled(cancel_check)
+        if result.returncode:
+            raise RuntimeError('TTS worker thất bại: ' + (result.stderr or '')[-400:])
+        line=next((line for line in reversed((result.stdout or '').splitlines()) if line.startswith('CINEWEAVE_TTS_RESULT=')), None)
+        if not line or not pending.is_file(): raise RuntimeError('TTS worker không trả audio hợp lệ')
+        info=json.loads(line.split('=',1)[1])
+        cancellation.check_cancelled(cancel_check)
+        os.replace(pending, output_path)
+        info['audio_path']=str(output_path)
+        return info
 
 
 def get_media_duration_ms(file_path: Path) -> int:
     """Measure media duration in milliseconds using FFmpeg."""
     try:
-        proc = subprocess.run(
+        proc = cancellation.run(
             [FFMPEG_EXE, "-i", str(file_path)],
             capture_output=True,
             text=True,
@@ -40,7 +68,7 @@ def get_video_dimensions(file_path: Path) -> Dict[str, Any]:
     info = {"width": 1080, "height": 1920, "fps": 30.0, "duration_ms": 10000}
     info["duration_ms"] = get_media_duration_ms(file_path) or 10000
     try:
-        proc = subprocess.run(
+        proc = cancellation.run(
             [FFMPEG_EXE, "-i", str(file_path)],
             capture_output=True,
             text=True,
@@ -90,7 +118,7 @@ def extract_audio_for_stt(
             str(out_mp3),
         ]
     )
-    subprocess.run(cmd, capture_output=True, check=True, timeout=300)
+    cancellation.run(cmd, capture_output=True, check=True, timeout=300)
     return out_mp3
 
 
@@ -114,7 +142,7 @@ def extract_audio_pitch_f0(audio_path: Path, start_ms: int, end_ms: int) -> floa
             "-vn", "-ar", "16000", "-ac", "1", "-f", "wav",
             str(out_wav)
         ]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
+        cancellation.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
         with wave.open(str(out_wav), "rb") as wf:
             samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32)
         try:
@@ -644,7 +672,7 @@ class CapCutService:
             "-vn",
             str(out_path),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        res = cancellation.run(cmd, capture_output=True, text=True, timeout=30)
         if res.returncode != 0:
             # Fallback without loudnorm if extreme audio length or edge case
             fb_filters = []
@@ -670,7 +698,7 @@ class CapCutService:
                 "-vn",
                 str(out_path),
             ]
-            subprocess.run(fb_cmd, capture_output=True, check=True, timeout=30)
+            cancellation.run(fb_cmd, capture_output=True, check=True, timeout=30)
 
     @staticmethod
     def _apply_atempo(in_path: Path, out_path: Path, speed: float) -> None:
@@ -686,7 +714,7 @@ class CapCutService:
             "-vn",
             str(out_path),
         ]
-        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+        cancellation.run(cmd, capture_output=True, check=True, timeout=30)
 
     @staticmethod
     def _run_edge_tts_fallback(text: str, voice: str, out_path: Path, rate_percent: int = 0) -> None:

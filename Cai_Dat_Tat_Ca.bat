@@ -30,7 +30,7 @@ echo.
 REM ----------------------------------------------------------------------
 REM 2. Do tim Python tren may tinh
 REM ----------------------------------------------------------------------
-echo [2/5] Do tim Python 3.10+ tren he thong...
+echo [2/5] Do tim Python 3.13 x64 tren he thong...
 set "BASE_PY="
 
 REM Uu tien 1: Runtime di dong noi bo neu co
@@ -51,8 +51,7 @@ for /f "delims=" %%I in ('where.exe python 2^>nul') do call :TRY_PY "%%I"
 if not defined BASE_PY (
     where.exe py >nul 2>nul
     if not errorlevel 1 (
-        py -3 --version >nul 2>nul
-        if not errorlevel 1 set "BASE_PY=py"
+        for /f "delims=" %%I in ('py -3.13 -c "import sys; print(sys.executable)" 2^>nul') do call :TRY_PY "%%I"
     )
 )
 
@@ -73,7 +72,7 @@ if not defined BASE_PY (
     echo.
     echo Huong dan cai dat Python:
     echo   1. Truy cap: https://www.python.org/downloads/
-    echo   2. Tai va cai dat Python 3.10 hoac 3.11 hoac 3.12
+    echo   2. Tai va cai dat Python 3.13 x64
     echo   3. QUAN TRONG: Nho tich chon vao muc "Add Python to PATH" luc cai dat!
     echo.
     pause
@@ -81,6 +80,12 @@ if not defined BASE_PY (
 )
 
 :PYTHON_FOUND
+"%BASE_PY%" -c "import sys,struct;sys.exit(0 if sys.version_info[:2]==(3,13) and struct.calcsize('P')==8 else 1)"
+if errorlevel 1 (
+    echo [LOI] Bo thu vien nay can Python 3.13 x64. Hay cai dung phien ban roi thu lai.
+    pause
+    exit /b 1
+)
 echo       -> [OK] Da phat hien Python: "%BASE_PY%"
 echo.
 
@@ -188,5 +193,5 @@ if defined BASE_PY exit /b 0
 set "CAND=%~1"
 if not exist "%CAND%" exit /b 0
 echo "%CAND%" | findstr /I "WindowsApps" >nul && exit /b 0
-"%CAND%" --version >nul 2>nul && set "BASE_PY=%CAND%"
+"%CAND%" -c "import sys,struct;sys.exit(0 if sys.version_info[:2]==(3,13) and struct.calcsize('P')==8 else 1)" >nul 2>nul && set "BASE_PY=%CAND%"
 exit /b 0

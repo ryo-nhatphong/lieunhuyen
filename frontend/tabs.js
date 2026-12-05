@@ -1,0 +1,85 @@
+'use strict';
+const workspaces = new TabStore();
+window.workspaces = workspaces;
+const labels = {download:'1 · Download',translate:'2 · Dịch video',editor:'3 · Biên tập',publish:'4 · Upload'};
+const byId = id => document.getElementById(id);
+let serial = 0;
+function persist(){
+ localStorage.setItem('cw-workspace-tabs',JSON.stringify({activeTabId:workspaces.activeTabId,tabs:Object.values(workspaces.tabs).map(t=>({tabId:t.tabId,title:t.title,project:t.project,mode:t.views.get(t.activeView)?.mode || 'download'}))}));
+}
+function report(error){byId('tabError').hidden=false;byId('tabError').textContent=error.message || String(error);}
+async function lifecycle(id, method){
+ const r=await fetch('/api/tabs/'+id,{method,headers:{'X-Cineweave':'workspace'}});
+ if(!r.ok)throw Error((await r.json()).detail || 'Không thể cập nhật workspace');
+}
+function renderTabs(){
+ byId('tabBar').replaceChildren();
+ for(const tab of Object.values(workspaces.tabs)){
+  const row=document.createElement('div');row.className='workspace-tab';row.setAttribute('role','tab');row.setAttribute('aria-selected',String(tab.tabId===workspaces.activeTabId));row.dataset.tabId=tab.tabId;
+  const title=document.createElement('button');title.className='label';title.textContent=tab.title;title.disabled=tab.closing;title.onclick=()=>activate(tab.tabId);
+  const close=document.createElement('button');close.className='close';close.textContent='×';close.setAttribute('aria-label','Đóng '+tab.title);close.disabled=tab.closing;close.onclick=()=>closeTab(tab.tabId).catch(report);
+  row.append(title,close);byId('tabBar').append(row);
+ }
+ for(const tab of Object.values(workspaces.tabs))for(const [key,pane] of tab.views) pane.frame.hidden=tab.tabId!==workspaces.activeTabId || key!==tab.activeView;
+ const active=workspaces.tabs[workspaces.activeTabId];
+ for(const b of byId('viewBar').children){b.disabled=!active || active.closing;b.classList.toggle('active',active?.views.get(active.activeView)?.mode===b.dataset.mode);}
+}
+function activate(id){workspaces.activate(id);renderTabs();persist();}
+async function createTab(mode='download',project='',restored=null){
+ const id=restored?.tabId || crypto.randomUUID();await lifecycle(id,'POST');
+ const tab=workspaces.create(id);tab.title='Workspace '+(++serial);tab.files=[];tab.timeline={};tab.project=project;
+ if(restored?.title)tab.title=restored.title;
+ openView(id,mode,project);return id;
+}
+function openView(id,mode,project){
+ const tab=workspaces.tabs[id];if(!tab || tab.closing)return;
+ if(!labels[mode])mode='download';
+ project=project || tab.project || '';if(project)tab.project=project;
+ const key=mode+':'+project;
+ if(!tab.views.has(key)){
+  const url=new URL(mode==='translate'?'/':'/workspace.html',location.origin);
+  url.searchParams.set('embedded','1');url.searchParams.set('tab_id',id);url.searchParams.set('view',mode);if(project)url.searchParams.set('project',project);
+  const frame=document.createElement('iframe');frame.title=tab.title+' — '+labels[mode];frame.dataset.tabId=id;frame.src=url.href;
+  frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals');
+  tab.views.set(key,{frame,mode,project,state:{}});byId('panes').append(frame);
+ }
+ tab.activeView=key;
+ // Background handoffs must never steal focus from another workspace.
+ renderTabs();
+ persist();
+}
+async function closeTab(id){
+ const tab=workspaces.tabs[id];if(!tab || tab.closing)return;
+ // Save every view before cancellation; failure keeps the workspace intact.
+ const closing=workspaces.close(id,async state=>{
+  for(const pane of state.views.values())await pane.frame.contentWindow.cinePrepareClose?.();
+  await lifecycle(id,'DELETE');
+  for(const pane of state.views.values()){pane.frame.contentWindow.cineDispose?.();pane.frame.remove();}
+  state.views.clear();state.tasks.clear();state.logs.length=0;
+ });renderTabs();
+ try{await closing;}finally{renderTabs();persist();}
+ if(!workspaces.activeTabId)await createTab();
+}
+function external(url){byId('externalUrl').value=url;byId('externalLink').showModal();}
+window.cineShell={createTab,activate,openView,closeTab,external};
+window.addEventListener('message',e=>{
+ if(e.origin!==location.origin)return;
+ const msg=e.data || {},tab=workspaces.tabs[msg.tabId];
+ if(!tab || tab.closing || ![...tab.views.values()].some(p=>p.frame.contentWindow===e.source))return;
+ if(msg.type==='open-view')openView(tab.tabId,msg.mode,msg.project);
+ if(msg.type==='external')external(msg.url);
+});
+for(const [mode,label] of Object.entries(labels)){const b=document.createElement('button');b.textContent=label;b.dataset.mode=mode;b.onclick=()=>openView(workspaces.activeTabId,mode);byId('viewBar').append(b);}
+byId('addTab').onclick=()=>createTab().catch(report);
+byId('copyUrl').onclick=()=>navigator.clipboard.writeText(byId('externalUrl').value).catch(report);
+byId('closeExternal').onclick=()=>byId('externalLink').close();
+document.addEventListener('keydown',e=>{if(e.ctrlKey && e.key==='t'){e.preventDefault();createTab().catch(report);}if(e.ctrlKey && e.key==='w'){e.preventDefault();closeTab(workspaces.activeTabId).catch(report);}});
+const initial=new URLSearchParams(location.search);
+(async()=>{
+ let saved;try{saved=JSON.parse(localStorage.getItem('cw-workspace-tabs') || 'null');}catch{}
+ for(const entry of saved?.tabs || []){
+  try{await createTab(entry.mode,entry.project,entry);}catch(error){report(error);}
+ }
+ if(workspaces.tabs[saved?.activeTabId])activate(saved.activeTabId);
+ if(!workspaces.activeTabId)await createTab(initial.get('view') || 'download',initial.get('project') || '');
+})().catch(report);

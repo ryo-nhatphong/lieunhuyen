@@ -2,9 +2,10 @@
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const mode = ['download','editor','publish'].includes(params.get('view')) ? params.get('view') : 'download';
-const titles = {download:['01 / DOWNLOAD','Tải video & thông tin','Một nguồn tải, chuyển tiếp sang Dịch video và Biên tập.'],editor:['03 / BIÊN TẬP','Thumbnail & nội dung','Giữ bản gốc. Dịch, chỉnh sửa và duyệt nội dung trước khi đăng.'],publish:['04 / XUẤT BẢN','Đăng video lên mạng','Ghép video từ Tab 2 với bản nội dung đã duyệt ở Tab 3.']};
+const titles = {download:['01 / DOWNLOAD','Tải video & thông tin','Một nguồn tải, chuyển tiếp sang Dịch video và Biên tập.'],editor:['03 / BIÊN TẬP','Thumbnail & nội dung','Giữ bản gốc. Dịch, chỉnh sửa và duyệt nội dung trước khi đăng.'],publish:['04 / XUẤT BẢN','Đăng video lên mạng','Ghép video từ Bước 2 với bản nội dung đã duyệt ở Bước 3.']};
 let projectList=[], current=null, draft=null, image=null, selection=-1, dirty=false, saving=false, entries=[], undoStack=[], redoStack=[];
 let noticeTimer, autosaveTimer;
+let mergeSelection=[];
 function notice(text, error=false){$('notice').textContent=text;$('notice').className=error?'error':'';$('notice').style.display='block';clearTimeout(noticeTimer);if(!error)noticeTimer=setTimeout(()=>{$('notice').style.display='none';},10000);}
 async function api(path, options={}){
  const headers={'X-Cineweave':'workspace',...(options.headers||{})};
@@ -15,7 +16,7 @@ async function api(path, options={}){
 }
 function action(id, fn){$(id).addEventListener('click',async()=>{const button=$(id);button.disabled=true;try{await fn();}catch(e){notice(e.message,true);}finally{button.disabled=false;}});}
 function urlFor(view,pid){return view==='translate'?`/?project=${encodeURIComponent(pid||'')}`:`/workspace.html?view=${view}${pid?'&project='+encodeURIComponent(pid):''}`;}
-function openView(view,pid){window.open(urlFor(view,pid),'_blank','width=1480,height=940');}
+function openView(view,pid){cineOpen(urlFor(view,pid),'_blank','width=1480,height=940');}
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 function button(text,fn){const n=node('button',text);n.onclick=()=>Promise.resolve(fn()).catch(e=>notice(e.message,true));return n;}
 for(const [view,label] of [['download','1 · Download'],['translate','2 · Dịch video'],['editor','3 · Biên tập'],['publish','4 · Upload']]){
@@ -26,12 +27,14 @@ async function refreshProjects(){
  projectList=await api('/api/workspace/projects');const chosen=$('project').value||params.get('project');$('project').replaceChildren();
  for(const p of projectList){const o=node('option',p.name);o.value=p.id;$('project').append(o);}
  if(projectList.some(p=>p.id===chosen))$('project').value=chosen;
- $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+(p.has_video?' · Video sẵn sàng':' · Chỉ nội dung'),'small'));const row=node('div',undefined,'row');if(p.has_video)row.append(button('2 · Dịch video',()=>openView('translate',p.id)));row.append(button('3 · Biên tập',()=>openView('editor',p.id)),button('4 · Upload',()=>openView('publish',p.id)));item.append(row);$('library').append(item);}
+ $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+(p.has_video?' · Video sẵn sàng':' · Chỉ nội dung'),'small'));if(p.has_video){const label=node('label');const check=document.createElement('input');check.type='checkbox';check.dataset.mergeId=p.id;check.checked=mergeSelection.includes(p.id);check.onchange=()=>{mergeSelection=mergeSelection.filter(id=>id!==p.id);if(check.checked)mergeSelection.push(p.id);renderMergeOrder();};label.append(check,document.createTextNode('Chọn để gộp'));item.append(label);}const row=node('div',undefined,'row');if(p.has_video)row.append(button('2 · Dịch video',()=>openView('translate',p.id)));row.append(button('3 · Biên tập',()=>openView('editor',p.id)),button('4 · Upload',()=>openView('publish',p.id)));item.append(row);$('library').append(item);}
+ renderMergeOrder();
  if(!current || current.id!==$('project').value)await selectProject();
 }
 async function selectProject(){
  if(dirty)await saveDraft();
- current=projectList.find(p=>p.id===$('project').value)||null;if(!current){notice('Chưa có dự án. Tải hoặc nhập video tại Tab 1.');return;}
+ current=projectList.find(p=>p.id===$('project').value)||null;if(!current){notice('Chưa có dự án. Tải hoặc nhập video tại Bước 1.');return;}
+ window.cineProject?.(current.id);
  if(mode==='download')return;
  draft=await api('/api/workspace/editorial/'+current.id);dirty=false;undoStack=[];redoStack=[];selection=draft.layers.length?0:-1;
  if(mode==='editor'){fillEditor();await loadImage();}
@@ -41,7 +44,20 @@ $('project').onchange=()=>selectProject().catch(e=>notice(e.message,true));
 action('refresh',async()=>{if(dirty)await saveDraft();current=null;await refreshProjects();});
 action('probe',async()=>{const result=await api('/api/downloader/probe',{method:'POST',body:{raw_input:$('urls').value,max_items:200}});entries=(result.items||[]).map(x=>({...x,selected:true}));$('entries').replaceChildren();for(const item of entries){const l=node('label');const c=document.createElement('input');c.type='checkbox';c.checked=true;c.onchange=()=>item.selected=c.checked;l.append(c,document.createTextNode(item.title+' · '+(item.duration_sec||0)+'s'));$('entries').append(l);}notice('Đọc được '+entries.length+' video. Chọn các tập cần tải.');});
 $('urls').oninput=()=>{entries=[];$('entries').replaceChildren();};
-action('downloadStart',async()=>{const urls=entries.length?entries.filter(e=>e.selected).map(e=>e.url):$('urls').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);const job=await api('/api/workspace/download',{method:'POST',body:{urls,quality:$('quality').value,fetch_subs:$('fetchSubs').checked,metadata_only:$('metadataOnly').checked,auto_handoff:$('autoHandoff').checked,allow_duplicate:$('duplicateDownload').checked}});notice('Đã thêm hàng đợi. Có thể đóng cửa sổ; giữ máy chủ CineWeave hoạt động.');await refreshJobs();});
+action('downloadStart',async()=>{const urls=entries.length?entries.filter(e=>e.selected).map(e=>e.url):$('urls').value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);const job=await api('/api/workspace/download',{method:'POST',body:{urls,quality:$('quality').value,fetch_subs:$('fetchSubs').checked,metadata_only:$('metadataOnly').checked,merge_episodes:$('mergeEpisodes').checked,auto_handoff:$('autoHandoff').checked,allow_duplicate:$('duplicateDownload').checked}});cineStorage.setItem('cw-download-'+job.id,'waiting');notice('Đã thêm hàng đợi. Chuyển tab vẫn tiếp tục tải; đóng tab sẽ dừng tác vụ của tab này.');await refreshJobs();});
+function renderMergeOrder(){
+ mergeSelection=mergeSelection.filter(id=>projectList.some(p=>p.id===id&&p.has_video));
+ $('mergeOrder').replaceChildren();
+ mergeSelection.forEach((id,index)=>{const row=node('div',undefined,'row');row.append(node('span',`${index+1}. ${projectList.find(p=>p.id===id).name}`));
+ for(const [label,delta] of [['↑',-1],['↓',1]]){const b=button(label,()=>{const other=index+delta;[mergeSelection[index],mergeSelection[other]]=[mergeSelection[other],mergeSelection[index]];renderMergeOrder();});b.disabled=index+delta<0||index+delta>=mergeSelection.length;b.setAttribute('aria-label',label==='↑'?'Đưa video lên':'Đưa video xuống');row.append(b);}
+ row.append(button('Bỏ',()=>{mergeSelection=mergeSelection.filter(x=>x!==id);renderMergeOrder();}));$('mergeOrder').append(row);});
+ document.querySelectorAll('[data-merge-id]').forEach(c=>{c.checked=mergeSelection.includes(c.dataset.mergeId);});
+ $('mergeSelected').disabled=mergeSelection.length<2;
+ if(!mergeSelection.length)$('mergeOrder').append(node('p','Chưa chọn video.','small'));
+}
+$('metadataOnly').onchange=()=>{if($('metadataOnly').checked)$('mergeEpisodes').checked=false;$('mergeEpisodes').disabled=$('metadataOnly').checked;};
+action('clearMerge',()=>{mergeSelection=[];renderMergeOrder();});
+action('mergeSelected',async()=>{if(mergeSelection.length<2)throw Error('Chọn ít nhất 2 video.');const job=await api('/api/workspace/merge',{method:'POST',body:{project_ids:mergeSelection,name:$('mergeName').value,auto_handoff:$('autoHandoff').checked}});cineStorage.setItem('cw-download-'+job.id,'waiting');notice('Đã thêm tác vụ gộp theo thứ tự đã chọn. Video nguồn được giữ nguyên.');await refreshJobs();});
 action('saveCookie',async()=>{await api('/api/workspace/cookies',{method:'POST',body:{platform:$('cookiePlatform').value,content:$('cookie').value}});$('cookie').value='';notice('Đã lưu cookie local.');});
 $('localVideo').onchange=async()=>{try{const file=$('localVideo').files[0];if(!file)return;const form=new FormData();form.append('file',file);await api('/api/projects/upload-video',{method:'POST',body:form});await refreshProjects();notice('Đã nhập video.');}catch(e){notice(e.message,true);}};
 function fillEditor(){
@@ -93,33 +109,33 @@ $('canvas').onpointermove=e=>{if(!dragging)return;const p=point(e),l=draft.layer
 action('ocr',async()=>{if(!current)throw Error('Chọn dự án trước');const r=await api('/api/workspace/editorial/'+current.id+'/ocr',{method:'POST'});$('ocrResults').replaceChildren();for(const item of r.items){const row=node('div',undefined,'item');row.append(node('span',item.text+' · '+Math.round(item.confidence*100)+'%'),button('Thêm lớp chữ',()=>addLayer('text',item.text)));$('ocrResults').append(row);}notice('Nhận diện '+r.items.length+' vùng chữ. Chọn chữ cần dịch.');});
 function exportedImage(){const selected=selection;selection=-1;draw();const data=$('canvas').toDataURL('image/jpeg',.9);selection=selected;draw();return data;}
 action('exportImage',()=>{if(!draft)throw Error('Chọn dự án');const a=document.createElement('a');a.href=exportedImage();a.download=current.id+'-thumbnail.jpg';a.click();});
-action('approve',async()=>{if(!draft)throw Error('Chọn dự án');await saveDraft();if(dirty)throw Error('Đợi lưu xong thay đổi mới rồi duyệt');draft=await api('/api/workspace/editorial/'+current.id+'/approve',{method:'POST',body:{revision:draft.revision,image:exportedImage()}});fillEditor();notice('Đã duyệt bản '+draft.revision+'. Tab 4 có thể nhận nội dung này.');});
+action('approve',async()=>{if(!draft)throw Error('Chọn dự án');await saveDraft();if(dirty)throw Error('Đợi lưu xong thay đổi mới rồi duyệt');draft=await api('/api/workspace/editorial/'+current.id+'/approve',{method:'POST',body:{revision:draft.revision,image:exportedImage()}});fillEditor();notice('Đã duyệt bản '+draft.revision+'. Bước 4 có thể nhận nội dung này.');});
 function fillPublish(){
  $('publishTitle').value=draft.title;$('publishDescription').value=draft.description;$('publishHashtags').value=draft.hashtags;
- $('readiness').replaceChildren(node('span',current.has_video||current.exports.length?'Video sẵn sàng':'Thiếu video','badge'),node('span',draft.approved_revision!==null?'Nội dung đã duyệt':'Chờ duyệt tại Tab 3','badge'));
+ $('readiness').replaceChildren(node('span',current.has_video||current.exports.length?'Video sẵn sàng':'Thiếu video','badge'),node('span',draft.approved_revision!==null?'Nội dung đã duyệt':'Chờ duyệt tại Bước 3','badge'));
  $('exportSelect').replaceChildren();for(const e of current.exports){const o=node('option',e.kind+' · '+e.filename);o.value=e.id;$('exportSelect').append(o);}if(current.has_video){const o=node('option','Video nguồn (chưa dịch)');o.value='source';$('exportSelect').append(o);}
- const saved=localStorage.getItem('cw-publish-'+current.id+'-'+$('platform').value);if(saved){try{const p=JSON.parse(saved);for(const [id,key] of [['publishTitle','title'],['publishDescription','description'],['publishHashtags','hashtags'],['privacy','privacy'],['publishAt','publishAt']])if(p[key]!==undefined)$(id).value=p[key];}catch{}}
+ const saved=cineStorage.getItem('cw-publish-'+current.id+'-'+$('platform').value);if(saved){try{const p=JSON.parse(saved);for(const [id,key] of [['publishTitle','title'],['publishDescription','description'],['publishHashtags','hashtags'],['privacy','privacy'],['publishAt','publishAt']])if(p[key]!==undefined)$(id).value=p[key];}catch{}}
  $('thumbnailPreview').hidden=!draft.thumbnail;if(draft.thumbnail)$('thumbnailPreview').src=`/api/workspace/editorial/${current.id}/image/${draft.thumbnail}`;previewVideo();
 }
 function previewVideo(){if(!current)return;const selected=$('exportSelect').value;if(selected)$('videoPreview').src='/api/workspace/video/'+encodeURIComponent(current.id)+'/'+encodeURIComponent(selected);else{$('videoPreview').removeAttribute('src');$('videoPreview').load();}}
 $('exportSelect').onchange=previewVideo;
 $('platform').onchange=()=>{$('youtubeOptions').hidden=$('platform').value!=='youtube';$('facebookNote').hidden=$('platform').value!=='facebook';if(draft)fillPublish();};
 function publishValues(){if(!current||!draft)throw Error('Chọn dự án trước');return{project_id:current.id,revision:draft.revision,export_id:$('exportSelect').value,platform:$('platform').value,title:$('publishTitle').value,description:$('publishDescription').value,hashtags:$('publishHashtags').value,privacy:$('privacy').value,made_for_kids:$('madeForKids').checked,publish_at:$('publishAt').value?new Date($('publishAt').value).toISOString():'',allow_duplicate:$('duplicatePublish').checked};}
-action('savePublishDraft',()=>{const p=publishValues();localStorage.setItem('cw-publish-'+current.id+'-'+p.platform,JSON.stringify({...p,publishAt:$('publishAt').value}));notice('Đã lưu lựa chọn trong cửa sổ upload.');});
+action('savePublishDraft',()=>{const p=publishValues();cineStorage.setItem('cw-publish-'+current.id+'-'+p.platform,JSON.stringify({...p,publishAt:$('publishAt').value}));notice('Đã lưu lựa chọn trong cửa sổ upload.');});
 action('checkPublish',async()=>{const r=await api('/api/workspace/publish/check',{method:'POST',body:publishValues()});notice(`Video đọc được · ${r.duration_seconds.toFixed(1)} giây · ${r.size_mb} MB. Nội dung và thumbnail hợp lệ. Kiểm tra tài khoản trước khi upload.`);});
 action('publishStart',async()=>{const p=publishValues();await api('/api/workspace/publish/check',{method:'POST',body:p});if(!confirm(`Đăng lên ${p.platform==='youtube'?'YouTube ('+p.privacy+')':'Facebook Page'}?\n\n${p.title}\n\n${p.publish_at?'Theo lịch: '+$('publishAt').value:'Đăng ngay'}\nThumbnail và nội dung hiện tại sẽ được chốt cho lượt upload này.`))return;await api('/api/workspace/publish',{method:'POST',body:p});notice('Đã thêm lượt upload.');await refreshJobs();});
 async function refreshConnections(){const r=await api('/api/workspace/connections');$('accountStatus').textContent=`YouTube: ${r.youtube_connected?'Đã kết nối':r.youtube_configured?'Đã có cấu hình, cần đăng nhập':'Chưa cấu hình'}\nFacebook: ${r.facebook_connected?r.facebook_page:'Chưa kết nối'}${r.auth.status==='waiting'?'\nĐang chờ đăng nhập trình duyệt…':''}${r.auth.error?'\n'+r.auth.error:''}`;}
 $('oauthFile').onchange=async()=>{try{const file=$('oauthFile').files[0];if(!file)return;await api('/api/workspace/connections/youtube/config',{method:'POST',body:JSON.parse(await file.text())});$('oauthFile').value='';await refreshConnections();notice('Đã lưu cấu hình OAuth, bấm Đăng nhập YouTube.');}catch(e){notice(e.message,true);}};
-action('youtubeLogin',async()=>{const r=await api('/api/workspace/connections/youtube/login',{method:'POST'});window.open(r.url,'_blank');await refreshConnections();});
+action('youtubeLogin',async()=>{const r=await api('/api/workspace/connections/youtube/login',{method:'POST'});cineOpen(r.url,'_blank');await refreshConnections();});
 action('youtubeDisconnect',async()=>{await api('/api/workspace/connections/youtube/disconnect',{method:'POST'});await refreshConnections();});
 action('facebookConnect',async()=>{await api('/api/workspace/connections/facebook',{method:'POST',body:{page_id:$('pageId').value,token:$('pageToken').value,version:$('graphVersion').value}});$('pageToken').value='';await refreshConnections();});
 action('facebookDisconnect',async()=>{await api('/api/workspace/connections/facebook/disconnect',{method:'POST'});await refreshConnections();});
 let lastJobSignature='';
 async function refreshJobs(){
  const jobs=await api('/api/workspace/jobs');$('connection').textContent='Máy chủ đang hoạt động';$('jobs').replaceChildren();
- for(const j of jobs.filter(j=>mode!=='publish'||j.kind==='publish')){const row=node('div',undefined,'job');const title=(j.kind==='download'?'Tải video':'Upload '+j.platform)+' · '+j.status;row.append(node('strong',title),node('p',j.detail||j.error||'', 'small'));if(j.error)row.append(node('p',j.error));const progress=document.createElement('progress');progress.max=100;progress.value=j.percent;row.append(progress);const controls=node('div',undefined,'row');if(['queued','running'].includes(j.status))controls.append(button('Dừng sau phần đang xử lý',async()=>{await api('/api/workspace/jobs/'+j.id+'/cancel',{method:'POST'});await refreshJobs();}));if(['partial','failed','interrupted','cancelled'].includes(j.status))controls.append(button('Tiếp tục / Thử lại',async()=>{await api('/api/workspace/jobs/'+j.id+'/retry',{method:'POST'});await refreshJobs();}));for(const pid of j.project_ids||[]){controls.append(button('2 · '+pid,()=>openView('translate',pid)),button('3 · Biên tập',()=>openView('editor',pid)));}if(j.result?.url){const a=node('a','Mở video trên nền tảng');a.href=j.result.url;a.target='_blank';a.rel='noopener';controls.append(a);}row.append(controls);for(const w of j.warnings||[])row.append(node('p',w,'small'));$('jobs').append(row);}
+ for(const j of jobs.filter(j=>mode!=='publish'||j.kind==='publish')){const row=node('div',undefined,'job');const title=(j.kind==='download'?'Tải video':j.kind==='merge'?'Gộp video':'Upload '+j.platform)+' · '+j.status;row.append(node('strong',title),node('p',j.detail||j.error||'', 'small'));if(j.error)row.append(node('p',j.error));const progress=document.createElement('progress');progress.max=100;progress.value=j.percent;row.append(progress);const controls=node('div',undefined,'row');if(['queued','running'].includes(j.status))controls.append(button('Dừng sau phần đang xử lý',async()=>{await api('/api/workspace/jobs/'+j.id+'/cancel',{method:'POST'});await refreshJobs();}));if(['partial','failed','interrupted','cancelled'].includes(j.status))controls.append(button('Tiếp tục / Thử lại',async()=>{await api('/api/workspace/jobs/'+j.id+'/retry',{method:'POST'});await refreshJobs();}));for(const pid of j.project_ids||[]){controls.append(button('2 · '+pid,()=>openView('translate',pid)),button('3 · Biên tập',()=>openView('editor',pid)));}if(j.result?.url){const a=node('a','Mở video trên nền tảng');a.href=j.result.url;a.target='_blank';a.rel='noopener';controls.append(a);}row.append(controls);for(const w of j.warnings||[])row.append(node('p',w,'small'));$('jobs').append(row);}
  if(!jobs.length)$('jobs').append(node('p','Chưa có tác vụ.'));
- for(const j of jobs){if(mode==='download' && j.kind==='download' && j.auto_handoff && ['completed','partial'].includes(j.status) && j.project_ids?.length && sessionStorage.getItem('cw-download-'+j.id)==='waiting'){sessionStorage.setItem('cw-download-'+j.id,'opened');await refreshProjects();const first=projectList.find(p=>p.id===j.project_ids[0]);if(first?.has_video)openView('translate',first.id);openView('editor',j.project_ids[0]);}}
+ for(const j of jobs){if(mode==='download' && ['download','merge'].includes(j.kind) && j.auto_handoff && ['completed','partial'].includes(j.status) && j.project_ids?.length && cineStorage.getItem('cw-download-'+j.id)==='waiting'){cineStorage.setItem('cw-download-'+j.id,'opened');await refreshProjects();const first=projectList.find(p=>p.id===j.project_ids[0]);if(first?.has_video)openView('translate',first.id);openView('editor',j.project_ids[0]);}}
  const signature=jobs.map(j=>j.id+j.status+(j.project_ids||[]).join()).join();if(signature!==lastJobSignature){lastJobSignature=signature;if(mode==='download')await refreshProjects();}
 }
 action('refreshJobs',refreshJobs);
@@ -127,3 +143,6 @@ action('syncKnowledge',async()=>{$('gateStatus').textContent='Đang tải…';aw
 $('gate').addEventListener('cancel',e=>e.preventDefault());
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 (async()=>{try{const stats=await api('/api/knowledge/stats');if(!(stats.total_entries>0))$('gate').showModal();await refreshProjects();await refreshJobs();if(mode==='publish')await refreshConnections();setInterval(()=>refreshJobs().catch(()=>{$('connection').textContent='Mất kết nối máy chủ';}),4000);if(mode==='publish')setInterval(()=>refreshConnections().catch(()=>{}),5000);}catch(e){notice(e.message,true);$('connection').textContent='Cần kiểm tra kết nối';}})();
+
+window.cinePrepareClose = saveDraft;
+window.cineExpose?.({get current(){return current;},get draft(){return draft;},get entries(){return entries;},get timeline(){return draft?.layers;},get undoStack(){return undoStack;},get mergeSelection(){return mergeSelection;}});

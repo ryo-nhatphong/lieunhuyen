@@ -1,5 +1,6 @@
 <!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<html lang="vi"><head>
+<script src="/tab_bridge.js"></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CineWeave — Download · Biên tập · Upload</title><link rel="stylesheet" href="/workspace.css"></head>
 <body><header><a class="brand" href="/workspace.html">CW <span>CineWeave Studio</span></a><nav id="navigation"></nav><span id="connection">Đang kết nối…</span></header>
 <main><div class="heading"><div><p class="eyebrow" id="step"></p><h1 id="title"></h1><p id="subtitle"></p></div><div id="projectBar"><label>Dự án / tập<select id="project"></select></label><button id="refresh">Làm mới</button></div></div>
@@ -9,11 +10,12 @@
  <textarea id="urls" rows="6" placeholder="https://www.bilibili.com/video/BV…"></textarea>
  <div class="row"><button id="probe">Đọc danh sách / tập</button><label>Chất lượng<select id="quality"><option>1080</option><option>720</option><option>480</option><option>360</option><option value="best">Tốt nhất</option></select></label></div>
  <div id="entries"></div>
- <div class="options"><label><input type="checkbox" id="metadataOnly"> Chỉ tải thumbnail và thông tin</label><label><input type="checkbox" id="fetchSubs"> Lấy phụ đề có sẵn</label><label><input type="checkbox" id="autoHandoff" checked> Mở Tab 2 và Tab 3 cho video đầu tiên khi tải xong</label><label><input type="checkbox" id="duplicateDownload"> Cho phép tải lại link đã có</label></div>
+ <div class="options"><label><input type="checkbox" id="mergeEpisodes"> Gộp thành 1 video sau khi tải đủ các tập</label><label><input type="checkbox" id="metadataOnly"> Chỉ tải thumbnail và thông tin</label><label><input type="checkbox" id="fetchSubs"> Lấy phụ đề có sẵn</label><label><input type="checkbox" id="autoHandoff" checked> Mở Bước 2 và Bước 3 cho video đầu tiên khi tải xong</label><label><input type="checkbox" id="duplicateDownload"> Cho phép tải lại link đã có</label></div>
  <button class="primary" id="downloadStart">Thêm vào hàng đợi tải</button>
  <p class="small">File lưu trong thư mục dự án CineWeave. Chuyển cửa sổ không sao chép video.</p>
  <details><summary>Đăng nhập nguồn bằng cookie</summary><p>Chỉ nhập cookie của tài khoản bạn sử dụng. Cookie lưu local và không đưa lên Git.</p><select id="cookiePlatform"><option value="bilibili">Bilibili (cookie hoặc Netscape)</option><option value="generic">Nguồn khác (Netscape cookies.txt)</option></select><textarea id="cookie" rows="3" autocomplete="off" placeholder="Nội dung cookie"></textarea><button id="saveCookie">Lưu cookie</button></details>
- </article><article><h2>Video đã có</h2><p>Chọn dự án để mở cửa sổ Dịch hoặc Biên tập. Không tự chạy AI.</p><div id="library"></div><label class="file">Nhập video từ máy<input id="localVideo" type="file" accept="video/*"></label></article></div>
+ </article><article><h2>Video đã có</h2><p>Chọn dự án để mở cửa sổ Dịch hoặc Biên tập. Không tự chạy AI.</p><div id="library"></div>
+ <details open><summary>Gộp video đã tải</summary><p class="small">Chọn video trong danh sách trên, rồi đổi thứ tự bằng nút ↑ ↓. Kết quả là dự án mới; giữ nguyên video nguồn. Khung hình theo video đầu tiên. Gộp có thể mất thời gian; phụ đề và bản dịch từng tập không tự chuyển sang.</p><div id="mergeOrder"></div><label>Tên video gộp<input id="mergeName" maxlength="200" placeholder="Video gộp"></label><div class="row"><button id="mergeSelected">Gộp các video đã chọn</button><button id="clearMerge">Bỏ chọn tất cả</button></div></details><label class="file">Nhập video từ máy<input id="localVideo" type="file" accept="video/*"></label></article></div>
 </section>
 <section id="editor" hidden>
  <div class="columns editor-columns"><article><h2>Nội dung bài đăng <span id="revision" class="badge"></span></h2>
@@ -21,8 +23,8 @@
  <label>Tiêu đề <span id="titleCount"></span><input id="editTitle" maxlength="500"></label>
  <label>Mô tả<textarea id="editDescription" rows="7"></textarea></label><label>Hashtag<input id="editHashtags" placeholder="#phim #thuyetminh"></label>
  <div class="row"><label>Ngôn ngữ đích<input id="targetLanguage" value="Tiếng Việt"></label><button id="translateText">Dịch nội dung local</button></div>
- <p class="small">Ollama chạy CPU cho nội dung ngắn để không tranh VRAM với Tab 2. Không tự tải model.</p>
- <div class="row"><button id="saveDraft">Lưu nháp</button><button class="primary" id="approve">Duyệt & chuyển Tab 4</button></div>
+ <p class="small">Ollama chạy CPU cho nội dung ngắn để không tranh VRAM với Bước 2. Không tự tải model.</p>
+ <div class="row"><button id="saveDraft">Lưu nháp</button><button class="primary" id="approve">Duyệt & chuyển Bước 4</button></div>
  <p id="draftStatus" class="small"></p>
  </article><article><div class="row"><h2>Thumbnail</h2><label class="file">Nhập ảnh<input id="imageInput" type="file" accept="image/*"></label></div>
  <div class="canvas-wrap"><canvas id="canvas" width="1280" height="720"></canvas></div>
@@ -38,7 +40,7 @@
 </section>
 <section id="publish" hidden>
  <div class="columns"><article><h2>Ghép video + nội dung</h2><div id="readiness" class="row"></div>
- <label>Video từ Tab 2<select id="exportSelect"></select></label><video id="videoPreview" controls preload="metadata"></video>
+ <label>Video từ Bước 2<select id="exportSelect"></select></label><video id="videoPreview" controls preload="metadata"></video>
  <img id="thumbnailPreview" alt="Thumbnail đã duyệt" hidden>
  <label>Nền tảng<select id="platform"><option value="youtube">YouTube</option><option value="facebook">Facebook Page</option></select></label>
  <label>Tiêu đề riêng cho nền tảng<input id="publishTitle"></label><label>Mô tả<textarea id="publishDescription" rows="5"></textarea></label><label>Hashtag<input id="publishHashtags"></label>

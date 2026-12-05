@@ -1,7 +1,9 @@
+from backend.tab_context import storage_dir
 import concurrent.futures
 import re
 import shutil
 import subprocess
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -37,9 +39,19 @@ def normalize_input_url(raw_token: str) -> str:
         return ""
     if hongguo_svc.is_hongguo_input(token):
         return hongguo_svc.extract_canonical_token(token)
-    if re.fullmatch(r"BV[a-zA-Z0-9]{10}", token):
-        return f"https://www.bilibili.com/video/{token}"
-    return token
+    match = re.search(r"https?://[^\s\u3000【】\"'<>]+", token, re.IGNORECASE)
+    url = match.group(0).rstrip("。），,；;") if match else token
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host == "bilibili.com" or host.endswith(".bilibili.com") or not match:
+        bv = re.search(r"(?<![A-Za-z0-9])(BV[a-zA-Z0-9]{10})(?![A-Za-z0-9])", parsed.path)
+        if bv:
+            canonical = f"https://www.bilibili.com/video/{bv.group(1)}"
+            page = parse_qs(parsed.query).get("p", ["1"])[0]
+            if page.isascii() and page.isdigit() and int(page) > 1:
+                canonical += f"?p={int(page)}"
+            return canonical
+    return url
 
 
 def parse_input_urls(raw_text: str) -> List[str]:
@@ -237,6 +249,8 @@ class MediaDownloaderService:
             if hongguo_svc.is_hongguo_input(root_url):
                 hg_items = hongguo_svc.probe_series(root_url, max_items=max_playlist_items)
                 entries.extend(hg_items)
+            elif bili_svc.is_space_list_url(root_url):
+                entries.extend(bili_svc.probe_space_list(root_url, max_items=max_playlist_items))
             else:
                 non_hg_urls.append(root_url)
 
@@ -250,7 +264,7 @@ class MediaDownloaderService:
                 "http_headers": {"User-Agent": CHROME_UA},
             }
 
-            cookie_file = Path(__file__).resolve().parent.parent / "data/cookies/downloader.txt"
+            cookie_file = storage_dir(Path(__file__).resolve().parent.parent / "data/cookies") / "downloader.txt"
             if cookie_file.exists():
                 ydl_opts["cookiefile"] = str(cookie_file)
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -334,6 +348,7 @@ class MediaDownloaderService:
                     raw_input=target_url,
                     output_mp4=output_mp4,
                     qn=qn,
+                    page=int(parse_qs(urlsplit(target_url).query).get("p", ["1"])[0]),
                     progress_callback=progress_callback,
                 )
                 cues = (bili_res.get("cc_cues") or []) if fetch_subs else []
@@ -419,7 +434,7 @@ class MediaDownloaderService:
         info: Optional[Dict[str, Any]] = None
         turbo_done = False
 
-        cookie_file = Path(__file__).resolve().parent.parent / "data/cookies/downloader.txt"
+        cookie_file = storage_dir(Path(__file__).resolve().parent.parent / "data/cookies") / "downloader.txt"
         if cookie_file.exists():
             ydl_opts["cookiefile"] = str(cookie_file)
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:

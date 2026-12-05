@@ -373,16 +373,6 @@ class ControlPanelWindow(QMainWindow):
 
         actions_layout.addLayout(btn_row)
 
-        workspace_row = QHBoxLayout()
-        for route, label in [('download', '1 · Download'), ('translate', '2 · Dịch video'), ('editor', '3 · Biên tập'), ('publish', '4 · Upload')]:
-            button = QPushButton(label)
-            button.setProperty('class', 'btn-dark')
-            button.clicked.connect(lambda checked=False, view=route: subprocess.Popen(
-                [PYTHONW_EXE, str(BASE_DIR / 'desktop_app.py'), view], cwd=str(BASE_DIR),
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0))
-            workspace_row.addWidget(button)
-        actions_layout.addLayout(workspace_row)
-
         # Secondary links: Projects folder & Shortcut
         sec_row = QHBoxLayout()
         sec_row.setContentsMargins(2, 2, 2, 0)
@@ -613,16 +603,9 @@ class ControlPanelWindow(QMainWindow):
 
 
 def run_panel():
-    app = QApplication(sys.argv)
-    app.setApplicationName("CineWeave Studio Panel")
-    if ICON_PATH.exists():
-        app.setWindowIcon(QIcon(str(ICON_PATH)))
-
-    win = ControlPanelWindow()
-    win.show()
-    win.raise_()
-    win.activateWindow()
-    sys.exit(app.exec())
+    # The launcher now enters the single workspace window, not a second panel.
+    from desktop_app import main
+    main()
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ import uuid
 from pathlib import Path
 from fastapi import HTTPException
 from backend.config import DATA_DIR, PROJECTS_DIR
+from backend import tab_context
+PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 
 ROOT = DATA_DIR / 'workspace'
 LOCK = threading.RLock()
@@ -41,6 +43,7 @@ def editorial(pid):
     })
 
 def save_editorial(pid, values, revision):
+    tab_context.check_open()
     with LOCK:
         old = editorial(pid)
         if old['revision'] != revision:
@@ -72,8 +75,9 @@ def update_task(jid, **values):
 
 def create_task(kind, payload):
     with LOCK:
+        tab_context.check_open()
         jid = uuid.uuid4().hex
-        j = dict(id=jid, kind=kind, status='queued', percent=0, payload=payload,
+        j = dict(id=jid, tab_id=tab_context.current_id(), kind=kind, status='queued', percent=0, payload=payload,
                  created_at=time.time(), updated_at=time.time(), error='', cancel=False)
         write_json(ROOT / 'jobs' / (jid + '.json'), j)
         return j

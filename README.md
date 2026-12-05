@@ -1,8 +1,8 @@
-# CINEWEAVE STUDIO 3.0 (Liễu Như Yên)
+# CINEWEAVE STUDIO 3.1 (Liễu Như Yên)
 
-Phiên bản **v3.0** — xem [ghi chú phát hành](docs/RELEASE_3.0.md).
+Phiên bản **v3.1** — xem [ghi chú phát hành](docs/RELEASE_3.1.md).
 
-**Bản làm việc 4 cửa sổ:** Download → Dịch video / Biên tập thumbnail & nội dung → Upload. Xem [hướng dẫn, kết nối tài khoản và kết quả kiểm tra](docs/FOUR_WINDOWS.md).
+**Một cửa sổ, nhiều workspace tab:** bấm + để tạo tab; mỗi tab có dữ liệu riêng và tiếp tục chạy khi chuyển tab. Cancel dừng worker lồng tiếng và FFmpeg của đúng workspace. Xem [kiến trúc workspace](docs/SINGLE_WINDOW.md).
 
 > **Phần mềm Thuyết Minh & Biên Tập Phụ Đề Video Tự Động Độc Lập**  
 > Bản quyền: CineWeave Studio Team (Edit by Liễu Như Yên)
@@ -17,7 +17,7 @@ Phiên bản **v3.0** — xem [ghi chú phát hành](docs/RELEASE_3.0.md).
    Cai_Dat_Tat_Ca.bat
    ```
 2. Bộ cài đặt sẽ tự động:
-   - 🔍 Tự động dò tìm Python (3.10+) trên hệ điều hành / thư mục runtime.
+   - 🔍 Tự động dò tìm Python (3.13 x64, bộ thư viện đã kiểm chứng) trên hệ điều hành / thư mục runtime.
    - 📦 Tự động khởi tạo môi trường ảo (`venv`) độc lập, không ảnh hưởng đến máy.
    - ⚡ Tự động tải và cài đặt trọn bộ thư viện cần thiết từ `requirements.txt`.
    - 🧪 Chạy bộ test kiểm tra toàn vẹn 8/8 module lõi của hệ thống (`check_env.py`).
@@ -28,8 +28,8 @@ Phiên bản **v3.0** — xem [ghi chú phát hành](docs/RELEASE_3.0.md).
 ### Cách 2: Khởi chạy ứng dụng
 Sau khi cài đặt xong, bạn có thể chạy bằng một trong các cách sau:
 - **Từ Desktop:** Nhấp đúp vào biểu tượng shortcut **`CineWeave Studio`** ngoài màn hình.
-- **Hoặc chạy file:** `start_cineweave.bat` (Mở trực tiếp ứng dụng trên trình duyệt).
-- **Hoặc dùng Bảng điều khiển:** `CineWeave_Panel.bat` / `CineWeave_Panel.vbs` (Quản lý log, server, cấu hình).
+- **Hoặc chạy file:** `start_cineweave.bat` (Mở cửa sổ ứng dụng duy nhất).
+- **Hoặc dùng Bảng điều khiển:** `CineWeave_Panel.bat` / `CineWeave_Panel.vbs` (Mở lại cùng cửa sổ ứng dụng).
 
 ---
 

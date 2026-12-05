@@ -3,6 +3,7 @@ import re
 import subprocess
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
@@ -178,6 +179,98 @@ class BilibiliService:
             pass
         return "buvid3=003DF2F7-D27B-BB6D-2702-5F6F1EB9BBA845755infoc"
 
+    @staticmethod
+    def parse_space_list_url(url: str) -> Optional[Dict[str, str]]:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if host not in {"space.bilibili.com", "www.bilibili.com", "bilibili.com"}:
+            return None
+        path = re.sub(r"^/[a-z]{2}(?:-[A-Za-z]{2,4})?(?=/)", "", parsed.path).rstrip("/")
+        query = parse_qs(parsed.query)
+        kind = query.get("type", [""])[0]
+        kind = kind if kind in {"season", "series"} else ""
+        if host == "space.bilibili.com":
+            match = re.fullmatch(r"/(\d+)/(lists(?:/\d+)?|channel/(?:collectiondetail|seriesdetail))", path)
+            if not match:
+                return None
+            mid, suffix = match.groups()
+            sid = suffix.split("/")[1] if suffix.startswith("lists/") else query.get("sid", [""])[0]
+            if suffix == "channel/collectiondetail":
+                kind = "season"
+            elif suffix == "channel/seriesdetail":
+                kind = "series"
+        else:
+            match = re.fullmatch(r"/list/(\d+)", path)
+            if not match:
+                return None
+            mid, sid = match.group(1), query.get("sid", [""])[0]
+        if not re.fullmatch(r"[0-9]+", sid) or int(sid) <= 0 or int(mid) <= 0:
+            return None
+        return {"mid": mid, "sid": sid, "kind": kind}
+
+    def is_space_list_url(self, url: str) -> bool:
+        return self.parse_space_list_url(url) is not None
+
+    def probe_space_list(self, url: str, max_items: int = 200) -> List[Dict[str, Any]]:
+        spec = self.parse_space_list_url(url)
+        if not spec:
+            raise ValueError("Link danh sách Bilibili không hợp lệ.")
+        limit = max(0, min(200, int(max_items)))
+        if not limit:
+            return []
+        cookie = "; ".join(filter(None, [self._load_user_cookie_header(), self.get_buvid_cookie()]))
+        headers = {"User-Agent": self.UA, "Referer": f"https://space.bilibili.com/{spec['mid']}", "Cookie": cookie}
+        kinds = [spec["kind"]] if spec["kind"] else ["season", "series"]
+        for kind in kinds:
+            entries, seen = [], set()
+            title = f"Bilibili {kind} {spec['sid']}"
+            # Bound pagination even if an upstream response repeats or contains invalid IDs.
+            for page in range(1, 201):
+                if kind == "season":
+                    endpoint = "x/polymer/web-space/seasons_archives_list"
+                    params = {"mid": spec["mid"], "season_id": spec["sid"], "page_num": page, "page_size": 30}
+                else:
+                    endpoint = "x/series/archives"
+                    params = {"mid": spec["mid"], "series_id": spec["sid"], "pn": page, "ps": 30, "sort": "asc"}
+                response = requests.get(f"https://api.bilibili.com/{endpoint}", params=params, headers=headers, timeout=25)
+                response.raise_for_status()
+                result = response.json()
+                code = result.get("code")
+                if code != 0:
+                    # Only a missing/invalid season can justify probing the series endpoint.
+                    if page == 1 and not spec["kind"] and kind == "season" and code in {-400, -404, 10004}:
+                        break
+                    raise RuntimeError(f"Bilibili {kind}: API code {code} (page {page})")
+                data = result.get("data") or {}
+                rows = data.get("archives") or []
+                title = (data.get("meta") or {}).get("name") or title
+                if not rows:
+                    if entries or kind == kinds[-1]:
+                        return entries
+                    break
+                before = len(entries)
+                for row in rows:
+                    bvid = row.get("bvid", "")
+                    if not re.fullmatch(r"BV[A-Za-z0-9]{10}", bvid) or bvid in seen:
+                        continue
+                    seen.add(bvid)
+                    entries.append({"title": row.get("title") or bvid,
+                                    "url": f"https://www.bilibili.com/video/{bvid}",
+                                    "duration_sec": int(row.get("duration") or 0), "extractor": "Bilibili",
+                                    "playlist_title": title, "selected": True})
+                    if len(entries) >= limit:
+                        return entries
+                total = (data.get("page") or {}).get("total")
+                if total is not None and page * 30 >= int(total):
+                    return entries
+                if len(rows) < 30:
+                    return entries
+                if len(entries) == before:
+                    raise RuntimeError("Bilibili trả trang lặp; không thể đọc đầy đủ danh sách.")
+            else:
+                raise RuntimeError("Danh sách Bilibili vượt giới hạn phân trang.")
+        return []
+
     def extract_bvid(self, raw_input: str) -> str:
         val = (raw_input or "").strip()
         if not val:
@@ -200,7 +293,8 @@ class BilibiliService:
 
     def _load_user_cookie_header(self) -> str:
         """Read optional user Bilibili cookie (Netscape cookies.txt or raw SESSDATA=...) from data/cookies/."""
-        cookie_dir = DATA_DIR / "cookies"
+        from backend.tab_context import storage_dir
+        cookie_dir = storage_dir(DATA_DIR / "cookies")
         candidates = [
             cookie_dir / "bilibili.txt",
             cookie_dir / "bilibili_cookies.txt",
