@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from backend import film_names
 from backend.config import BASE_DIR, DATA_DIR
 
 
@@ -119,6 +120,7 @@ class KnowledgeTM:
                 )
                 """
             )
+            conn.executescript(film_names.SCHEMA)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tm_hash ON tm_entries(zh_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tm_style ON tm_entries(style_profile)")
             try:
@@ -392,6 +394,7 @@ class KnowledgeTM:
             before = conn.execute("SELECT COUNT(*) FROM tm_entries").fetchone()[0]
             src_conn = sqlite3.connect(str(other_db_path), timeout=15)
             try:
+                film_names.merge(conn, src_conn)
                 batch = src_conn.execute(
                     """
                     SELECT zh_hash, source_text, translated_text, style_profile,
@@ -449,6 +452,61 @@ class KnowledgeTM:
             finally:
                 dst.close()
         return dest_db_path
+
+    def name_rules(self, film):
+        with self._lock, self._connect() as conn:
+            return [dict(zh=z, vi=v, locked=bool(k)) for z, v, k in conn.execute(
+                'SELECT zh,vi,locked FROM film_names WHERE film=? ORDER BY length(zh) DESC', (film,))]
+
+    def lock_name(self, film, zh, vi):
+        with self._lock, self._connect() as conn:
+            conn.execute(film_names.UPSERT, (film, zh, vi, 1, time.time_ns()))
+
+    def name_evidence(self, film):
+        with self._lock, self._connect() as conn:
+            return [dict(zh=z, vi=v, count=n, sample=s) for z,v,n,s in conn.execute(
+                'SELECT zh,vi,count(*),min(sample) FROM name_evidence WHERE film=? GROUP BY zh,vi '
+                'ORDER BY zh,count(*) DESC', (film,))]
+
+    def learn_names(self, film, items):
+        with self._lock, self._connect() as conn:
+            for zh,vi,source,text in items:
+                film_names.collect(conn, film, zh, vi, source, text)
+
+    def learn_from_archive(self, film, characters, sources, style):
+        # A legacy TM has no film ID. Only import evidence from actual lines of this film.
+        sources = {normalize_zh_key(s): s for s in sources if s}
+        pairs = [(r.get('zh', ''), r.get('vi', '')) for r in characters]
+        if not pairs:
+            return
+        hashes = [hash_zh_key(s) for s,raw in sources.items() if any(z and z in raw for z,_ in pairs)]
+        with self._lock, self._connect() as conn:
+            for start in range(0, len(hashes), 400):
+                chunk = hashes[start:start+400]
+                rows = conn.execute('SELECT source_text,translated_text FROM tm_entries WHERE style_profile=? '
+                                    + 'AND zh_hash IN (' + ','.join('?' for _ in chunk) + ')', [style,*chunk])
+                for src,text in rows:
+                    for z,v in pairs:
+                        film_names.collect(conn, film, z, v, src, text)
+
+    def historical_names(self, zh):
+        # Older packs have no film ID. Present their evidence for human confirmation.
+        with self._lock, self._connect() as conn:
+            rows = conn.execute('SELECT source_text,translated_text FROM tm_entries '
+                                'WHERE instr(source_text,?)>0', (zh,))
+            found = {}
+            for source, text in rows:
+                run = []
+                for word in re.findall(r"[^\W\d_]+|[^\w\s]", text) + ['.']:
+                    if word.istitle():
+                        run.append(word)
+                    else:
+                        if 2 <= len(run) <= 6:
+                            name = ' '.join(run)
+                            found.setdefault(name,set()).add(normalize_zh_key(source))
+                        run = []
+            return sorted((dict(vi=k,count=len(v)) for k,v in found.items()),
+                          key=lambda x: -x['count'])[:8]
 
     def get_stats(self) -> Dict[str, Any]:
         with self._lock, self._connect() as conn:

@@ -54,7 +54,7 @@
         <span class="step-num">1</span> Tách .SRT
       </button>
       <span class="step-arrow">▸</span>
-      <button class="step-btn step-indigo" id="btnTranslateGemini" title="Bước 2: Dịch Phim chuẩn Hán-Việt bằng Gemini AI">
+      <button class="step-btn step-indigo" id="btnTranslateGemini" title="Dịch phim bằng chế độ đã chọn">
         <span class="step-num">2</span> Dịch Phim
       </button>
       <span class="step-arrow">▸</span>
@@ -108,12 +108,20 @@
               <label>🧭 Bối cảnh &amp; Xưng hô</label>
               <div id="autoContextBadge" title="Hệ thống tự phân tích bối cảnh phim, nhân vật và cách xưng hô khi dịch" style="padding:6px 8px;border-radius:6px;background:#1c1c1e;border:1px solid #2e2e32;font-size:12px;color:#e5e5e7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🧠 Tự động nhận diện khi dịch</div>
             </div>
-            <div class="compact-field">
-              <label>Model Gemini AI</label>
+            <div class="compact-field" id="geminiModelField">
+              <label for="geminiModelSelect">Model Gemini AI</label>
               <select id="geminiModelSelect" title="Chọn model Google Gemini dịch chuẩn Hán-Việt">
                 <option value="gemini-3.5-flash">✨ Gemini 3.5 Flash (Khuyên dùng)</option>
                 <option value="gemini-3.5-flash-lite">⚡ Gemini 3.5 Flash-Lite (Siêu nhanh)</option>
                 <option value="gemini-3-flash-preview">🚀 Gemini 3.0 Flash</option>
+              </select>
+            </div>
+            <div class="compact-field" id="deepseekModelField" style="display:none">
+              <label for="deepseekModelSelect">Model DeepSeek</label>
+              <select id="deepseekModelSelect" title="Chọn model DeepSeek (mặc định tắt tư duy sâu để dịch nhanh &amp; tiết kiệm token)">
+                <option value="deepseek-flash">🐋 deepseek-flash (V4.1-Flash · Tắt tư duy sâu)</option>
+                <option value="deepseek-v4-pro">⚡ deepseek-v4-pro (V4-Pro · Chất lượng cao)</option>
+                <option value="deepseek-chat">💬 deepseek-chat (Alias tự động)</option>
               </select>
             </div>
           </div>
@@ -125,6 +133,18 @@
               <option value="local">🖥️ Local AI (Ollama 0đ — Offline)</option>
             </select>
           </div>
+
+          <details id="filmNamePanel">
+            <summary>Tên riêng của bộ phim</summary>
+            <label>Mã bộ phim dùng chung giữa các tập và các máy <input id="filmScope" maxlength="160"></label>
+            <button type="button" id="saveFilmScope">Lưu mã bộ phim</button>
+            <div><label>Tên gốc <input id="filmZh" maxlength="16"></label>
+              <label>Tên Việt <input id="filmVi" maxlength="80"></label>
+              <button type="button" id="findFilmNames">Tìm trong kho cũ</button>
+              <button type="button" id="lockFilmName">Khóa tên</button></div>
+            <button type="button" id="reviewFilmNames">Rà lại cả bộ</button>
+            <div id="filmNameResults" aria-live="polite"></div>
+          </details>
 
           <!-- Row 2: Quick Unified Narrator Voice Strip (Single Narrator Mode) -->
           <div class="narrator-quick-strip">
@@ -226,12 +246,7 @@
                 <button class="btn btn-sm btn-secondary" id="btnCheckDeepSeekBalance" title="Kiểm tra số dư tài khoản DeepSeek API">💰 Kiểm tra số dư</button>
               </div>
               <textarea id="deepseekApiKeysInput" rows="2" placeholder="Nhập 1 hoặc nhiều DeepSeek API Key (sk-..., mỗi dòng 1 key)..."></textarea>
-              <div class="grid-2col" style="margin-top:6px; gap:6px;">
-                <select id="deepseekModelSelect" title="Chọn model DeepSeek (mặc định tắt tư duy sâu để dịch nhanh &amp; tiết kiệm token)">
-                  <option value="deepseek-flash">🐋 deepseek-flash (V4.1-Flash · Tắt tư duy sâu)</option>
-                  <option value="deepseek-v4-pro">⚡ deepseek-v4-pro (V4-Pro · Chất lượng cao)</option>
-                  <option value="deepseek-chat">💬 deepseek-chat (Alias tự động)</option>
-                </select>
+              <div style="margin-top:6px;">
                 <input type="text" id="deepseekBaseUrlInput" value="https://api.deepseek.com/v1" placeholder="Base URL (https://api.deepseek.com/v1)" title="Cổng API tương thích OpenAI (mặc định DeepSeek)" />
               </div>
               <div id="deepseekBalanceText" style="font-size:11px; color:var(--text-muted); margin-top:4px;"></div>
@@ -751,6 +766,7 @@
   <script src="/subtitle_style_panel.js"></script>
   <script src="/subtitle_preview_canvas.js"></script>
   <script src="/app.js"></script>
+  <script src="/film_names.js"></script>
   <script src="http://127.0.0.1:8080/visual_actor.js" defer></script>
 </body>
 </html>

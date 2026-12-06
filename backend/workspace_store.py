@@ -1,4 +1,5 @@
 """Independent editorial records and durable tasks; never rewrite translation projects."""
+from contextvars import ContextVar
 import copy
 import json
 import os
@@ -14,6 +15,20 @@ PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 
 ROOT = DATA_DIR / 'workspace'
 LOCK = threading.RLock()
+
+DOWNLOAD_CONTEXT = ContextVar('download_context', default=None)
+
+
+def partial_dir(jid):
+    if not re.fullmatch(r'[a-f0-9]{32}', jid):
+        raise HTTPException(400, 'Mã tác vụ không hợp lệ')
+    return ROOT / 'partials' / jid
+
+
+def partial_size(jid):
+    folder = partial_dir(jid)
+    return sum(p.stat().st_size for p in folder.rglob('*') if p.is_file() and not p.is_symlink())
+
 
 def project_dir(pid):
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', pid):
@@ -57,6 +72,18 @@ def task_list():
     with LOCK:
         folder = ROOT / 'jobs'
         return sorted([read_json(p) for p in folder.glob('*.json')], key=lambda j: j['created_at'], reverse=True)[:200]
+
+def legacy_grouped_episodes():
+    # v3.1 episode records did not have an episode_of field.
+    hidden = set()
+    for job in task_list():
+        if job.get('tab_id') != tab_context.current_id() or not job['payload'].get('merge_episodes'):
+            continue
+        hidden.update(job.get('source_project_ids', []))
+        for ids in job.get('url_projects', {}).values():
+            hidden.update(ids)
+    return hidden
+
 
 def get_task(jid):
     if not re.fullmatch(r'[a-f0-9]{32}', jid):

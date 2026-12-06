@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import time
@@ -33,6 +34,109 @@ def _run(args, cancelled, check=True):
     return text
 
 
+
+def duration_seconds(probe):
+    match = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)', probe)
+    if not match:
+        raise ValueError('Không đọc được thời lượng video.')
+    hours, minutes, seconds = map(float, match.groups())
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def presentation_lengths(path):
+    """Read movie-clock track durations from MP4 headers without scanning media packets."""
+    def boxes(file, start, end):
+        while start + 8 <= end:
+            file.seek(start)
+            size, kind = struct.unpack('>I4s', file.read(8))
+            header = 8
+            if size == 1:
+                size, = struct.unpack('>Q', file.read(8))
+                header = 16
+            elif size == 0:
+                size = end - start
+            if size < header or start + size > end:
+                raise ValueError('MP4 có header không hợp lệ')
+            yield kind, start + header, start + size
+            start += size
+
+    def clock(file, begin, end, timescale):
+        file.seek(begin)
+        data = file.read(min(end - begin, 40))
+        if not data or data[0] not in (0, 1):
+            raise ValueError('Không đọc được đồng hồ MP4')
+        offset = (20 if data[0] else 12) + (0 if timescale else 8)
+        return struct.unpack_from('>I' if timescale or not data[0] else '>Q', data, offset)[0]
+
+    with path.open('rb') as file:
+        for kind, start, end in boxes(file, 0, path.stat().st_size):
+            if kind != b'moov':
+                continue
+            durations = []
+            scale = 0
+            for kind, begin, limit in boxes(file, start, end):
+                if kind == b'mvhd':
+                    scale = clock(file, begin, limit, True)
+                if kind == b'trak':
+                    for child, pos, stop in boxes(file, begin, limit):
+                        if child == b'tkhd':
+                            durations.append(clock(file, pos, stop, False))
+            if scale and len(durations) == 2 and min(durations) > 0:
+                return [n / scale for n in durations]
+    raise ValueError('Không có thời lượng của cả hai luồng')
+
+
+def try_stream_copy(paths, probes, folder, cancelled, progress):
+    """Use bundled FFmpeg even on standalone Windows installations without ffprobe."""
+    reference = None
+    durations = []
+    for path, probe in zip(paths, probes):
+        streams = [line.split(': ', 1)[-1] for line in probe.splitlines() if 'Stream #0:' in line]
+        if (len(streams) != 2 or not streams[0].startswith('Video: h264') or
+                not streams[1].startswith('Audio: aac') or 'displaymatrix' in probe):
+            return None
+        if path.suffix.lower() != '.mp4' or 'start: 0.000000' not in probe:
+            return None
+        # Hash codec initialization data as well as comparing geometry, fps and stream time bases.
+        header = folder / 'header.txt'
+        _run(['-i', str(path), '-map', '0', '-c', 'copy', '-frames:v', '0', '-frames:a', '0',
+              '-f', 'framehash', str(header)], cancelled)
+        signature = (header.read_bytes(), tuple(re.sub(r', [\d.]+ kb/s', '', s) for s in streams))
+        if reference is not None and signature != reference:
+            return None
+        reference = signature
+        lengths = presentation_lengths(path)
+        if any(abs(n - duration_seconds(probe)) > .08 for n in lengths):
+            return None
+        durations.append(max(lengths))
+    progress('Đang nối nhanh các tập tương thích…')
+    listing = folder / 'sources.txt'
+    # Paths in the generated list are restricted to local input; quote FFmpeg syntax.
+    def quote(path):
+        value = path.as_posix()
+        if '\n' in value or '\r' in value:
+            raise ValueError('Đường dẫn nhiều dòng')
+        return "'" + value.replace("'", "'\\''") + "'"
+    listing.write_text(''.join('file ' + quote(p) + '\n' for p in paths), encoding='utf-8')
+    output = folder / 'copy.mp4'
+    log = _run(['-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file', '-i', str(listing),
+                '-c', 'copy', '-movflags', '+faststart', str(output)], cancelled)
+    for previous, current in re.findall(r'previous: ([-\d]+), current: ([-\d]+)', log):
+        if int(previous) - int(current) > 1024:
+            return None
+    if 'corrupt' in log.lower() or 'out of order' in log.lower():
+        return None
+    # Scan each stream without decoding. Reject a truncated track even if the container duration looks right.
+    for stream in ('0:v:0', '0:a:0'):
+        report = folder / 'progress.txt'
+        _run(['-i', str(output), '-map', stream, '-c', 'copy', '-progress', str(report),
+              '-f', 'null', '-'], cancelled)
+        times = re.findall(r'^out_time_us=(\d+)$', report.read_text(), re.M)
+        if not times or abs(int(times[-1]) / 1e6 - sum(durations)) > .25 + .005 * len(paths):
+            return None
+    return output
+
+
 def merge_videos(paths, output, cancelled, progress):
     paths = [Path(p).resolve() for p in paths]
     output = Path(output).resolve()
@@ -53,6 +157,15 @@ def merge_videos(paths, output, cancelled, progress):
         raise ValueError('Kích thước video không được hỗ trợ.')
     with tempfile.TemporaryDirectory(prefix='merge-', dir=output.parent) as tmp:
         folder = Path(tmp)
+        try:
+            copied = try_stream_copy(paths, probes, folder, cancelled, progress)
+        except (RuntimeError, ValueError, struct.error):
+            copied = None
+        if copied:
+            if cancelled():
+                raise InterruptedError('Đã dừng gộp video.')
+            os.replace(copied, output)
+            return
         names = []
         for index, (source, probe) in enumerate(zip(paths, probes)):
             progress(f'Đang chuẩn hóa video {index + 1}/{len(paths)}…')

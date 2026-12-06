@@ -2,7 +2,7 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.1`
+> **Phiên bản hiện tại:** `v3.2`
 > **Cập nhật lần cuối:** 2026-12-05
 > **Trạng thái:** Hoàn tất nâng cấp v2.1 (Tự nhận diện Hardsub thuần FFmpeg+NumPy & căn đồng bộ Blur + Phụ đề, Cổng Chặn Cứng Kho Tri Thức 3 tầng & Đồng bộ Knowledge Pack theo Rule 17).
 
@@ -128,3 +128,7 @@
 - Sửa Cancel lồng tiếng và xuất video: dừng worker/FFmpeg đang chạy, bỏ câu chờ, không báo hoàn tất giả.
 - Giữ các cải tiến Bilibili/Gemini và ghép video; khóa bộ thư viện Windows/Python 3.13 đã kiểm tra.
 - Phát hành nhánh/tag v3.1 độc lập, không thay đổi các bản cũ; đồng bộ kho tri thức cùng lượt.
+
+## 2026-12-06 — v3.2
+
+Gộp nhiều tập thành một dự án, nối nhanh MP4 tương thích, dọn phần tải dở và giữ tên nhân vật theo bộ phim. [Ghi chú sử dụng](docs/RELEASE_3.2.md)

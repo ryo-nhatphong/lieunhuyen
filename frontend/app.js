@@ -347,7 +347,15 @@ window.cinePrepareClose = async () => {
 // ---------------------------------------------------------------------------
 // INITIALIZATION
 // ---------------------------------------------------------------------------
+function updateTranslationModelField() {
+  const mode = el("translateModeSelect").value;
+  el("geminiModelField").style.display = mode === "gemini" ? "" : "none";
+  el("deepseekModelField").style.display = mode === "deepseek" ? "" : "none";
+}
+
 async function initApp() {
+  el("translateModeSelect").addEventListener("change", updateTranslationModelField);
+  updateTranslationModelField();
   setupTabs();
   initSubtitleCustomizer();
   setupInspectorBindings();
@@ -456,6 +464,10 @@ async function loadProject(projectId) {
   const res = await fetch(`/api/projects/${projectId}`);
   const proj = await res.json();
   state.project = proj;
+  el("filmNamePanel").open = false;
+  el("filmNameResults").replaceChildren();
+  el("filmZh").value = "";
+  el("filmVi").value = "";
   state.undoStack = [];
   state.redoStack = [];
   updateUndoRedoButtons();
@@ -3309,38 +3321,29 @@ function setupTopbarActions() {
       const origText = btn.textContent;
       btn.disabled = true;
       btn.textContent = "⚡ Đang tải tốc độ cao...";
-      startProgressPolling("global_import", "⚡ Đang tải video tốc độ cao...");
-      let importOk = false;
       try {
-        const res = await fetch("/api/downloader/import", {
+        if(probedEntries.length && !selectedUrls.length) throw Error("Chọn ít nhất một tập.");
+        const res = await fetch("/api/workspace/download", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {"Content-Type": "application/json", "X-Cineweave": "workspace"},
           body: JSON.stringify({
             urls: selectedUrls,
             raw_input: rawUrl,
-            quality: el("biliQnSelect") ? el("biliQnSelect").value : "1080",
-            fetch_subs: el("chkDlFetchSubs") ? el("chkDlFetchSubs").checked : false,
-            merge_episodes: el("chkDlMergeEpisodes") ? el("chkDlMergeEpisodes").checked : false,
-            genre: "auto",
-            style_profile: "",
+            quality: el("biliQnSelect")?.value || "1080",
+            fetch_subs: el("chkDlFetchSubs")?.checked || false,
+            merge_episodes: el("chkDlMergeEpisodes")?.checked || false,
+            allow_duplicate: true,
+            auto_handoff: true,
           }),
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.detail || "Lỗi tải video");
-        importOk = true;
+        const job = await res.json();
+        if (!res.ok) throw Error(job.detail || "Lỗi tạo hàng đợi tải");
+        cineStorage.setItem('cw-download-'+job.id,'waiting');
         closeBiliModal();
-        const listRes = await fetch("/api/projects").then((r) => r.json());
-        state.projects = listRes.projects || [];
-        renderProjectSelector();
-        if (data.projects && data.projects.length) {
-          await loadProject(data.projects[0].id);
-        }
-        const errSuffix = data.errors && data.errors.length ? ` (${data.errors.length} link lỗi)` : "";
-        showToast(`🎉 Đã tải thành công ${data.total_created || 1} dự án video${errSuffix}!`, Boolean(errSuffix));
+        cineOpen('/workspace.html?view=download');
       } catch (err) {
         showToast(err.message, true);
       } finally {
-        stopProgressPolling(!importOk);
         btn.disabled = false;
         btn.textContent = origText;
       }

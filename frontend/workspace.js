@@ -23,11 +23,19 @@ for(const [view,label] of [['download','1 · Download'],['translate','2 · Dịc
  const a=node('a',label,view===mode?'active':'');a.href=urlFor(view,params.get('project'));a.target='_blank';a.onclick=e=>{e.preventDefault();openView(view,current?.id);};$('navigation').append(a);
 }
 $('step').textContent=titles[mode][0];$('title').textContent=titles[mode][1];$('subtitle').textContent=titles[mode][2];$(mode).hidden=false;document.title=titles[mode][1]+' — CineWeave';
+function episodeList(names){
+ const details=node('details');
+ details.append(node('summary', 'Danh sách '+names.length+' tập'));
+ const list=node('ol');
+ for(const name of names)list.append(node('li',name));
+ details.append(list);
+ return details;
+}
 async function refreshProjects(){
  projectList=await api('/api/workspace/projects');const chosen=$('project').value||params.get('project');$('project').replaceChildren();
  for(const p of projectList){const o=node('option',p.name);o.value=p.id;$('project').append(o);}
  if(projectList.some(p=>p.id===chosen))$('project').value=chosen;
- $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+(p.has_video?' · Video sẵn sàng':' · Chỉ nội dung'),'small'));if(p.has_video){const label=node('label');const check=document.createElement('input');check.type='checkbox';check.dataset.mergeId=p.id;check.checked=mergeSelection.includes(p.id);check.onchange=()=>{mergeSelection=mergeSelection.filter(id=>id!==p.id);if(check.checked)mergeSelection.push(p.id);renderMergeOrder();};label.append(check,document.createTextNode('Chọn để gộp'));item.append(label);}const row=node('div',undefined,'row');if(p.has_video)row.append(button('2 · Dịch video',()=>openView('translate',p.id)));row.append(button('3 · Biên tập',()=>openView('editor',p.id)),button('4 · Upload',()=>openView('publish',p.id)));item.append(row);$('library').append(item);}
+ $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+(p.has_video?' · Video sẵn sàng':' · Chỉ nội dung'),'small'));if(p.has_video){const label=node('label');const check=document.createElement('input');check.type='checkbox';check.dataset.mergeId=p.id;check.checked=mergeSelection.includes(p.id);check.onchange=()=>{mergeSelection=mergeSelection.filter(id=>id!==p.id);if(check.checked)mergeSelection.push(p.id);renderMergeOrder();};label.append(check,document.createTextNode('Chọn để gộp'));item.append(label);}const row=node('div',undefined,'row');if(p.has_video)row.append(button('2 · Dịch video',()=>openView('translate',p.id)));row.append(button('3 · Biên tập',()=>openView('editor',p.id)),button('4 · Upload',()=>openView('publish',p.id)));if(p.episode_names?.length)item.append(episodeList(p.episode_names));item.append(row);$('library').append(item);}
  renderMergeOrder();
  if(!current || current.id!==$('project').value)await selectProject();
 }
@@ -130,12 +138,45 @@ action('youtubeLogin',async()=>{const r=await api('/api/workspace/connections/yo
 action('youtubeDisconnect',async()=>{await api('/api/workspace/connections/youtube/disconnect',{method:'POST'});await refreshConnections();});
 action('facebookConnect',async()=>{await api('/api/workspace/connections/facebook',{method:'POST',body:{page_id:$('pageId').value,token:$('pageToken').value,version:$('graphVersion').value}});$('pageToken').value='';await refreshConnections();});
 action('facebookDisconnect',async()=>{await api('/api/workspace/connections/facebook/disconnect',{method:'POST'});await refreshConnections();});
+const expandedJobs=new Set();
+function jobEpisodes(job){
+ const episodes=job.episodes;
+ const details=episodeList(episodes.map(e=>(e.done?'✓ ':e.error?'Lỗi · ':'Chờ · ')+e.url));
+ details.open=expandedJobs.has(job.id);
+ details.ontoggle=()=>{if(details.isConnected){if(details.open)expandedJobs.add(job.id);else expandedJobs.delete(job.id);}};
+ const editable=['partial','failed','interrupted','cancelled'].includes(job.status)&&!job.project_ids.length;
+ if(editable)Array.from(details.querySelectorAll('li')).forEach((line,i)=>{
+   for(const [label,delta] of [['↑',-1],['↓',1]]){
+     const other=i+delta;
+     if(other<0||other>=episodes.length)continue;
+     line.append(button(label,async()=>{
+       const urls=episodes.map(e=>e.url);
+       [urls[i],urls[other]]=[urls[other],urls[i]];
+       await api('/api/workspace/jobs/'+job.id+'/episode-order',{method:'POST',body:{urls}});
+       await refreshJobs();
+     }));
+   }
+   if(!episodes[i].done)line.append(button('Tải riêng tập này',async()=>{
+     await api('/api/workspace/jobs/'+job.id+'/retry?episode='+encodeURIComponent(episodes[i].url),{method:'POST'});
+     await refreshJobs();
+   }));
+ });
+ return details;
+}
 let lastJobSignature='';
 async function refreshJobs(){
  const jobs=await api('/api/workspace/jobs');$('connection').textContent='Máy chủ đang hoạt động';$('jobs').replaceChildren();
- for(const j of jobs.filter(j=>mode!=='publish'||j.kind==='publish')){const row=node('div',undefined,'job');const title=(j.kind==='download'?'Tải video':j.kind==='merge'?'Gộp video':'Upload '+j.platform)+' · '+j.status;row.append(node('strong',title),node('p',j.detail||j.error||'', 'small'));if(j.error)row.append(node('p',j.error));const progress=document.createElement('progress');progress.max=100;progress.value=j.percent;row.append(progress);const controls=node('div',undefined,'row');if(['queued','running'].includes(j.status))controls.append(button('Dừng sau phần đang xử lý',async()=>{await api('/api/workspace/jobs/'+j.id+'/cancel',{method:'POST'});await refreshJobs();}));if(['partial','failed','interrupted','cancelled'].includes(j.status))controls.append(button('Tiếp tục / Thử lại',async()=>{await api('/api/workspace/jobs/'+j.id+'/retry',{method:'POST'});await refreshJobs();}));for(const pid of j.project_ids||[]){controls.append(button('2 · '+pid,()=>openView('translate',pid)),button('3 · Biên tập',()=>openView('editor',pid)));}if(j.result?.url){const a=node('a','Mở video trên nền tảng');a.href=j.result.url;a.target='_blank';a.rel='noopener';controls.append(a);}row.append(controls);for(const w of j.warnings||[])row.append(node('p',w,'small'));$('jobs').append(row);}
+ for(const j of jobs.filter(j=>mode!=='publish'||j.kind==='publish')){const row=node('div',undefined,'job');const title=(j.kind==='download'?'Tải video':j.kind==='merge'?'Gộp video':'Upload '+j.platform)+' · '+j.status;row.append(node('strong',title),node('p',j.detail||j.error||'', 'small'));if(j.error)row.append(node('p',j.error));const progress=document.createElement('progress');progress.max=100;progress.value=j.percent;row.append(progress);const controls=node('div',undefined,'row');if(['queued','running'].includes(j.status))controls.append(button('Dừng sau phần đang xử lý',async()=>{await api('/api/workspace/jobs/'+j.id+'/cancel',{method:'POST'});await refreshJobs();}));if(['partial','failed','interrupted','cancelled'].includes(j.status))controls.append(button('Tiếp tục / Thử lại',async()=>{await api('/api/workspace/jobs/'+j.id+'/retry',{method:'POST'});await refreshJobs();}));if(j.grouped){
+   const done=j.episodes.filter(e=>e.done).length;
+   row.append(node('strong', 'Video gộp · '+done+'/'+j.episodes.length+' tập'),jobEpisodes(j));
+ }
+ if(j.partial_bytes>0)controls.append(button('Xóa phần tải dở ('+Math.ceil(j.partial_bytes/1024)+' KB)',async()=>{
+   await api('/api/workspace/jobs/'+j.id+'/clear-partial',{method:'POST'});
+   await refreshJobs();
+ }));
+ for(const pid of j.project_ids||[]){controls.append(button('2 · '+pid,()=>openView('translate',pid)),button('3 · Biên tập',()=>openView('editor',pid)));}if(j.result?.url){const a=node('a','Mở video trên nền tảng');a.href=j.result.url;a.target='_blank';a.rel='noopener';controls.append(a);}row.append(controls);for(const w of j.warnings||[])row.append(node('p',w,'small'));$('jobs').append(row);}
  if(!jobs.length)$('jobs').append(node('p','Chưa có tác vụ.'));
- for(const j of jobs){if(mode==='download' && ['download','merge'].includes(j.kind) && j.auto_handoff && ['completed','partial'].includes(j.status) && j.project_ids?.length && cineStorage.getItem('cw-download-'+j.id)==='waiting'){cineStorage.setItem('cw-download-'+j.id,'opened');await refreshProjects();const first=projectList.find(p=>p.id===j.project_ids[0]);if(first?.has_video)openView('translate',first.id);openView('editor',j.project_ids[0]);}}
+ for(const j of jobs){if(mode==='download' && ['download','merge'].includes(j.kind) && j.auto_handoff && ['completed','partial'].includes(j.status) && j.project_ids?.length && cineStorage.getItem('cw-download-'+j.id)==='waiting'){cineStorage.setItem('cw-download-'+j.id,'opened');await refreshProjects();const first=projectList.find(p=>p.id===j.project_ids[0]);if(first?.has_video)openView('translate',first.id);if(!j.grouped&&j.kind!=='merge')openView('editor',j.project_ids[0]);}}
  const signature=jobs.map(j=>j.id+j.status+(j.project_ids||[]).join()).join();if(signature!==lastJobSignature){lastJobSignature=signature;if(mode==='download')await refreshProjects();}
 }
 action('refreshJobs',refreshJobs);

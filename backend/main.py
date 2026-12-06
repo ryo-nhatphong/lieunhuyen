@@ -1,3 +1,5 @@
+import hashlib
+import re
 import asyncio
 import json
 import os
@@ -14,12 +16,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.bilibili_service import bili_svc
 from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
-from backend import tab_context, cancellation
+from backend import tab_context, cancellation, film_names, workspace_store
 from backend.capcut_service import generate_tts_cancellable
 PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 from backend.demo_generator import ensure_demo_project
@@ -334,7 +336,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "3.1.0",
+        "version": "3.2.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -383,6 +385,80 @@ def save_knowledge_cue(payload: KnowledgeSaveCuePayload) -> Dict[str, Any]:
     return {"saved": saved, "stats": knowledge_tm.get_stats()}
 
 
+class FilmScopeInput(BaseModel):
+    scope: str = Field(min_length=1, max_length=160)
+
+
+class NameInput(BaseModel):
+    zh: str = Field(pattern=r'^[\u3400-\u9fff]{2,16}$')
+    vi: str = Field(min_length=2, max_length=80)
+
+
+class NameReviewInput(BaseModel):
+    cue_id: str
+    previous: str
+    text: str = Field(min_length=1, max_length=8000)
+
+
+def film_scope(project):
+    return project.get('name_scope') or project['id']
+
+
+@app.post('/api/projects/{project_id}/name-scope')
+def set_name_scope(project_id: str, payload: FilmScopeInput):
+    proj = load_project(project_id)
+    scope = payload.scope.strip()
+    if not scope:
+        raise HTTPException(400, 'Nhập mã bộ phim.')
+    proj['name_scope'] = scope
+    return save_project(project_id, proj)
+
+
+@app.post('/api/projects/{project_id}/names')
+def confirm_name(project_id: str, payload: NameInput):
+    vi = payload.vi.strip()
+    if len(vi) < 2:
+        raise HTTPException(400, 'Nhập tên Việt.')
+    knowledge_tm.lock_name(film_scope(load_project(project_id)), payload.zh, vi)
+    return {'ok': True}
+
+
+@app.get('/api/projects/{project_id}/names')
+def review_names(project_id: str, zh: str = ''):
+    scope = film_scope(load_project(project_id))
+    rules = knowledge_tm.name_rules(scope)
+    affected = []
+    for record in PROJECTS_DIR.glob('*/project.json'):
+        proj = json.loads(record.read_text(encoding='utf-8'))
+        if film_scope(proj) != scope:
+            continue
+        for cue in proj.get('cues', []):
+            missing, _ = film_names.pending(cue, rules)
+            if missing:
+                affected.append(dict(project_id=proj['id'], title=proj.get('name'), cue_id=cue['id'],
+                                     index=cue['index'], source=cue['source_text'], text=cue['translated_text'],
+                                     expected=[r['vi'] for r in missing]))
+    history = knowledge_tm.historical_names(zh) if re.fullmatch(r'[\u3400-\u9fff]{2,16}', zh) else []
+    return dict(scope=scope, rules=rules, evidence=knowledge_tm.name_evidence(scope),
+                history=history, affected=affected)
+
+
+@app.post('/api/projects/{project_id}/name-review')
+def approve_name_review(project_id: str, payload: NameReviewInput):
+    proj = load_project(project_id)
+    cue = next((c for c in proj.get('cues', []) if c.get('id') == payload.cue_id), None)
+    if not cue or cue.get('translated_text') != payload.previous:
+        raise HTTPException(409, 'Câu đã thay đổi. Rà lại trước khi lưu.')
+    if not payload.text.strip():
+        raise HTTPException(400, 'Câu dịch đang trống.')
+    if payload.text != payload.previous:
+        cue['translated_text'] = payload.text
+        film_names.reset_voice(cue)
+    _, cue['name_approval'] = film_names.pending(cue, knowledge_tm.name_rules(film_scope(proj)))
+    cue.pop('name_review', None)
+    return save_project(project_id, proj)
+
+
 @app.get("/api/local-llm/status")
 def get_local_llm_status() -> Dict[str, Any]:
     return local_llm_svc.get_status()
@@ -418,6 +494,7 @@ def add_qt_custom_name(payload: QTAddNamePayload) -> Dict[str, Any]:
                 },
             )
         proj["glossary"] = glossary
+        knowledge_tm.lock_name(film_scope(proj), payload.zh_name.strip(), payload.vi_name.strip())
         save_project(payload.project_id, proj)
     return {"qt_result": res, "project": proj}
 
@@ -539,12 +616,13 @@ def preview_voice(payload: VoicePreviewPayload):
 @app.get("/api/projects")
 def list_projects() -> Dict[str, Any]:
     ensure_demo_project()
+    hidden = workspace_store.legacy_grouped_episodes()
     items = []
     for p in sorted(PROJECTS_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
         if p.is_dir() and (p / "project.json").exists():
             try:
                 data = json.loads((p / "project.json").read_text(encoding="utf-8"))
-                if not data.get("video_file"):
+                if not data.get("video_file") or data.get("episode_of") or data["id"] in hidden:
                     continue
                 items.append(
                     {
@@ -842,7 +920,8 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="Vui lòng nhập ít nhất 1 đường link Video hoặc Playlist.")
 
     # Expand playlist or Hongguo series URLs automatically if caller passed a single raw link without probing first
-    from backend.hongguo_service import hongguo_svc, merge_mp4_files
+    from backend.hongguo_service import hongguo_svc
+    from backend.video_merge import merge_videos
 
     expanded_urls: List[str] = []
     if len(target_urls) == 1 and (
@@ -879,6 +958,11 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
         100 * total,
     )
 
+    context = workspace_store.DOWNLOAD_CONTEXT.get()
+    if context and workspace_store.get_task(context[0]).get('cancel'):
+        _finish_job(job_id)
+        raise InterruptedError('Đã dừng hàng đợi tải.')
+
     progress_lock = threading.Lock()
     item_progress: Dict[int, int] = {i: 0 for i in range(total)}
 
@@ -897,11 +981,22 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
         if _is_job_cancelled(job_id):
             raise RuntimeError("Đã hủy theo yêu cầu.")
 
-        proj_id = f"dl-{uuid.uuid4().hex[:7]}"
+        context = workspace_store.DOWNLOAD_CONTEXT.get()
+        episode_key = hashlib.sha256(url.encode()).hexdigest()
+        proj_id = (f"dl-{context[0]}-{episode_key[:16]}" if context else f"dl-{uuid.uuid4().hex[:7]}")
         proj_dir = PROJECTS_DIR / proj_id
-        proj_dir.mkdir(parents=True, exist_ok=True)
         video_filename = "source_video.mp4"
-        video_path = proj_dir / video_filename
+        if context and (proj_dir / 'project.json').is_file():
+            saved = load_project(proj_id)
+            return {"project": saved, "sub_source": "existing", "cues_count": len(saved.get("cues", []))}
+        work_dir = workspace_store.partial_dir(context[0]) / episode_key if context else proj_dir
+        work_dir.mkdir(parents=True, exist_ok=True)
+        video_path = work_dir / video_filename
+        if context and (work_dir / 'project.json').is_file() and video_path.is_file():
+            proj_dir.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(work_dir, proj_dir)
+            saved = load_project(proj_id)
+            return {"project": saved, "sub_source": "existing", "cues_count": len(saved.get("cues", []))}
 
         try:
             dl_res = downloader_svc.download_media(
@@ -931,12 +1026,32 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                     "style_profile": payload.style_profile,
                 },
             )
-            _ensure_webm_preview_async(proj_dir, video_path)
-            saved = save_project(proj_id, proj_data)
-            _report_item(item_idx, 100, 100, f"✅ Hoàn tất: {title[:32]}")
+            if dl_res.get('series_id'):
+                proj_data['name_scope'] = f"{platform}:{dl_res['series_id']}"
+            elif dl_res.get('bvid'):
+                proj_data['name_scope'] = 'Bilibili:' + dl_res['bvid']
+            else:
+                proj_data['name_scope'] = 'url-' + episode_key[:24]
+            if context:
+                if context[1]:
+                    proj_data["episode_of"] = 'merge-' + context[0][:16]
+                tab_context.check_open()
+                for extra in work_dir.iterdir():
+                    if extra != video_path and extra.is_file():
+                        extra.unlink()
+                proj_data['updated_at'] = int(time.time())
+                workspace_store.write_json(work_dir / 'project.json', proj_data)
+                proj_dir.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(work_dir, proj_dir)
+                saved = proj_data
+            else:
+                saved = save_project(proj_id, proj_data)
+            if not proj_data.get("episode_of"):
+                _ensure_webm_preview_async(proj_dir, proj_dir / video_filename)
             return {"project": saved, "sub_source": sub_source, "cues_count": len(cues)}
         except Exception:
-            shutil.rmtree(proj_dir, ignore_errors=True)
+            if not context:
+                shutil.rmtree(proj_dir, ignore_errors=True)
             raise
 
     created: List[Dict[str, Any]] = []
@@ -977,7 +1092,7 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                             errors.append({"url": url, "error": str(exc)})
 
                 ordered_indices = sorted(part_results.keys())
-                if not ordered_indices:
+                if len(ordered_indices) != total:
                     raise HTTPException(
                         status_code=500,
                         detail=f"Tải thất bại: {errors[0]['error'] if errors else 'Không có tập nào tải thành công'}",
@@ -987,10 +1102,11 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                     job_id,
                     max(0, 100 * total - 2),
                     100 * total,
-                    f"🎬 Đang ghép không nén {len(ordered_indices)} tập bằng FFmpeg...",
+                    f"Đang gộp {len(ordered_indices)} tập...",
                 )
                 ordered_paths = [part_results[i]["path"] for i in ordered_indices]
-                merge_mp4_files(ordered_paths, video_path)
+                merge_videos(ordered_paths, video_path, lambda: _is_job_cancelled(job_id),
+                             lambda label: _update_job(job_id, 100 * total - 1, 100 * total, label))
                 shutil.rmtree(parts_dir, ignore_errors=True)
 
                 first_meta = part_results[ordered_indices[0]]["meta"]
@@ -1547,8 +1663,16 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
     )
     try:
         last_ckpt_ts = [0.0]
+        initial_text = {c['index']: c.get('translated_text') for c in cues_list}
+        def invalidate_changed_voices(items):
+            for cue in items:
+                if initial_text.get(cue['index']) != cue.get('translated_text'):
+                    film_names.reset_voice(cue)
+                    cue.pop('name_approval', None)
+
 
         def _checkpoint_save(updated_cues: List[Dict[str, Any]], force: bool = False) -> None:
+            invalidate_changed_voices(updated_cues)
             proj["cues"] = updated_cues
             now_ts = time.time()
             if force or (now_ts - last_ckpt_ts[0] >= 25.0):
@@ -1561,6 +1685,12 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
                 proj["style_profile"] = bucket
             save_project(project_id, proj)
 
+        scope = film_scope(proj)
+        existing = {r['zh'] for r in knowledge_tm.name_rules(scope) if r['locked']}
+        for entry in proj.get('glossary') or []:
+            if (entry.get('role') == 'Từ điển QuickTranslator (Names2)' and entry.get('zh_name')
+                    and entry.get('vi_name') and entry['zh_name'] not in existing):
+                knowledge_tm.lock_name(scope, entry['zh_name'], entry['vi_name'])
         trans_res = gemini_svc.translate_cues(
             cues=proj.get("cues") or [],
             glossary=proj.get("glossary") or [],
@@ -1577,11 +1707,13 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             stop_on_quota_exhausted=payload.stop_on_quota_exhausted,
             style_profile=payload.style_profile or proj.get("style_profile") or "",
             project_title=proj.get("name") or "",
+            name_scope=film_scope(proj),
             auto_context_bible=proj.get("auto_context_bible"),
             deepseek_api_keys=ds_keys,
             deepseek_base_url=ds_base_url,
             deepseek_model=ds_model,
         )
+        invalidate_changed_voices(trans_res["cues"])
         proj["cues"] = trans_res["cues"]
         if trans_res.get("glossary") is not None:
             proj["glossary"] = trans_res["glossary"]
@@ -1641,6 +1773,8 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
     if payload.text is not None:
         target_cue["translated_text"] = payload.text
 
+    if film_names.pending(target_cue, knowledge_tm.name_rules(film_scope(proj)))[0]:
+        raise HTTPException(409, 'Duyệt tên riêng của câu này trước khi tạo giọng đọc.')
     voice = payload.voice_type or proj.get("default_voice", "BV074_streaming")
     target_cue["voice_type"] = voice
 
@@ -1707,6 +1841,10 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             g["voice_type"] = single_voice
         proj["glossary"] = glossary
 
+    rules = knowledge_tm.name_rules(film_scope(proj))
+    pending = [str(c['index']) for c in cues if film_names.pending(c, rules)[0]]
+    if pending:
+        raise HTTPException(409, 'Rà lại tên riêng trước khi tạo giọng đọc, câu ' + ', '.join(pending[:15]))
     # Merge adjacent duplicate STT cues ONLY when they are truly contiguous (gap <= 600ms)
     i = 0
     while i < len(cues) - 1:

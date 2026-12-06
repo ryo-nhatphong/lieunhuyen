@@ -524,8 +524,11 @@ Transcript:
             format_story_bible_prompt,
         )
         from backend.knowledge_tm import knowledge_tm
+        from backend import film_names
         from backend.local_llm_service import local_llm_svc
 
+        film = kwargs.get("name_scope") or ""
+        rules = knowledge_tm.name_rules(film) if film else []
         total_all = len(cues)
         target_cues = [
             c for c in cues if not (skip_translated and (c.get("translated_text") or "").strip())
@@ -584,6 +587,27 @@ Transcript:
             ai_call_fn=ai_bible_fn,
             existing_bible=auto_context_bible,
         )
+        candidates = list(auto_bible.get("key_characters") or [])
+        if film:
+            # A name can already be in the Story Bible, so the model need not repeat it in "names".
+            candidates.extend(dict(zh=g.get("zh_name") or "", vi=g.get("vi_name") or "") for g in (glossary or []))
+            readings = [{"zh": z, "vi": qt_engine.to_han_viet(z, title_case=True)}
+                        for z in {ch.get("zh") for ch in candidates if ch.get("zh")}]
+            knowledge_tm.learn_from_archive(film, candidates + readings, [c.get("source_text") for c in cues], auto_bible["bucket"])
+            rules = knowledge_tm.name_rules(film)
+
+        def learn_resolved(items):
+            if film and candidates:
+                knowledge_tm.learn_names(film, ((ch["zh"], ch["vi"], c.get("source_text") or "",
+                                                  c.get("translated_text") or "")
+                                                 for c in items for ch in candidates if ch.get("zh") and ch.get("vi")))
+                rules[:] = knowledge_tm.name_rules(film)
+
+        if rules:
+            by_zh = {r["zh"]: r["vi"] for r in rules}
+            auto_bible = dict(auto_bible)
+            auto_bible["key_characters"] = [dict(ch, vi=by_zh.get(ch.get("zh"), ch.get("vi")))
+                                            for ch in auto_bible.get("key_characters", [])]
         style_profile = auto_bible["bucket"]
         if bible_callback is not None:
             try:
@@ -609,6 +633,12 @@ Transcript:
             tm_hits, remaining_cues = knowledge_tm.lookup_batch(
                 remaining_cues, style_profile=style_profile
             )
+            for c in target_cues:
+                cid = int(c["index"])
+                if cid in tm_hits and film_names.conflicts(rules, c["source_text"], tm_hits[cid]):
+                    del tm_hits[cid]
+                    remaining_cues.append(c)
+            remaining_cues.sort(key=lambda c: int(c["index"]))
             if tm_hits:
                 for c in target_cues:
                     cid = int(c["index"])
@@ -650,7 +680,8 @@ Transcript:
                 glossary = glossary or []
 
         glossary_clean: List[Dict[str, str]] = []
-        seen_gl_zh = set()
+        glossary_clean.extend({"zh": r["zh"], "vi": r["vi"]} for r in rules)
+        seen_gl_zh = {r["zh"] for r in rules}
         # Priority 1: Characters locked by Auto Story Bible (guarantees name, gender & pronoun consistency)
         for ch in (auto_bible.get("key_characters") or []):
             zh = (ch.get("zh") or "").strip()
@@ -708,8 +739,9 @@ Transcript:
                     if saved_here:
                         local_hit_count += len(saved_here)
                         done_so_far = min(total_all, done_so_far + len(saved_here))
+                        learn_resolved(saved_here)
                         knowledge_tm.save_batch(
-                            saved_here,
+                            [c for c in saved_here if not film_names.review_cue(c, rules)],
                             style_profile=style_profile,
                             source_engine=f"local:{local_llm_svc.select_best_model() or 'ollama'}",
                             quality_score=0.80,
@@ -849,7 +881,9 @@ Transcript:
 
             # Per-Batch Glossary Filtering: only include terms appearing in this sub-batch
             joined_zh = " ".join((c.get("source_text") or "") for c in sub_batch)
-            batch_glossary = [g for g in glossary_clean if g["zh"] in joined_zh]
+            active = {g['zh']: g for g in glossary_clean if g['zh'] in joined_zh}
+            active.update({r['zh']: {'zh': r['zh'], 'vi': r['vi']} for r in rules if r['zh'] in joined_zh})
+            batch_glossary = list(active.values())
             glossary_json_str = (
                 json.dumps(batch_glossary, ensure_ascii=False, indent=2)
                 if batch_glossary
@@ -877,6 +911,9 @@ Transcript:
                 previous_context_block=previous_context_block,
                 transcript_block=transcript_block,
             )
+            if film:
+                prompt += ('\nTrong mỗi mục JSON, chỉ khi gặp tên riêng mới ngoài bảng tên, thêm '
+                           'trường names dạng [{"zh":"chữ gốc","vi":"tên trong bản dịch"}].')
             if strict_no_cjk:
                 prompt += (
                     "\n\n[CẢNH BÁO BẮT BUỘC — CẤM SÓT CHỮ HÁN]: "
@@ -901,7 +938,18 @@ Transcript:
                     temperature=0.15 if strict_no_cjk else 0.2,
                     json_mode=True,
                 )
-            return self._parse_gemini_json_output(raw_out, sub_batch)
+            parsed = self._parse_gemini_json_output(raw_out, sub_batch)
+            if film:
+                candidates = film_names.names_in_response(raw_out)
+                evidence = []
+                for cue in sub_batch:
+                    idx = int(cue['index'])
+                    for pair in candidates.get(idx, []):
+                        if isinstance(pair, dict) and isinstance(pair.get('zh'), str) and isinstance(pair.get('vi'), str):
+                            evidence.append((pair['zh'].strip(), pair['vi'].strip(), cue['source_text'], parsed.get(idx, '')))
+                knowledge_tm.learn_names(film, evidence)
+                rules[:] = knowledge_tm.name_rules(film)
+            return parsed
 
         failed_batches = 0
         consecutive_errors = 0
@@ -936,6 +984,7 @@ Transcript:
                 retry_needed = [
                     c for c in batch
                     if int(c["index"]) not in parsed_map or _has_cjk(parsed_map.get(int(c["index"]), ""))
+                    or film_names.conflicts(rules, c["source_text"], parsed_map.get(int(c["index"]), ""))
                 ]
                 if retry_needed:
                     for m_start in range(0, len(retry_needed), 16):
@@ -956,11 +1005,17 @@ Transcript:
                             val = _scrub_leftover_cjk(val)
                         c["translated_text"] = val
                         saved_in_batch.append(c)
-                        if not had_cjk and val and not _has_cjk(val):
+                        if film_names.conflicts(rules, c['source_text'], val):
+                            c['name_review'] = True
+                        else:
+                            c.pop('name_review', None)
+                        if not c.get('name_review') and not had_cjk and val and not _has_cjk(val):
                             clean_for_tm.append(c)
                 if saved_in_batch:
                     gemini_hit_count += len(saved_in_batch)
                 if clean_for_tm:
+                    learn_resolved(clean_for_tm)
+                    clean_for_tm = [c for c in clean_for_tm if not film_names.review_cue(c, rules)]
                     knowledge_tm.save_batch(
                         clean_for_tm,
                         style_profile=style_profile,
