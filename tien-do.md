@@ -132,3 +132,7 @@
 ## 2026-12-06 — v3.2
 
 Gộp nhiều tập thành một dự án, nối nhanh MP4 tương thích, dọn phần tải dở và giữ tên nhân vật theo bộ phim. [Ghi chú sử dụng](docs/RELEASE_3.2.md)
+
+## Cập nhật luật 3.1.1
+
+Đã nhập luật phát hành 3.1.1 từ commit `977c2af` của nhánh `v3.1`, cùng ADR-0002 và thay đổi xác thực của Knowledge Sync. Khi phát hành, làm theo `RELEASE_RULES.md`. Script `release_version.py` cũ tự đẩy Knowledge và chưa thực hiện quy trình 3.1.1.

@@ -1,47 +1,69 @@
 # LUẬT PHÁT HÀNH & KHO TRI THỨC — CINEWEAVE STUDIO
-**Hiệu lực:** bắt buộc như luật MASTER (MASTER_SYSTEM_RULES.md v2, Điều 12) · ADR-0015
-**Nguồn:** chuyển nguyên văn từ MASTER v1 Điều 12 & Điều 13 ngày 2026-12-05 (không đổi nội dung).
-Ghi chú v2: "AI Local tự push" ở Bước 5 vẫn phải tuân Điều 7.3 MASTER (hỏi trước thao tác không đảo ngược nếu yêu cầu chưa rõ).
+**Phiên bản luật:** 3.1 · 2026-12-06 · bắt buộc như MASTER (`MASTER_SYSTEM_RULES.md` v3.1, Điều 12) · ADR-0015 · thay thế bản 2026-12-05.
+**Áp dụng cho mọi nhánh phiên bản** (`v2.1`, `v2.1-hotfix`, `v3.0`, `v3.1`, …). Repo `ryo-nhatphong/lieunhuyen` là **công khai**: mọi thứ đẩy lên coi như ai cũng đọc được.
 
 ---
 
-## ĐIỀU 12: QUY CHUẨN PHÁT HÀNH & ĐẨY CODE LÊN GITHUB (GITHUB RELEASE & STANDALONE VERSIONING LAW)
-1. **Tính Độc Lập Toàn Vẹn Của Mọi Phiên Bản (Standalone Version Completeness - Bắt Buộc)**:
-   - Mọi phiên bản được đẩy lên GitHub (dù là nhánh `main`, nhánh tính năng mới, hay bất kỳ Git Tag nào như `v1.0`, `v1.1`, `v1.2-hotfix`) **bắt buộc phải là một bản phân phối độc lập 100% (Self-Bootstrapping Standalone)**.
-   - Khi người dùng hoặc bất kỳ ai tải về (qua `git clone --branch <tag>` hoặc tải file `.zip` từ mục Releases trên GitHub), bản tải về phải chứa đầy đủ mã nguồn backend, frontend, bộ từ điển offline (`data/qt_dict/`), script cài đặt 1-click (`Cai_Dat_Tat_Ca.bat`) và file khởi chạy (`start_cineweave.bat`).
-   - **Tuyệt đối cấm** phát hành theo kiểu "bản vá chắp vá" (bắt người dùng phải tải `main` trước rồi mới copy đè file của bản mới lên). Mọi version đều phải chạy được độc lập ngay lập tức.
-2. **Quy Trình 5 Bước Tự Động Hóa Cho AI Local (Autonomous 5-Step Release Pipeline)**:
-   Mỗi khi người dùng yêu cầu AI Local đẩy phiên bản mới lên GitHub, AI Local phải tự giác thực hiện đúng 5 bước mà không cần người dùng nhắc lại:
-   - **Bước 1 (Sanitization):** Quét và cách ly toàn bộ video test (`data/projects/`), audio cache (`data/voice_previews/`) sang `E:\Trash\AI_Local_Cleanup`.
-   - **Bước 2 (Quality Gate):** Chạy kiểm tra bắt buộc `python check_env.py`. 8/8 module lõi phải đạt chuẩn `[OK]` trước khi commit.
-   - **Bước 3 (Changelog):** Tự động cập nhật ngày tháng và nhật ký tính năng vào `tien-do.md`.
-   - **Bước 4 (Git Tagging):** Gắn thẻ phiên bản theo chuẩn SemVer:
-     - Phiên bản ổn định: `vX.Y` (ví dụ `v1.0`, `v1.1`, `v2.0`).
-     - Phiên bản vá lỗi / thử nghiệm: `vX.Y-hotfix` hoặc `vX.Y-beta`.
-   - **Bước 5 (Direct Push):** Đẩy đồng thời nhánh chính và Git Tag lên GitHub:
-     ```bash
-     git push origin <branch>
-     git push origin <tag_name>
-     ```
-   - **Bước 6 (Đồng Bộ Kho Tri Thức Bắt Buộc — Không Cần Hỏi Lại):** Ngay trong cùng lượt phát hành phiên bản mới (vX.Y), **BẮT BUỘC tự động chạy `knowledge_sync.sync_push()`** để Merge → nén `translation_memory.db` thành `knowledge_pack.zip` → đẩy thay thế lên GitHub Releases tag `knowledge-latest`. Tuyệt đối không tách rời hay chờ người dùng nhắc lại.
-3. **Giới Hạn Dung Lượng Source-Only (< 100MB)**:
-   - File `.gitignore` phải luôn loại trừ: `runtime/`, `venv/`, `data/projects/`, `*.mp4`, `*.webm`, `*.mp3`.
-   - Dung lượng mã nguồn theo dõi (tracked repository size) bắt buộc phải duy trì dưới **50 MB** (xa dưới ngưỡng 100MB của GitHub).
+## ĐIỀU 12 — PHÁT HÀNH & ĐẨY CODE LÊN GITHUB
 
-## ĐIỀU 13: QUY CHUẨN LƯU TRỮ & ĐỒNG BỘ KHO TRI THỨC (KNOWLEDGE PACK RELEASE LAW)
-1. **Tách Biệt Mã Nguồn & Kho Tri Thức (Source vs. Knowledge Separation)**:
-   - Mã nguồn ứng dụng (backend, frontend, script, bộ từ điển lõi) được quản lý trên nhánh Git và Tag phiên bản (`v1.x`) với kích thước nhẹ `< 50 MB`.
-   - **Kho Tri Thức dịch thuật (`translation_memory.db` / dữ liệu học tích lũy)** tuyệt đối không đẩy trực tiếp vào lịch sử Git (`git commit`): file `.gitignore` phải loại trừ `*.db`, `data/knowledge/`, `knowledge_pack.zip`.
-   - Kho Tri Thức được đóng gói thành **1 file `.zip` duy nhất (`knowledge_pack.zip`)** và lưu trữ tại mục **GitHub Releases** trên tag cố định **`knowledge-latest`** (tận dụng giới hạn **2 GB / 1 file asset** của GitHub Releases).
-2. **Quy Trình Đồng Bộ Up-to-Date (Pull → Local Learn → Merge → Replace Push)**:
-   - **Pull:** Khi cần sử dụng hoặc cài trên máy mới, phần mềm/script tải `knowledge_pack.zip` mới nhất từ Release `knowledge-latest` về giải nén vào thư mục tri thức local (`D:\AI Local\knowledge\`).
-   - **Local Learn:** Trong quá trình dịch phim, mọi bản dịch chuẩn mới từ AI và bản chỉnh sửa tay của người dùng được ghi trực tiếp vào SQLite local (`< 0.5 ms` tra cứu).
-   - **Merge & Replace Push:** Khi đẩy cập nhật lên kho:
-     1. Nếu có bản `knowledge_pack.zip` hiện hành trên `knowledge-latest`, **tải về và Merge (trộn các cặp câu mới)** vào SQLite local để không ghi đè mất dữ liệu giữa nhiều máy.
-     2. Nén toàn bộ kho đã trộn thành **1 file `knowledge_pack.zip`** mới nhất.
-     3. **Xóa file `.zip` cũ** trên Release `knowledge-latest` và **upload file `.zip` mới** thay thế — đảm bảo kho luôn ở trạng thái *up-to-date* duy nhất, không giữ rác bản cũ.
-3. **Bắt Buộc Phát Hành Đồng Thời Với Mọi Phiên Bản (Mandatory Co-Release Law):**
-   - Mỗi khi người dùng yêu cầu đẩy/up phiên bản mới (`vX.Y`) lên GitHub, AI **bắt buộc tự động đóng gói và đẩy luôn `knowledge_pack.zip` mới nhất lên Release `knowledge-latest` trong cùng một lượt phát hành** mà không cần hỏi lại. Mọi máy mới tải bản `vX.Y` về chỉ cần bấm Sync 1-click là có ngay kho câu dịch mới nhất đi kèm.
-4. **Luật Chặn Khởi Chạy & Chặn Hoàn Toàn Từ Bước 1 Khi Thiếu `.db` (Mandatory Knowledge DB Gate):**
-   - **Khi cài đặt (`Cai_Dat_Tat_Ca.bat`) & khởi chạy (`start_cineweave.bat`, `check_env.py`):** Bắt buộc kiểm tra `translation_memory.db` (tồn tại và có `> 0` câu). Nếu không có hoặc trống `0` câu → **báo lỗi nghiêm trọng ngay lúc khởi chạy**, bật hộp thoại hỏi tải gấp `knowledge_pack.zip` từ `knowledge-latest`; nếu người dùng không tải hoặc tải thất bại thì **chặn khởi chạy (`exit /b 1`)**.
-   - **Trong ứng dụng (Backend Middleware + Frontend UI):** Nếu `translation_memory.db` trống `0` câu → **chặn hoàn toàn ngay từ Bước 1** (Backend trả `HTTP 428 KNOWLEDGE_DB_MISSING` cho mọi thao tác `/api/projects*`, `/api/downloader*`; Frontend khóa toàn màn hình bằng modal `#knowledgeMissingGateModal` không thể đóng cho đến khi bấm **Tải Gấp Kho Tri Thức Ngay** thành công).
+### 12.1 Mỗi phiên bản là bản độc lập (giữ nguyên)
+Mọi nhánh/tag phát hành phải tự chạy được khi `git clone --branch <tag>` hoặc tải ZIP: đủ backend, frontend, từ điển offline (`data/qt_dict/`), `Cai_Dat_Tat_Ca.bat`, `start_cineweave.bat`. Cấm "bản vá chắp vá" bắt người dùng chép đè lên bản khác.
+
+### 12.2 Cách ly phiên bản & tag bất biến (MỚI — quyết định người dùng 2026-12-05)
+- Mỗi phiên bản có **nhánh riêng cùng tên** (`vX.Y`, `vX.Y-hotfix`). Hotfix dựng từ mã gốc của chính phiên bản đó, không lấy code bản mới hơn.
+- **Không bao giờ dời, xóa hay ghi đè một tag đã phát hành.** Cấm `git push --force`, `git tag -f`, `git push --delete` với tag/nhánh phát hành.
+- Sửa một bản cũ = commit mới lên nhánh của bản đó (tag cũ đứng yên); nếu cần bản tải mới → tag mới (`vX.Y.1`, `vX.Y-hotfix2`).
+- **Không đẩy lên `main` / `lieunhulong`** trừ khi người dùng nói rõ tên nhánh đó.
+
+### 12.3 Quy trình phát hành (chỉ chạy khi người dùng ra lệnh, có nêu phiên bản)
+1. **Dọn dữ liệu thử:** liệt kê file test/cache trong repo (`data/projects/`, `data/voice_previews/`) → chuyển sang `E:\Trash\AI_Local_Cleanup\<ngày>_release\`. Không đụng dữ liệu người dùng ngoài repo; không xóa thẳng.
+2. **Cổng chất lượng (mức L, MASTER Điều 7):** `python check_env.py` đạt toàn bộ + cả bộ test **1 lần** (`venv\Scripts\python.exe -m unittest discover -s tests`). Hỏng → sửa đúng file hỏng, chạy lại file đó; cùng lỗi 2 lần → dừng, báo.
+3. **Nhật ký:** cập nhật `tien-do.md` và `docs/RELEASE_<phiên bản>.md`.
+4. **Quét bí mật trước khi commit:** `git diff --cached` không được chứa `ghp_`, `github_pat_`, `AIza`, `sk-`, file `.env`, `*.db`, `configs/`.
+5. **Kiểm tra remote trước khi đẩy:** `git fetch origin <nhánh>`; chỉ đẩy khi là **fast-forward**. Bị từ chối/xung đột → **dừng và hỏi người dùng**, không tự gộp hay ghi đè (thay ADR-0001 mục 2.3).
+6. **Đẩy đúng nhánh & tag của phiên bản đó:** `git push origin <nhánh>` rồi `git push origin <tag_mới>`. Sau đó xác minh bằng `git ls-remote origin` (commit nhánh khớp, tag cũ không đổi).
+
+### 12.4 Xác thực khi push, bí mật & token (agent làm theo, không hỏi lại)
+**Nguyên tắc:** repo công khai → `clone`/`pull` không cần đăng nhập. `push` (nhánh, tag, Release) cần **tài khoản GitHub có quyền Write** trên `ryo-nhatphong/lieunhuyen`. Credential do **người dùng đăng nhập 1 lần trên mỗi máy**; agent chỉ chạy lệnh git, **không bao giờ nhập, xin, tạo, in hay ghi token**.
+
+**Agent làm đúng các bước sau trước mỗi lần push (sau khi người dùng đã ra lệnh phát hành theo 12.3):**
+1. **Remote sạch:** `git remote get-url origin` phải đúng `https://github.com/ryo-nhatphong/lieunhuyen.git`. Thấy `<thứ gì đó>@github.com` → đặt lại ngay bằng `git remote set-url origin https://github.com/ryo-nhatphong/lieunhuyen.git` (không in URL cũ ra log/báo cáo) và báo người dùng token đó coi như đã lộ.
+2. **Kiểm quyền không bật hộp thoại:** đặt `GCM_INTERACTIVE=never` và `GIT_TERMINAL_PROMPT=0` rồi chạy `git push --dry-run origin refs/heads/<nhánh>:refs/heads/<nhánh>`.
+   - Chạy được → push thật bằng đúng lệnh đó (bỏ `--dry-run`), không hỏi thêm về đăng nhập.
+   - Lỗi `Authentication failed` / `403` / `could not read Username` → **dừng**, báo người dùng chạy 1 lần: `git credential-manager github login` (chọn **Browser**, hoặc **Token** rồi dán fine-grained token vào cửa sổ đó). Xong thì chạy lại bước 2. **Không** bảo người dùng dán token vào chat.
+   - Lỗi `403` dù đã đăng nhập → tài khoản không có quyền Write: báo người dùng (chủ repo thêm collaborator, hoặc fork + Pull Request). Không thử cách khác.
+3. **Luôn ghi đủ `refs/heads/<nhánh>`** và `refs/tags/<tag>`: repo có nhánh và tag trùng tên (`v3.1`, `v3.0`…), ghi tắt sẽ lỗi `matches more than one` hoặc đẩy nhầm tag.
+
+**Máy chưa có credential:**
+- Windows có giao diện: cài Git for Windows (kèm Git Credential Manager, `credential.helper=manager`), rồi `git credential-manager github login`. Credential lưu trong Windows Credential Manager, theo từng máy + từng user Windows; không nằm trong repo, không theo bản clone.
+- Máy không giao diện (server/CI): người dùng đặt biến môi trường `GITHUB_TOKEN` (hoặc secret của nền tảng); cho git dùng qua GitHub CLI: `gh auth setup-git`.
+- Mỗi máy một **fine-grained token** riêng: chỉ repo `ryo-nhatphong/lieunhuyen`, quyền **Contents: Read and write**, nên có hạn dùng. Mất/lộ một máy → chỉ thu hồi token của máy đó.
+
+**`knowledge_sync.py`:** từ v3.1 lấy token theo thứ tự biến môi trường `GITHUB_TOKEN`/`GH_TOKEN` → `git credential fill` (Credential Manager); không đọc URL remote. Bản v3.0/v2.1-hotfix còn đoạn đọc token từ URL, nhưng vì bước 1 ở trên bắt remote sạch nên đoạn đó không lấy được gì và sẽ rơi xuống `git credential fill`.
+
+**Cấm:** lưu token trong URL remote, code, file config trong repo, commit, log, báo cáo, chat. Quét bí mật theo 12.3 bước 4. Token lỡ lộ (chat, URL, log) → người dùng thu hồi ngay trên GitHub (Settings → Developer settings → Personal access tokens), tạo/regenerate token mới, đăng nhập lại bằng `git credential-manager github login`.
+
+### 12.5 Giới hạn dung lượng (giữ nguyên)
+`.gitignore` luôn loại `runtime/`, `venv/`, `data/projects/`, `*.mp4`, `*.webm`, `*.mp3`, `*.db`, `data/knowledge/`, `knowledge_pack.zip`. Mã nguồn theo dõi < 50 MB; không file nào > 100 MB.
+
+## ĐIỀU 13 — KHO TRI THỨC (`translation_memory.db` → `knowledge_pack.zip`)
+
+### 13.1 Tách mã nguồn & tri thức (giữ nguyên)
+Kho tri thức không bao giờ vào lịch sử Git. Chỉ lưu dạng **1 file `knowledge_pack.zip`** trên Release tag cố định `knowledge-latest`.
+
+### 13.2 Đồng bộ: Pull → học local → Merge → thay thế
+1. Có bản `knowledge_pack.zip` trên `knowledge-latest` → tải về, **merge** vào SQLite local (không ghi đè dữ liệu máy khác).
+2. Nén kho đã merge thành `knowledge_pack.zip` mới.
+3. **Upload bản mới trước, kiểm hash/kích thước khớp, rồi mới gỡ bản cũ.** Upload lỗi → giữ nguyên bản cũ.
+
+### 13.3 Đẩy kho tri thức cùng phát hành — phải hỏi (SỬA)
+Kho chứa câu dịch của người dùng và repo là công khai → **chỉ chạy `knowledge_sync.sync_push()` khi người dùng xác nhận trong lượt phát hành đó** (vd "đẩy cả kho tri thức"). AI nhắc một câu, không tự đẩy.
+
+### 13.4 Chặn khởi chạy khi thiếu `.db` (giữ nguyên hành vi)
+Cài đặt/khởi chạy (`Cai_Dat_Tat_Ca.bat`, `start_cineweave.bat`, `check_env.py`) kiểm `translation_memory.db` tồn tại và > 0 câu; thiếu → báo lỗi, hỏi tải `knowledge_pack.zip`, không tải được thì chặn (`exit /b 1`). Trong app: backend trả `HTTP 428 KNOWLEDGE_DB_MISSING` cho `/api/projects*`, `/api/downloader*`; frontend khóa bằng `#knowledgeMissingGateModal` đến khi tải xong.
+
+---
+## Nhật ký thay đổi
+- **3.1.1 (2026-12-06):** viết lại 12.4 thành quy trình xác thực khi push cho agent (remote sạch → push thử không bật hộp thoại → push; lỗi xác thực thì người dùng `git credential-manager github login`), ghi đủ `refs/heads/`, mỗi máy một fine-grained token, `knowledge_sync.py` lấy token từ env/Credential Manager.
+- **3.1 (2026-12-06):** thêm 12.2 (cách ly phiên bản, tag bất biến, cấm force-push), 12.4 (cấm token trong URL remote); 12.3 bắt buộc fetch + fast-forward, xung đột phải hỏi (bỏ "tự giải quyết không cần hỏi" của ADR-0001 §2.3), quét bí mật; 13.2 upload trước rồi mới gỡ bản cũ; 13.3 đẩy kho tri thức phải được người dùng xác nhận. Đồng bộ MASTER v3.1 (Điều 7 kiểm chứng tương xứng: phát hành = mức L).
+- 2026-12-05: chuyển nguyên văn từ MASTER v1 Điều 12–13.

@@ -11,3 +11,7 @@
 ## Cài trên Windows
 
 Giải nén trọn bộ vào một thư mục mới, chạy `Cai_Dat_Tat_Ca.bat`, tải Knowledge khi được yêu cầu, rồi mở `CineWeaveStudio.exe`. Bản này dùng lại launcher Windows của v3.1. Mã phiên bản ứng dụng tại `/api/health` là `3.2.0`.
+
+## Cập nhật luật 3.1.1
+
+Đã nhập luật phát hành 3.1.1 từ commit `977c2af` của nhánh `v3.1`, cùng ADR-0002 và thay đổi xác thực của Knowledge Sync. Khi phát hành, làm theo `RELEASE_RULES.md`. Script `release_version.py` cũ tự đẩy Knowledge và chưa thực hiện quy trình 3.1.1.
