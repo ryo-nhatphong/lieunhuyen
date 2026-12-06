@@ -241,9 +241,11 @@ function syncWorkspaceToggleButtons() {
   const rightHidden = document.body.classList.contains("ws-hide-right");
   if (el("btnToggleLeftPane")) {
     el("btnToggleLeftPane").classList.toggle("panel-toggle-active", !leftHidden);
+    el("btnToggleLeftPane").setAttribute("aria-pressed", String(!leftHidden));
   }
   if (el("btnToggleRightPane")) {
     el("btnToggleRightPane").classList.toggle("panel-toggle-active", !rightHidden);
+    el("btnToggleRightPane").setAttribute("aria-pressed", String(!rightHidden));
   }
 }
 
@@ -1691,7 +1693,7 @@ function renderTimeline() {
     ? ` [Cửa sổ Timeline: ${formatTimeMs(winStartSec * 1000)} → ${formatTimeMs(winEndSec * 1000)}]`
     : "";
   const origVolPct = Math.round(((state.project.audio_settings || {}).original_volume ?? 0.25) * 100);
-  vClip.textContent = `🎬 ${state.project.name} (${state.project.width}x${state.project.height}) · Âm gốc: ${origVolPct}%${winLabel}`;
+  vClip.textContent = `[Video] ${state.project.name} (${state.project.width}x${state.project.height}) · Âm gốc: ${origVolPct}%${winLabel}`;
   vClip.dataset.tlAction = "video-select";
   vClip.dataset.idx = 0;
   rowVideo.appendChild(vClip);
@@ -1711,7 +1713,7 @@ function renderTimeline() {
     clip.style.width = `${Math.max(18, (bEndSec - bStartSec) * state.pxPerSec)}px`;
     clip.innerHTML = `
       <div class="tl-handle tl-handle-left" data-tl-action="blur-trim-l" data-idx="${bIdx}"></div>
-      <span>🌫️ ${escapeTimelineHtml(b.name || `Vùng làm mờ #${bIdx + 1}`)} (Sigma ${b.sigma || 24})</span>
+      <span>[Mờ] ${escapeTimelineHtml(b.name || `Vùng mờ #${bIdx + 1}`)} (Sigma ${b.sigma || 24})</span>
       <div class="tl-handle tl-handle-right" data-tl-action="blur-trim-r" data-idx="${bIdx}"></div>
     `;
     clip.dataset.tlAction = "blur-move";
@@ -1768,7 +1770,7 @@ function renderTimeline() {
       const ttsLeftPx = ((schedStartMs - winStartMs) / 1000.0) * state.pxPerSec;
       tClip.style.left = `${ttsLeftPx}px`;
       tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
-      const statusIcon = c.tts_audio_url ? (isOverflowWarn ? "⚠️ " : "🔊 ") : "⚪ (Chưa TTS) ";
+      const statusIcon = c.tts_audio_url ? (isOverflowWarn ? "[Tràn] " : "[TTS] ") : "[Chưa TTS] ";
       const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
       const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
       tClip.innerHTML = `<span>${statusIcon}${escapeTimelineHtml(c.voice_type)}${speedBadge}${volBadge}</span>`;
@@ -1779,16 +1781,23 @@ function renderTimeline() {
     }
   });
 
-  // Update Track Header Mute/Lock Toggle Visuals
+  // Update Track Header Mute/Lock Toggle Visuals & aria-pressed
   const ts = state.project.tracks_state || {};
-  if (el("btnMuteVideo")) el("btnMuteVideo").classList.toggle("active", Boolean(ts.video_muted));
-  el("btnLockVideo").classList.toggle("active", Boolean(ts.video_locked));
-  el("btnMuteBlur").classList.toggle("active", Boolean(ts.blur_muted));
-  el("btnLockBlur").classList.toggle("active", Boolean(ts.blur_locked));
-  el("btnMuteSub").classList.toggle("active", Boolean(ts.sub_muted));
-  el("btnLockSub").classList.toggle("active", Boolean(ts.sub_locked));
-  el("btnMuteTts").classList.toggle("active", Boolean(ts.tts_muted));
-  el("btnLockTts").classList.toggle("active", Boolean(ts.tts_locked));
+  const syncToggle = (id, val) => {
+    const node = el(id);
+    if (!node) return;
+    const active = Boolean(val);
+    node.classList.toggle("active", active);
+    node.setAttribute("aria-pressed", String(active));
+  };
+  syncToggle("btnMuteVideo", ts.video_muted);
+  syncToggle("btnLockVideo", ts.video_locked);
+  syncToggle("btnMuteBlur", ts.blur_muted);
+  syncToggle("btnLockBlur", ts.blur_locked);
+  syncToggle("btnMuteSub", ts.sub_muted);
+  syncToggle("btnLockSub", ts.sub_locked);
+  syncToggle("btnMuteTts", ts.tts_muted);
+  syncToggle("btnLockTts", ts.tts_locked);
 }
 
 function setupTimelineInteractions() {
@@ -3624,7 +3633,22 @@ function setupPaneResizers() {
 }
 
 function setupKeyboardShortcuts() {
+  // Close "Thêm" overflow menu on outside click or Escape
+  document.addEventListener("click", (e) => {
+    const menu = el("topbarMoreMenu");
+    if (menu && menu.open && !menu.contains(e.target)) {
+      menu.open = false;
+    }
+  });
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const menu = el("topbarMoreMenu");
+      if (menu && menu.open) {
+        menu.open = false;
+        menu.querySelector("summary")?.focus();
+        return;
+      }
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
     if (e.code === "Space") {
       e.preventDefault();

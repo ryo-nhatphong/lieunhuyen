@@ -1,7 +1,7 @@
 'use strict';
 const workspaces = new TabStore();
 window.workspaces = workspaces;
-const labels = {download:'1 · Download',translate:'2 · Dịch video',editor:'3 · Biên tập',publish:'4 · Upload'};
+const labels = {download:'1 · Tải video',translate:'2 · Dịch video',editor:'3 · Biên tập',publish:'4 · Upload'};
 const byId = id => document.getElementById(id);
 let serial = 0;
 function persist(){
@@ -22,7 +22,7 @@ function renderTabs(){
  }
  for(const tab of Object.values(workspaces.tabs))for(const [key,pane] of tab.views) pane.frame.hidden=tab.tabId!==workspaces.activeTabId || key!==tab.activeView;
  const active=workspaces.tabs[workspaces.activeTabId];
- for(const b of byId('viewBar').children){b.disabled=!active || active.closing;b.classList.toggle('active',active?.views.get(active.activeView)?.mode===b.dataset.mode);}
+ for(const b of byId('viewBar').children){const isActive=active?.views.get(active.activeView)?.mode===b.dataset.mode;b.disabled=!active || active.closing;b.classList.toggle('active',isActive);b.setAttribute('aria-current',isActive?'page':'false');}
 }
 function activate(id){workspaces.activate(id);renderTabs();persist();}
 async function createTab(mode='download',project='',restored=null){

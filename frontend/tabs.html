@@ -1,10 +1,23 @@
 <!doctype html>
 <html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CineWeave Studio</title><link rel="stylesheet" href="/tabs.css"></head>
+<title>CineWeave Studio</title><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/tabs.css"></head>
 <body>
-<header><strong>CineWeave</strong><div id="tabBar" role="tablist" aria-label="Không gian làm việc"></div><button id="addTab" aria-label="Thêm workspace" title="Thêm workspace (Ctrl+T)">+</button></header>
+<header>
+  <strong class="shell-brand"><span class="shell-logo" aria-hidden="true">CW</span><span>CineWeave</span></strong>
+  <div id="tabBar" role="tablist" aria-label="Không gian làm việc"></div>
+  <button type="button" id="addTab" aria-label="Thêm không gian làm việc mới" title="Thêm workspace (Ctrl+T)">+</button>
+</header>
 <nav id="viewBar" aria-label="Công đoạn"></nav>
-<div id="tabError" role="alert" hidden></div><main id="panes"></main>
-<dialog id="externalLink"><h2>Liên kết bên ngoài</h2><p>Sao chép liên kết để dùng trong trình duyệt của bạn. CineWeave giữ một cửa sổ duy nhất.</p><input id="externalUrl" readonly><button id="copyUrl">Sao chép</button><button id="closeExternal">Đóng</button></dialog>
+<div id="tabError" role="alert" hidden></div>
+<main id="panes"></main>
+<dialog id="externalLink">
+  <h2>Liên kết bên ngoài</h2>
+  <p>Sao chép liên kết để mở trong trình duyệt của bạn. CineWeave giữ một cửa sổ duy nhất.</p>
+  <input id="externalUrl" aria-label="Địa chỉ liên kết bên ngoài" readonly>
+  <div class="dialog-actions">
+    <button type="button" id="copyUrl" class="primary">Sao chép</button>
+    <button type="button" id="closeExternal">Đóng</button>
+  </div>
+</dialog>
 <script src="/tab_store.js"></script><script src="/tabs.js"></script>
 </body></html>

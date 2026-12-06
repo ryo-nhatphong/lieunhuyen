@@ -336,7 +336,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "3.2.0",
+        "version": "3.2.1",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),

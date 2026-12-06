@@ -79,8 +79,8 @@
       this._btnApplyAll = document.createElement("button");
       this._btnApplyAll.type = "button";
       this._btnApplyAll.className = "sub-apply-all-btn";
-      this._btnApplyAll.textContent = "Apply to All";
-      this._btnApplyAll.title = "Áp dụng style hiện tại cho toàn bộ các câu phụ đề";
+      this._btnApplyAll.textContent = "Áp dụng tất cả";
+      this._btnApplyAll.title = "Áp dụng kiểu phụ đề hiện tại cho toàn bộ các câu";
       this._btnApplyAll.addEventListener("click", () => this.store.applyToAll());
 
       rightScopeActions.append(this._btnClearOverride, this._btnApplyAll);
@@ -110,7 +110,7 @@
 
       // 3. Collapsible Group: Text
       root.appendChild(
-        this._makeAccordion("text", "Text & Typography", [
+        this._makeAccordion("text", "Chữ & kiểu chữ", [
           this._makeSelectRow("fontFamily", "Font chữ", FONT_OPTIONS),
           this._makeSliderRow("fontSize", "Cỡ chữ (%)", 1.5, 12.0, 0.1),
           this._makeFormatButtonsRow(),
@@ -125,7 +125,7 @@
 
       // 4. Collapsible Group: Stroke & Shadow
       root.appendChild(
-        this._makeAccordion("strokeShadow", "Stroke & Shadow", [
+        this._makeAccordion("strokeShadow", "Viền & đổ bóng", [
           this._makeToggleRow("strokeEnabled", "Bật viền chữ"),
           this._makeColorRow("strokeColor", "Màu viền"),
           this._makeSliderRow("strokeWidth", "Độ dày viền", 0, 16, 0.5),
@@ -140,7 +140,7 @@
 
       // 5. Collapsible Group: Background
       root.appendChild(
-        this._makeAccordion("background", "Background Box", [
+        this._makeAccordion("background", "Hộp nền phụ đề", [
           this._makeToggleRow("bgEnabled", "Bật hộp nền"),
           this._makeColorRow("bgColor", "Màu nền"),
           this._makeSliderRow("bgOpacity", "Độ mờ nền (%)", 0, 100, 1),
@@ -152,10 +152,10 @@
 
       // 6. Collapsible Group: Transform
       root.appendChild(
-        this._makeAccordion("transform", "Transform & Vị trí", [
+        this._makeAccordion("transform", "Vị trí & tỷ lệ", [
           this._makeSliderRow("posX", "Vị trí X (%)", 0, 100, 0.5),
           this._makeSliderRow("posY", "Vị trí Y (%)", 0, 100, 0.5),
-          this._makeSliderRow("scale", "Tỷ lệ (Scale)", 0.5, 2.0, 0.05),
+          this._makeSliderRow("scale", "Tỷ lệ", 0.5, 2.0, 0.05),
         ])
       );
 
@@ -452,6 +452,7 @@
       btn.className = "sub-reset-btn";
       btn.textContent = "↺";
       btn.title = "Khôi phục mặc định";
+      btn.setAttribute("aria-label", "Khôi phục mặc định " + String(key));
       btn.addEventListener("click", () => this.store.resetProperty(key));
       return btn;
     }

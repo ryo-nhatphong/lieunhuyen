@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const mode = ['download','editor','publish'].includes(params.get('view')) ? params.get('view') : 'download';
-const titles = {download:['01 / DOWNLOAD','Tải video & thông tin','Một nguồn tải, chuyển tiếp sang Dịch video và Biên tập.'],editor:['03 / BIÊN TẬP','Thumbnail & nội dung','Giữ bản gốc. Dịch, chỉnh sửa và duyệt nội dung trước khi đăng.'],publish:['04 / XUẤT BẢN','Đăng video lên mạng','Ghép video từ Bước 2 với bản nội dung đã duyệt ở Bước 3.']};
+const titles = {download:['01 · TẢI VIDEO','Tải video & nguồn',''],editor:['03 · BIÊN TẬP','Thumbnail & nội dung',''],publish:['04 · UPLOAD','Đăng video','']};
 let projectList=[], current=null, draft=null, image=null, selection=-1, dirty=false, saving=false, entries=[], undoStack=[], redoStack=[];
 let noticeTimer, autosaveTimer;
 let mergeSelection=[];
@@ -19,7 +19,7 @@ function urlFor(view,pid){return view==='translate'?`/?project=${encodeURICompon
 function openView(view,pid){cineOpen(urlFor(view,pid),'_blank','width=1480,height=940');}
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 function button(text,fn){const n=node('button',text);n.onclick=()=>Promise.resolve(fn()).catch(e=>notice(e.message,true));return n;}
-for(const [view,label] of [['download','1 · Download'],['translate','2 · Dịch video'],['editor','3 · Biên tập'],['publish','4 · Upload']]){
+for(const [view,label] of [['download','1 · Tải video'],['translate','2 · Dịch video'],['editor','3 · Biên tập'],['publish','4 · Upload']]){
  const a=node('a',label,view===mode?'active':'');a.href=urlFor(view,params.get('project'));a.target='_blank';a.onclick=e=>{e.preventDefault();openView(view,current?.id);};$('navigation').append(a);
 }
 $('step').textContent=titles[mode][0];$('title').textContent=titles[mode][1];$('subtitle').textContent=titles[mode][2];$(mode).hidden=false;document.title=titles[mode][1]+' — CineWeave';
@@ -97,9 +97,9 @@ action('translateText',async()=>{
 });
 $('imageInput').onchange=async()=>{try{if(!current)throw Error('Chọn dự án trước');const file=$('imageInput').files[0];if(!file)return;await saveDraft();const form=new FormData();form.append('file',file);draft=await api('/api/workspace/editorial/'+current.id+'/image',{method:'POST',body:form});fillEditor();await loadImage();}catch(e){notice(e.message,true);}};
 function draw(){
- if(!draft)return;const c=$('canvas');c.width=draft.width;c.height=draft.height;const ctx=c.getContext('2d');ctx.fillStyle='#132033';ctx.fillRect(0,0,c.width,c.height);
+ if(!draft)return;const c=$('canvas');c.width=draft.width;c.height=draft.height;const ctx=c.getContext('2d');ctx.fillStyle='#000000';ctx.fillRect(0,0,c.width,c.height);
  if(image){const crop=draft.crop||{x:0,y:0,w:100,h:100};const sx=image.width*crop.x/100,sy=image.height*crop.y/100,sw=image.width*Math.min(crop.w,100-crop.x)/100,sh=image.height*Math.min(crop.h,100-crop.y)/100;const scale=Math.min(c.width/sw,c.height/sh),w=sw*scale,h=sh*scale;ctx.drawImage(image,sx,sy,sw,sh,(c.width-w)/2,(c.height-h)/2,w,h);}
- draft.layers.forEach((l,i)=>{const x=l.x*c.width/100,y=l.y*c.height/100,w=l.w*c.width/100,h=l.h*c.height/100;ctx.save();ctx.fillStyle=l.color||'#ffffff';if(l.type==='cover'){ctx.fillRect(x,y,w,h);}else{ctx.font=`bold ${l.size||64}px "${l.font||'Arial'}"`;ctx.textBaseline='top';ctx.lineJoin='round';ctx.strokeStyle=l.stroke||'#000000';ctx.lineWidth=Number(l.strokeWidth)||0;if(l.shadow){ctx.shadowColor='#000000';ctx.shadowBlur=6;ctx.shadowOffsetY=3;}const lines=[];for(const paragraph of (l.text||'').split('\n')){let line='';for(const word of paragraph.split(' ')){const test=line?line+' '+word:word;if(line&&ctx.measureText(test).width>w){lines.push(line);line=word;}else line=test;}lines.push(line);}lines.forEach((line,n)=>{if(ctx.lineWidth)ctx.strokeText(line,x,y+n*(l.size||64)*1.2,w);ctx.fillText(line,x,y+n*(l.size||64)*1.2,w);});}ctx.restore();if(i===selection){ctx.save();ctx.strokeStyle='#78e0c1';ctx.lineWidth=2;ctx.setLineDash([8,5]);ctx.strokeRect(x,y,w,h);ctx.restore();}});
+ draft.layers.forEach((l,i)=>{const x=l.x*c.width/100,y=l.y*c.height/100,w=l.w*c.width/100,h=l.h*c.height/100;ctx.save();ctx.fillStyle=l.color||'#ffffff';if(l.type==='cover'){ctx.fillRect(x,y,w,h);}else{ctx.font=`bold ${l.size||64}px "${l.font||'Arial'}"`;ctx.textBaseline='top';ctx.lineJoin='round';ctx.strokeStyle=l.stroke||'#000000';ctx.lineWidth=Number(l.strokeWidth)||0;if(l.shadow){ctx.shadowColor='#000000';ctx.shadowBlur=6;ctx.shadowOffsetY=3;}const lines=[];for(const paragraph of (l.text||'').split('\n')){let line='';for(const word of paragraph.split(' ')){const test=line?line+' '+word:word;if(line&&ctx.measureText(test).width>w){lines.push(line);line=word;}else line=test;}lines.push(line);}lines.forEach((line,n)=>{if(ctx.lineWidth)ctx.strokeText(line,x,y+n*(l.size||64)*1.2,w);ctx.fillText(line,x,y+n*(l.size||64)*1.2,w);});}ctx.restore();if(i===selection){ctx.save();ctx.strokeStyle='#2680EB';ctx.lineWidth=2;ctx.setLineDash([8,5]);ctx.strokeRect(x,y,w,h);ctx.restore();}});
 }
 function renderLayers(){const select=$('layers');select.replaceChildren();draft.layers.forEach((l,i)=>{const o=node('option',`${i+1}. ${l.type==='cover'?'Vùng phủ':(l.text||'Chữ').slice(0,35)}`);o.value=i;select.append(o);});if(selection>=draft.layers.length)selection=draft.layers.length-1;select.value=String(selection);fillLayer();draw();}
 function fillLayer(){const l=draft.layers[selection];$('layerControls').hidden=!l;if(!l)return;$('layerText').value=l.text||'';$('layerX').value=l.x;$('layerY').value=l.y;$('layerW').value=l.w;$('layerH').value=l.h;$('fontSize').value=l.size||64;$('fontFamily').value=l.font||'Arial';$('layerColor').value=l.color||'#ffffff';$('strokeColor').value=l.stroke||'#000000';$('strokeWidth').value=l.strokeWidth||0;$('shadow').checked=!!l.shadow;}

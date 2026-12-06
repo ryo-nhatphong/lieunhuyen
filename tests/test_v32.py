@@ -19,7 +19,7 @@ from backend.video_merge import merge_videos, presentation_lengths
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.projects = self.root / 'projects'

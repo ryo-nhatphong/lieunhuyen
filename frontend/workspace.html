@@ -1,65 +1,60 @@
 <!doctype html>
 <html lang="vi"><head>
 <script src="/tab_bridge.js"></script><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CineWeave — Download · Biên tập · Upload</title><link rel="stylesheet" href="/workspace.css"></head>
-<body><header><a class="brand" href="/workspace.html">CW <span>CineWeave Studio</span></a><nav id="navigation"></nav><span id="connection">Đang kết nối…</span></header>
-<main><div class="heading"><div><p class="eyebrow" id="step"></p><h1 id="title"></h1><p id="subtitle"></p></div><div id="projectBar"><label>Dự án / tập<select id="project"></select></label><button id="refresh">Làm mới</button></div></div>
+<title>CineWeave — Tải video · Biên tập · Upload</title><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/workspace.css"></head>
+<body><header><a class="brand" href="/workspace.html"><span class="brand-mark" aria-hidden="true">CW</span> <span>CineWeave</span></a><nav id="navigation" aria-label="Công đoạn"></nav><span id="connection" role="status">Đang kết nối…</span></header>
+<main><div class="heading"><div class="heading-title"><span class="eyebrow" id="step"></span><h1 id="title"></h1><span id="subtitle" class="heading-sub"></span></div><div id="projectBar"><label>Dự án<select id="project"></select></label><button type="button" id="refresh">Làm mới</button></div></div>
 <div id="notice" role="status" aria-live="polite"></div>
 <section id="download" hidden>
- <div class="columns"><article><h2>Link video</h2><p>Bilibili, YouTube và các nguồn bộ tải hỗ trợ. Mỗi dòng một link hoặc mã BV.</p>
- <textarea id="urls" rows="6" placeholder="https://www.bilibili.com/video/BV…"></textarea>
- <div class="row"><button id="probe">Đọc danh sách / tập</button><label>Chất lượng<select id="quality"><option>1080</option><option>720</option><option>480</option><option>360</option><option value="best">Tốt nhất</option></select></label></div>
+ <div class="columns"><article><h2>Link video</h2>
+ <textarea id="urls" rows="5" placeholder="Mỗi dòng 1 link (Bilibili, YouTube, mã BV...)"></textarea>
+ <div class="row"><button type="button" id="probe">Đọc danh sách</button><label>Chất lượng<select id="quality"><option>1080</option><option>720</option><option>480</option><option>360</option><option value="best">Tốt nhất</option></select></label></div>
  <div id="entries"></div>
- <div class="options"><label><input type="checkbox" id="mergeEpisodes"> Gộp thành 1 video sau khi tải đủ các tập</label><label><input type="checkbox" id="metadataOnly"> Chỉ tải thumbnail và thông tin</label><label><input type="checkbox" id="fetchSubs"> Lấy phụ đề có sẵn</label><label><input type="checkbox" id="autoHandoff" checked> Tự mở sau khi tải (video gộp chỉ mở Bước 2)</label><label><input type="checkbox" id="duplicateDownload"> Cho phép tải lại link đã có</label></div>
- <button class="primary" id="downloadStart">Thêm vào hàng đợi tải</button>
- <p class="small">File lưu trong thư mục dự án CineWeave. Chuyển cửa sổ không sao chép video.</p>
- <details><summary>Đăng nhập nguồn bằng cookie</summary><p>Chỉ nhập cookie của tài khoản bạn sử dụng. Cookie lưu local và không đưa lên Git.</p><select id="cookiePlatform"><option value="bilibili">Bilibili (cookie hoặc Netscape)</option><option value="generic">Nguồn khác (Netscape cookies.txt)</option></select><textarea id="cookie" rows="3" autocomplete="off" placeholder="Nội dung cookie"></textarea><button id="saveCookie">Lưu cookie</button></details>
- </article><article><h2>Video đã có</h2><p>Chọn dự án để mở cửa sổ Dịch hoặc Biên tập. Không tự chạy AI.</p><div id="library"></div>
- <details open><summary>Gộp video đã tải</summary><p class="small">Chọn video trong danh sách trên, rồi đổi thứ tự bằng nút ↑ ↓. Kết quả là dự án mới; giữ nguyên video nguồn. Các tập tương thích được nối nhanh. Khi cần chuẩn hóa, khung hình theo video đầu tiên. Gộp có thể mất thời gian; phụ đề và bản dịch từng tập không tự chuyển sang.</p><div id="mergeOrder"></div><label>Tên video gộp<input id="mergeName" maxlength="200" placeholder="Video gộp"></label><div class="row"><button id="mergeSelected">Gộp các video đã chọn</button><button id="clearMerge">Bỏ chọn tất cả</button></div></details><label class="file">Nhập video từ máy<input id="localVideo" type="file" accept="video/*"></label></article></div>
+ <div class="options"><label><input type="checkbox" id="mergeEpisodes"> Gộp thành 1 video sau khi tải</label><label><input type="checkbox" id="metadataOnly"> Chỉ tải thumbnail &amp; thông tin</label><label><input type="checkbox" id="fetchSubs"> Lấy phụ đề có sẵn</label><label><input type="checkbox" id="autoHandoff" checked> Tự mở sau khi tải</label><label><input type="checkbox" id="duplicateDownload"> Cho phép tải lại link đã có</label></div>
+ <button type="button" class="primary" id="downloadStart">Thêm vào hàng đợi tải</button>
+ <details><summary>Cookie đăng nhập nguồn</summary><select id="cookiePlatform"><option value="bilibili">Bilibili</option><option value="generic">Nguồn khác (Netscape)</option></select><textarea id="cookie" rows="3" autocomplete="off" placeholder="Dán cookie (lưu cục bộ)"></textarea><button type="button" id="saveCookie">Lưu cookie</button></details>
+ </article><article><div class="row"><h2>Video đã có</h2><label class="file">+ Nhập từ máy<input id="localVideo" type="file" accept="video/*"></label></div><div id="library"></div>
+ <details open><summary>Gộp video đã tải</summary><p class="small">Chọn video ở danh sách trên rồi sắp xếp thứ tự. Video nguồn được giữ nguyên.</p><div id="mergeOrder"></div><label>Tên video gộp<input id="mergeName" maxlength="200" placeholder="Video gộp"></label><div class="row"><button type="button" id="mergeSelected">Gộp đã chọn</button><button type="button" id="clearMerge">Bỏ chọn</button></div></details></article></div>
 </section>
 <section id="editor" hidden>
  <div class="columns editor-columns"><article><h2>Nội dung bài đăng <span id="revision" class="badge"></span></h2>
- <details><summary>Nội dung gốc</summary><pre id="sourceText"></pre><button id="refreshSource">Lấy lại thông tin từ link</button></details>
+ <details><summary>Nội dung gốc</summary><pre id="sourceText"></pre><button type="button" id="refreshSource">Lấy lại từ link</button></details>
  <label>Tiêu đề <span id="titleCount"></span><input id="editTitle" maxlength="500"></label>
- <label>Mô tả<textarea id="editDescription" rows="7"></textarea></label><label>Hashtag<input id="editHashtags" placeholder="#phim #thuyetminh"></label>
- <div class="row"><label>Ngôn ngữ đích<input id="targetLanguage" value="Tiếng Việt"></label><button id="translateText">Dịch nội dung local</button></div>
- <p class="small">Ollama chạy CPU cho nội dung ngắn để không tranh VRAM với Bước 2. Không tự tải model.</p>
- <div class="row"><button id="saveDraft">Lưu nháp</button><button class="primary" id="approve">Duyệt & chuyển Bước 4</button></div>
+ <label>Mô tả<textarea id="editDescription" rows="6"></textarea></label><label>Hashtag<input id="editHashtags" placeholder="#phim #thuyetminh"></label>
+ <div class="row"><label>Ngôn ngữ đích<input id="targetLanguage" value="Tiếng Việt"></label><button type="button" id="translateText" title="Dịch bằng Ollama trên CPU">Dịch local</button></div>
+ <div class="row"><button type="button" id="saveDraft">Lưu nháp</button><button type="button" class="primary" id="approve">Duyệt &amp; sang Upload</button></div>
  <p id="draftStatus" class="small"></p>
  </article><article><div class="row"><h2>Thumbnail</h2><label class="file">Nhập ảnh<input id="imageInput" type="file" accept="image/*"></label></div>
  <div class="canvas-wrap"><canvas id="canvas" width="1280" height="720"></canvas></div>
- <details><summary>Cắt khung ảnh gốc (không mất bản gốc)</summary><div class="row"><label>X (%)<input id="cropX" type="number" min="0" max="99" value="0"></label><label>Y (%)<input id="cropY" type="number" min="0" max="99" value="0"></label><label>Rộng (%)<input id="cropW" type="number" min="1" max="100" value="100"></label><label>Cao (%)<input id="cropH" type="number" min="1" max="100" value="100"></label><button id="resetCrop">Khôi phục khung</button></div></details>
- <div class="row"><label>Rộng<input id="width" type="number" min="320" max="3840" value="1280"></label><label>Cao<input id="height" type="number" min="180" max="2160" value="720"></label><button id="undo">Hoàn tác</button><button id="redo">Làm lại</button></div>
- <div class="row"><button id="addText">+ Chữ</button><button id="addCover">+ Vùng phủ chữ cũ</button><button id="ocr">Nhận diện chữ</button><button id="exportImage">Xuất JPG</button></div>
+ <details><summary>Cắt khung ảnh gốc</summary><div class="row"><label>X (%)<input id="cropX" type="number" min="0" max="99" value="0"></label><label>Y (%)<input id="cropY" type="number" min="0" max="99" value="0"></label><label>Rộng (%)<input id="cropW" type="number" min="1" max="100" value="100"></label><label>Cao (%)<input id="cropH" type="number" min="1" max="100" value="100"></label><button type="button" id="resetCrop">Đặt lại</button></div></details>
+ <div class="row"><label>Rộng<input id="width" type="number" min="320" max="3840" value="1280"></label><label>Cao<input id="height" type="number" min="180" max="2160" value="720"></label><button type="button" id="undo">Hoàn tác</button><button type="button" id="redo">Làm lại</button></div>
+ <div class="row"><button type="button" id="addText">+ Chữ</button><button type="button" id="addCover">+ Vùng phủ</button><button type="button" id="ocr">Nhận diện chữ</button><button type="button" id="exportImage">Xuất JPG</button></div>
  <div id="ocrResults"></div><label>Lớp đang chỉnh<select id="layers"></select></label>
  <div id="layerControls"><label>Nội dung lớp<textarea id="layerText" rows="2"></textarea></label><div class="row"><label>X (%)<input id="layerX" type="number" min="0" max="100"></label><label>Y (%)<input id="layerY" type="number" min="0" max="100"></label><label>Rộng (%)<input id="layerW" type="number" min="1" max="100"></label><label>Cao (%)<input id="layerH" type="number" min="1" max="100"></label></div>
  <div class="row"><label>Cỡ chữ<input id="fontSize" type="number" min="8" max="300"></label><label>Font<select id="fontFamily"><option>Arial</option><option>Segoe UI</option><option>Georgia</option><option>Impact</option></select></label><label>Màu<input id="layerColor" type="color"></label><label>Viền<input id="strokeColor" type="color"></label><label>Độ viền<input id="strokeWidth" type="number" min="0" max="20"></label></div>
- <div class="row"><label><input id="shadow" type="checkbox"> Đổ bóng</label><button id="translateLayer">Dịch chữ lớp này</button><button class="danger" id="deleteLayer">Xóa lớp</button></div></div>
- <p class="small">Kéo lớp trên ảnh để đổi vị trí. Ảnh gốc được giữ nguyên; vùng phủ không phục hồi nền phức tạp.</p>
+ <div class="row"><label><input id="shadow" type="checkbox"> Đổ bóng</label><button type="button" id="translateLayer">Dịch lớp</button><button type="button" class="danger" id="deleteLayer">Xóa lớp</button></div></div>
  </article></div>
 </section>
 <section id="publish" hidden>
- <div class="columns"><article><h2>Ghép video + nội dung</h2><div id="readiness" class="row"></div>
+ <div class="columns"><article><h2>Ghép video &amp; nội dung</h2><div id="readiness" class="row"></div>
  <label>Video từ Bước 2<select id="exportSelect"></select></label><video id="videoPreview" controls preload="metadata"></video>
  <img id="thumbnailPreview" alt="Thumbnail đã duyệt" hidden>
  <label>Nền tảng<select id="platform"><option value="youtube">YouTube</option><option value="facebook">Facebook Page</option></select></label>
- <label>Tiêu đề riêng cho nền tảng<input id="publishTitle"></label><label>Mô tả<textarea id="publishDescription" rows="5"></textarea></label><label>Hashtag<input id="publishHashtags"></label>
+ <label>Tiêu đề<input id="publishTitle"></label><label>Mô tả<textarea id="publishDescription" rows="4"></textarea></label><label>Hashtag<input id="publishHashtags"></label>
  <div id="youtubeOptions" class="row"><label>Quyền riêng tư<select id="privacy"><option value="private">Riêng tư</option><option value="unlisted">Không công khai</option><option value="public">Công khai</option></select></label><label><input id="madeForKids" type="checkbox"> Dành cho trẻ em</label></div>
- <p id="facebookNote" hidden>Facebook Page đăng bài lên Page đã kết nối. Không dùng lựa chọn riêng tư của YouTube.</p>
- <label>Lịch đăng (để trống = đăng ngay)<input id="publishAt" type="datetime-local"></label>
- <label><input id="duplicatePublish" type="checkbox"> Cho phép tạo lượt đăng lại cùng video</label>
- <div class="row"><button id="checkPublish">Kiểm tra trước khi đăng</button><button id="savePublishDraft">Lưu lựa chọn</button><button class="primary" id="publishStart">Xem lại & Upload</button></div>
- <p class="small">YouTube còn xử lý video sau khi nhận file. Khi chọn lịch đăng, video YouTube sẽ để riêng tư đến lịch đã chọn.</p>
- </article><article><h2>Kết nối tài khoản</h2><p id="accountStatus"></p>
- <details open><summary>YouTube</summary><ol><li>Tạo project Google Cloud, bật YouTube Data API v3.</li><li>Cấu hình OAuth consent và thêm tài khoản thử nghiệm nếu app ở chế độ Testing.</li><li>Tạo OAuth client loại <b>Desktop app</b>, tải JSON và chọn bên dưới.</li></ol>
- <label class="file">Nhập OAuth JSON<input id="oauthFile" type="file" accept=".json"></label><div class="row"><button id="youtubeLogin">Đăng nhập YouTube</button><button id="youtubeDisconnect">Ngắt kết nối</button></div></details>
- <details><summary>Facebook Page</summary><p>Bản đầu dùng Page Access Token lấy qua ứng dụng Meta của bạn. Cần quyền đăng video/bài lên Page; tài khoản cá nhân không được hỗ trợ.</p>
- <label>Page ID<input id="pageId" autocomplete="off"></label><label>Graph API version<input id="graphVersion" value="v27.0"></label><label>Page Access Token<input id="pageToken" type="password" autocomplete="off"></label><div class="row"><button id="facebookConnect">Kiểm tra & kết nối Page</button><button id="facebookDisconnect">Ngắt kết nối</button></div></details>
- <p class="small">Token mã hóa bằng Windows DPAPI, gắn với tài khoản Windows hiện tại. Không lưu token trong trình duyệt hoặc đưa vào bản phát hành.</p>
- <h3>Quota</h3><p>Ứng dụng lưu lịch sử lượt upload. Quota còn lại thực tế xem trong Google Cloud / Meta; chưa có số dư trực tiếp trong ứng dụng.</p>
+ <p id="facebookNote" class="small" hidden>Đăng lên Facebook Page đã kết nối.</p>
+ <label>Lịch đăng (trống = đăng ngay)<input id="publishAt" type="datetime-local"></label>
+ <label><input id="duplicatePublish" type="checkbox"> Cho phép đăng lại cùng video</label>
+ <div class="row"><button type="button" id="checkPublish">Kiểm tra</button><button type="button" id="savePublishDraft">Lưu</button><button type="button" class="primary" id="publishStart">Xem lại &amp; Upload</button></div>
+ </article><article><h2>Tài khoản kết nối</h2><p id="accountStatus"></p>
+ <details><summary>YouTube OAuth (Desktop JSON)</summary><ol><li>Bật YouTube Data API v3 trên Google Cloud.</li><li>Tạo OAuth client loại <b>Desktop app</b> và tải JSON.</li></ol>
+ <label class="file">Chọn OAuth JSON<input id="oauthFile" type="file" accept=".json"></label><div class="row"><button type="button" id="youtubeLogin">Đăng nhập</button><button type="button" id="youtubeDisconnect">Ngắt kết nối</button></div></details>
+ <details><summary>Facebook Page Token</summary>
+ <label>Page ID<input id="pageId" autocomplete="off"></label><label>Graph API<input id="graphVersion" value="v27.0"></label><label>Page Access Token<input id="pageToken" type="password" autocomplete="off"></label><div class="row"><button type="button" id="facebookConnect">Kết nối Page</button><button type="button" id="facebookDisconnect">Ngắt kết nối</button></div></details>
+ <p class="small">Token mã hóa bằng Windows DPAPI (cục bộ).</p>
  </article></div>
 </section>
-<article id="jobPanel"><div class="row"><h2>Hàng đợi & lịch sử</h2><button id="refreshJobs">Làm mới</button></div><div id="jobs"></div></article>
+<article id="jobPanel"><div class="row"><h2>Hàng đợi &amp; lịch sử</h2><button type="button" id="refreshJobs">Làm mới</button></div><div id="jobs"></div></article>
 </main>
-<dialog id="gate"><h2>Cần tải Kho Tri Thức</h2><p>Thiếu hoặc trống translation_memory.db. Các thao tác bị chặn cho đến khi tải kho dữ liệu.</p><button id="syncKnowledge">Tải Kho Tri Thức</button><p id="gateStatus"></p></dialog>
+<dialog id="gate"><h2>Cần tải Kho Tri Thức</h2><p>Thiếu translation_memory.db. Tải kho dữ liệu trước khi tiếp tục.</p><button type="button" class="primary" id="syncKnowledge">Tải Kho Tri Thức</button><p id="gateStatus"></p></dialog>
 <script src="/workspace.js"></script></body></html>

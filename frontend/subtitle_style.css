@@ -1,8 +1,10 @@
-/* Subtitle Style Customizer — Dark Mode CapCut-inspired Inspector */
+/* Subtitle Style Customizer — Premiere Pro Essential Graphics Style
+ * Preserves user-chosen subtitle colors in color pickers and preview canvas.
+ */
 .sub-customizer-root {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .sub-scope-bar {
@@ -10,61 +12,65 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 8px;
-  background: #111113;
-  border: 1px solid #242428;
-  border-radius: 8px;
+  padding: 5px 7px;
+  background: var(--cw-bg-header, #232323);
+  border: 1px solid var(--cw-border-subtle, #303030);
+  border-radius: var(--cw-radius-md, 4px);
+  flex-wrap: wrap;
 }
 
 .sub-scope-tabs {
   display: inline-flex;
-  background: #050506;
-  border-radius: 6px;
+  background: var(--cw-bg-inset, #141414);
+  border-radius: var(--cw-radius-sm, 3px);
   padding: 2px;
-  border: 1px solid #242428;
+  border: 1px solid var(--cw-border-default, #404040);
 }
 
 .sub-scope-btn {
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
-  color: #94a3b8;
+  color: var(--cw-text-secondary, #B8B8B8);
   font-size: 11px;
   font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 3px 8px;
+  border-radius: 2px;
   cursor: pointer;
 }
 
 .sub-scope-btn.active {
-  background: #2b3a67;
-  color: #ffffff;
+  background: var(--cw-accent-primary, #1473E6);
+  color: #FFFFFF;
+  font-weight: 700;
 }
 
 .sub-scope-btn:disabled {
-  opacity: 0.45;
+  color: var(--cw-text-disabled, #6B6B6B);
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .sub-apply-all-btn {
-  background: #065f46;
-  color: #ecfdf5;
-  border: 1px solid #059669;
-  border-radius: 6px;
+  background: var(--cw-accent-primary, #1473E6);
+  color: #FFFFFF;
+  border: 1px solid var(--cw-accent-primary, #1473E6);
+  border-radius: var(--cw-radius-pill, 999px);
   font-size: 11px;
-  font-weight: 600;
-  padding: 4px 8px;
+  font-weight: 700;
+  padding: 3px 10px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .sub-apply-all-btn:hover {
-  background: #047857;
+  background: var(--cw-accent-primary-hover, #2680EB);
 }
 
 /* Presets Grid */
 .sub-presets-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  gap: 5px;
 }
 
 .sub-preset-card {
@@ -73,21 +79,20 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 8px 4px;
-  border-radius: 7px;
-  border: 1px solid #26334d;
+  padding: 7px 4px;
+  border-radius: var(--cw-radius-sm, 3px);
+  border: 1px solid var(--cw-border-default, #404040);
+  background: var(--cw-bg-inset, #141414);
   cursor: pointer;
-  transition: border-color 0.15s, transform 0.12s;
 }
 
 .sub-preset-card:hover {
-  border-color: #3b4d82;
-  transform: translateY(-1px);
+  border-color: var(--cw-border-strong, #585858);
 }
 
 .sub-preset-card.active {
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 1px #38bdf8 inset;
+  border-color: var(--cw-accent-primary-hover, #2680EB);
+  box-shadow: 0 0 0 1px #2680EB inset;
 }
 
 .sub-preset-sample {
@@ -98,16 +103,16 @@
 
 .sub-preset-name {
   font-size: 10px;
-  color: #94a3b8;
+  color: var(--cw-text-secondary, #B8B8B8);
   text-align: center;
   line-height: 1.15;
 }
 
-/* Collapsible Accordion Groups */
+/* Collapsible Accordion Groups (Effect Controls style) */
 .sub-acc-group {
-  background: #111113;
-  border: 1px solid #242428;
-  border-radius: 8px;
+  background: var(--cw-bg-header, #232323);
+  border: 1px solid var(--cw-border-subtle, #303030);
+  border-radius: var(--cw-radius-md, 4px);
   overflow: hidden;
 }
 
@@ -116,42 +121,47 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #131c31;
+  background: var(--cw-bg-elevated, #2A2A2A);
   border: none;
-  color: #e2e8f0;
-  font-size: 12px;
+  border-bottom: 1px solid var(--cw-border-subtle, #303030);
+  color: var(--cw-text-primary, #E6E6E6);
+  font-size: 11px;
   font-weight: 700;
-  padding: 8px 10px;
+  padding: 6px 9px;
   cursor: pointer;
 }
 
 .sub-acc-header:hover {
-  background: #19243d;
+  background: var(--cw-bg-hover, #353535);
 }
 
 .sub-acc-body {
-  padding: 9px 10px;
+  padding: 7px 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+}
+
+.sub-acc-group.collapsed .sub-acc-header {
+  border-bottom: none;
 }
 
 .sub-acc-group.collapsed .sub-acc-body {
   display: none;
 }
 
-/* Control Rows */
 .sub-ctrl-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
 }
 
 .sub-ctrl-label {
   font-size: 11px;
-  color: #94a3b8;
-  min-width: 78px;
+  color: var(--cw-text-secondary, #B8B8B8);
+  min-width: 70px;
   flex-shrink: 0;
 }
 
@@ -160,20 +170,22 @@
   align-items: center;
   gap: 5px;
   flex: 1;
+  min-width: 0;
 }
 
 .sub-slider-wrap input[type="range"] {
   flex: 1;
-  min-width: 55px;
-  accent-color: #3b4d82;
+  min-width: 45px;
+  accent-color: var(--cw-accent-primary-hover, #2680EB);
 }
 
 .sub-num-input {
-  width: 48px;
-  background: #050506;
-  border: 1px solid #2e2e32;
-  border-radius: 5px;
-  color: #f1f5f9;
+  width: 46px;
+  background: var(--cw-bg-inset, #141414);
+  border: 1px solid var(--cw-border-default, #404040);
+  border-radius: var(--cw-radius-sm, 3px);
+  color: var(--cw-accent-text, #4B9CF5);
+  font-family: var(--cw-font-mono, Consolas, monospace);
   font-size: 11px;
   padding: 3px 4px;
   text-align: center;
@@ -192,71 +204,74 @@
   align-items: center;
   gap: 5px;
   flex: 1;
+  min-width: 0;
 }
 
 .sub-color-wrap input[type="color"] {
-  width: 28px;
-  height: 24px;
-  border: 1px solid #2e2e32;
-  border-radius: 5px;
+  width: 26px;
+  height: 22px;
+  border: 1px solid var(--cw-border-default, #404040);
+  border-radius: var(--cw-radius-sm, 3px);
   background: transparent;
   padding: 0;
   cursor: pointer;
 }
 
 .sub-hex-input {
-  width: 76px;
-  background: #050506;
-  border: 1px solid #2e2e32;
-  border-radius: 5px;
-  color: #f1f5f9;
-  font-family: Consolas, monospace;
+  width: 72px;
+  background: var(--cw-bg-inset, #141414);
+  border: 1px solid var(--cw-border-default, #404040);
+  border-radius: var(--cw-radius-sm, 3px);
+  color: var(--cw-text-primary, #E6E6E6);
+  font-family: var(--cw-font-mono, Consolas, monospace);
   font-size: 11px;
-  padding: 3px 6px;
+  padding: 3px 5px;
   text-transform: uppercase;
 }
 
 .sub-reset-btn {
-  background: transparent;
-  border: 1px solid #26334d;
-  border-radius: 4px;
-  color: #64748b;
+  background: var(--cw-bg-inset, #141414);
+  border: 1px solid var(--cw-border-default, #404040);
+  border-radius: var(--cw-radius-sm, 3px);
+  color: var(--cw-text-secondary, #B8B8B8);
   font-size: 11px;
   padding: 2px 5px;
   cursor: pointer;
   line-height: 1;
+  flex-shrink: 0;
 }
 
 .sub-reset-btn:hover {
-  color: #f8fafc;
-  border-color: #64748b;
+  color: var(--cw-text-primary, #E6E6E6);
+  border-color: var(--cw-accent-primary-hover, #2680EB);
+  background: var(--cw-bg-hover, #353535);
 }
 
 .sub-toggle-btn-group {
   display: inline-flex;
-  gap: 4px;
+  gap: 3px;
 }
 
 .sub-icon-btn {
-  background: #050506;
-  border: 1px solid #2e2e32;
-  border-radius: 5px;
-  color: #cbd5e1;
+  background: var(--cw-bg-inset, #141414);
+  border: 1px solid var(--cw-border-default, #404040);
+  border-radius: var(--cw-radius-sm, 3px);
+  color: var(--cw-text-secondary, #B8B8B8);
   font-size: 11px;
   font-weight: 700;
   padding: 3px 8px;
   cursor: pointer;
 }
 
-.sub-icon-btn.active {
-  background: #2b3a67;
-  border-color: #3b4d82;
-  color: #ffffff;
+.sub-icon-btn:hover {
+  color: var(--cw-text-primary, #E6E6E6);
+  border-color: var(--cw-border-strong, #585858);
 }
 
-/* Preview Canvas */
-.blur-box-overlay {
-  z-index: 5;
+.sub-icon-btn.active {
+  background: var(--cw-accent-primary, #1473E6);
+  border-color: var(--cw-accent-primary-hover, #2680EB);
+  color: #FFFFFF;
 }
 
 .subtitle-preview-canvas {
@@ -264,6 +279,9 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  pointer-events: none;
-  z-index: 7;
+  pointer-events: auto;
+  cursor: grab;
+}
+.subtitle-preview-canvas:active {
+  cursor: grabbing;
 }

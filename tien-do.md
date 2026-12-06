@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.2`
-> **Cập nhật lần cuối:** 2026-12-05
-> **Trạng thái:** Hoàn tất nâng cấp v2.1 (Tự nhận diện Hardsub thuần FFmpeg+NumPy & căn đồng bộ Blur + Phụ đề, Cổng Chặn Cứng Kho Tri Thức 3 tầng & Đồng bộ Knowledge Pack theo Rule 17).
+> **Phiên bản hiện tại:** `v3.2.1`
+> **Cập nhật lần cuối:** 2026-12-07
+> **Trạng thái:** Hoàn tất bản v3.2.1 (Giao diện Premiere Pro Spectrum 2 Darkest, thanh công cụ 0px tràn ngang ở 1040×660, lược bỏ chữ thừa, đồng bộ 4 công đoạn & truy cập bàn phím/ARIA).
 
 ---
 
@@ -29,6 +29,11 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.2.1 (2026-12-07):**
+  - **Giao diện Adobe Premiere Pro (Spectrum 2 — Darkest):** Đồng bộ toàn bộ 4 công đoạn (`Tải video`, `Dịch video`, `Biên tập`, `Upload`), khung tab và panel kiểu phụ đề qua hệ token chung `frontend/tokens.css` (nền `#0F0F0F`/`#1D1D1D`/`#2A2A2A`, điểm nhấn Spectrum Blue `#1473E6`/`#2680EB`/`#4B9CF5`, tương phản WCAG 2.1 ≥ 4.5:1).
+  - **Thanh công cụ không tràn ngang & lược bỏ chữ thừa:** Nhóm lại thanh công cụ màn Dịch video (Dự án · Quy trình `Tách SRT → Dịch phim → Lồng tiếng` · Đóng/mở 2 panel + menu `Thêm` · `Xuất`), xử lý dứt điểm lỗi tràn ngang `406 px` tại `1040×660` về `0 px`, rút gọn nhãn và các đoạn mô tả dài.
+  - **Timeline NLE 4 track & Khả năng truy cập:** Gắn mã track `V1 / FX / T / A1` theo bảng màu Spectrum Label Palette dịu mắt, vạch phát CTI xanh `#2680EB`, thay emoji nút bằng SVG đơn sắc kèm `aria-label` và `aria-pressed`, giữ nguyên màu thật của video/thumbnail/phụ đề và toàn bộ phím tắt.
 
 - **Phiên bản v2.1 (2026-12-03):**
   - **Tự Nhận Diện Vùng Hardsub & Căn Đồng Bộ Blur + Phụ Đề (`backend/hardsub_detector.py`):** Thuần FFmpeg + NumPy (0 thư viện mới, 100% offline, ~1.6–2.1s/video), trích song song 20 khung hình mẫu, lọc watermark/logo tĩnh bằng độ biến thiên giữa các frame, hỗ trợ cả video ngang `16:9` lẫn dọc `9:16`, tự đặt khung Blur phủ kín viền chữ và căn tâm Phụ đề mới.

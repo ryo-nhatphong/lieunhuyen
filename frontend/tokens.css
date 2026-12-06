@@ -1,0 +1,119 @@
+/* CineWeave Studio — Adobe Premiere Pro (Spectrum 2 — Darkest) Design Tokens
+ * Neutral dark chrome (#0F0F0F / #1D1D1D / #2A2A2A) + Adobe Spectrum Blue (#1473E6 / #2680EB / #4B9CF5)
+ * + Spectrum Label Palette for NLE timeline tracks (V1, FX, T, A1).
+ * All readable text tokens verified >= 4.5:1 (WCAG 2.1 AA).
+ */
+:root {
+  color-scheme: dark;
+
+  /* Core neutral chrome surfaces */
+  --cw-bg-canvas: #0F0F0F;
+  --cw-bg-stage: #000000;
+  --cw-bg-inset: #141414;
+  --cw-bg-surface: #1D1D1D;
+  --cw-bg-header: #232323;
+  --cw-bg-elevated: #2A2A2A;
+  --cw-bg-hover: #353535;
+  --cw-bg-active: #3F3F3F;
+  --cw-bg-selection: rgba(38, 128, 235, 0.22);
+  --cw-bg-scrim: rgba(0, 0, 0, 0.80);
+
+  /* Text hierarchy (all >= 4.5:1 on #1D1D1D and #2A2A2A except disabled) */
+  --cw-text-primary: #E6E6E6;    /* 13.4:1 on #1D1D1D, 11.1:1 on #2A2A2A */
+  --cw-text-secondary: #B8B8B8;  /* 8.6:1 on #1D1D1D, 7.1:1 on #2A2A2A */
+  --cw-text-muted: #9A9A9A;      /* 6.1:1 on #1D1D1D, 5.0:1 on #2A2A2A */
+  --cw-text-disabled: #6B6B6B;
+  --cw-text-on-primary: #FFFFFF; /* 4.67:1 on #1473E6 */
+
+  /* Adobe Spectrum Blue accents */
+  --cw-accent-primary: #1473E6;
+  --cw-accent-primary-hover: #2680EB;
+  --cw-accent-primary-active: #0D66D0;
+  --cw-accent-soft: rgba(20, 115, 230, 0.18);
+  --cw-accent-text: #4B9CF5;     /* Timecode & active indicator (6.6:1 on #141414) */
+  --cw-focus-ring: #4B9CF5;
+  --cw-playhead: #2680EB;
+
+  /* Structural borders (Premiere Pro crisp 1px dividers) */
+  --cw-border-subtle: #303030;
+  --cw-border-default: #404040;
+  --cw-border-strong: #585858;
+  --cw-border-selected: #FFFFFF;
+
+  /* Semantic Spectrum states (always paired with icon + text label) */
+  --cw-danger: #E34850;
+  --cw-danger-bg: rgba(227, 72, 80, 0.16);
+  --cw-warn: #E68619;
+  --cw-warn-bg: rgba(230, 134, 25, 0.16);
+  --cw-success: #2D9D78;
+  --cw-success-bg: rgba(45, 157, 120, 0.16);
+
+  /* Spectrum Timeline Label Palette (muted, harmonious, non-neon) */
+  --cw-track-v1-bg: #202F4C;
+  --cw-track-v1-border: #3B6FD8;
+  --cw-track-v1-text: #E8F0FF;
+
+  --cw-track-fx-bg: #2D2342;
+  --cw-track-fx-border: #8A63D2;
+  --cw-track-fx-text: #F0E8FF;
+
+  --cw-track-sub-bg: #392C14;
+  --cw-track-sub-border: #C88A1E;
+  --cw-track-sub-text: #FFF4DB;
+
+  --cw-track-a1-bg: #16342C;
+  --cw-track-a1-border: #1F9D7A;
+  --cw-track-a1-text: #E0FAF2;
+
+  /* Typography & Radii (Premiere Pro tight corners + Spectrum 2 pill CTAs) */
+  --cw-font-sans: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --cw-font-mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
+  --cw-radius-sm: 3px;
+  --cw-radius-md: 4px;
+  --cw-radius-lg: 6px;
+  --cw-radius-pill: 999px;
+}
+
+/* Shared accessible focus indicator (Spectrum Blue) */
+:is(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--cw-focus-ring) !important;
+  outline-offset: 1px !important;
+}
+
+/* Crisp inline SVG icon utility */
+.cw-ico {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cw-ico-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
