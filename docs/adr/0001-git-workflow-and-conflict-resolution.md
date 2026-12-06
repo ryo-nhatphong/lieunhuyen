@@ -5,6 +5,9 @@
 * **Nhánh làm việc (Active Branch):** `lieunhulong`  
 * **Kho lưu trữ (Repository):** `ryo-nhatphong/lieunhuyen`  
 
+
+> ⚠️ **Đã thay thế một phần (2026-12-06):** §2.1 (chỉ làm trên `lieunhulong`) và §2.3 (bỏ fetch, AI tự giải quyết xung đột không cần hỏi) **không còn hiệu lực** — xem `docs/adr/0002-release-safety.md` và `RELEASE_RULES.md` (luật v3.1).
+
 ---
 
 ## 1. Bối cảnh (Context)
