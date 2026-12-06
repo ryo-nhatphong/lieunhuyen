@@ -31,9 +31,8 @@ def _detect_repo_and_token() -> Tuple[str, Optional[str]]:
             m = re.search(r"github\.com[:/]([^/]+/[^/.]+?)(?:\.git)?$", url)
             if m:
                 repo = m.group(1)
-            tok_m = re.search(r"https://([^:@]+):?[^@]*@github\.com", url)
-            if tok_m and not token and tok_m.group(1).startswith(("ghp_", "github_pat_")):
-                token = tok_m.group(1)
+        # Token is never read from the remote URL (RELEASE_RULES 12.4):
+        # env GITHUB_TOKEN/GH_TOKEN first, then Git Credential Manager below.
     except Exception:
         pass
     if not token:
