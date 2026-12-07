@@ -7,6 +7,10 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import sys
+from pathlib import Path
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tabs import TabTests
 from backend import main, cancellation, render_service, tab_context as tabs
 from backend.config import FFMPEG_EXE

@@ -86,16 +86,71 @@ def presentation_lengths(path):
     raise ValueError('Không có thời lượng của cả hai luồng')
 
 
+def _probe_start_seconds(probe):
+    match = re.search(r'start:\s*(-?\d+(?:\.\d+)?)', probe)
+    return float(match.group(1)) if match else 0.0
+
+
+def _probe_fps(probe):
+    match = re.search(r'(\d+(?:\.\d+)?)\s*fps\b', probe)
+    if match:
+        val = float(match.group(1))
+        if 15.0 <= val <= 60.0:
+            return f'{val:.3f}'.rstrip('0').rstrip('.')
+    return '30'
+
+
+def _nvenc_available():
+    try:
+        from backend.render_service import has_nvenc
+        return bool(has_nvenc())
+    except Exception:
+        return False
+
+
+def _best_hw_encoder():
+    try:
+        from backend.render_service import detect_best_encoder
+        enc = detect_best_encoder()
+        return enc if enc != 'libx264' else None
+    except Exception:
+        return None
+
+
+def compute_episode_markers(paths, cancelled=None):
+    """Compute chapter/episode boundary markers [{index, title, start_ms, end_ms}] for merged clips."""
+    cancel_fn = cancelled or (lambda: False)
+    markers = []
+    cursor_ms = 0
+    for idx, p in enumerate(paths, 1):
+        path = Path(p)
+        probe = _run(['-i', str(path)], cancel_fn, check=False)
+        try:
+            dur_ms = max(0, int(round(duration_seconds(probe) * 1000)))
+        except ValueError:
+            dur_ms = 0
+        markers.append({
+            'index': idx,
+            'title': path.stem,
+            'start_ms': cursor_ms,
+            'end_ms': cursor_ms + dur_ms,
+        })
+        cursor_ms += dur_ms
+    return markers
+
+
 def try_stream_copy(paths, probes, folder, cancelled, progress):
     """Use bundled FFmpeg even on standalone Windows installations without ffprobe."""
     reference = None
     durations = []
     for path, probe in zip(paths, probes):
         streams = [line.split(': ', 1)[-1] for line in probe.splitlines() if 'Stream #0:' in line]
-        if (len(streams) != 2 or not streams[0].startswith('Video: h264') or
-                not streams[1].startswith('Audio: aac') or 'displaymatrix' in probe):
+        is_supported_v = len(streams) == 2 and (
+            streams[0].startswith('Video: h264') or streams[0].startswith('Video: hevc')
+        )
+        if not is_supported_v or not streams[1].startswith('Audio: aac') or 'displaymatrix' in probe:
             return None
-        if path.suffix.lower() != '.mp4' or 'start: 0.000000' not in probe:
+        if path.suffix.lower() != '.mp4' or abs(_probe_start_seconds(probe)) > 0.12:
             return None
         # Hash codec initialization data as well as comparing geometry, fps and stream time bases.
         header = folder / 'header.txt'
@@ -106,7 +161,7 @@ def try_stream_copy(paths, probes, folder, cancelled, progress):
             return None
         reference = signature
         lengths = presentation_lengths(path)
-        if any(abs(n - duration_seconds(probe)) > .08 for n in lengths):
+        if any(abs(n - duration_seconds(probe)) > .25 for n in lengths):
             return None
         durations.append(max(lengths))
     progress('Đang nối nhanh các tập tương thích…')
@@ -166,6 +221,9 @@ def merge_videos(paths, output, cancelled, progress):
                 raise InterruptedError('Đã dừng gộp video.')
             os.replace(copied, output)
             return
+        target_fps = _probe_fps(probes[0])
+        hw_encoder = _best_hw_encoder()
+        gop = max(24, int(round(float(target_fps) * 2)))
         names = []
         for index, (source, probe) in enumerate(zip(paths, probes)):
             progress(f'Đang chuẩn hóa video {index + 1}/{len(paths)}…')
@@ -182,12 +240,23 @@ def merge_videos(paths, output, cancelled, progress):
                 raise ValueError('Video có thời lượng không hợp lệ.')
             if not audio:
                 args += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
-            args += ['-map', '0:v:0', '-map', '0:a:0' if audio else '1:a:0',
-                     '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
-                     '-r', '30', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
-                     '-pix_fmt', 'yuv420p', '-threads', '2', '-c:a', 'aac', '-ar', '48000',
-                     '-ac', '2', '-b:a', '192k', '-af', 'apad', '-t', str(length), str(folder / name)]
-            _run(args, cancelled)
+            common_tail = [
+                '-map', '0:v:0', '-map', '0:a:0' if audio else '1:a:0',
+                '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
+                '-r', target_fps,
+                '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '192k',
+                '-af', 'apad', '-t', str(length), str(folder / name),
+            ]
+            if hw_encoder:
+                from backend.render_service import build_video_encoder_args
+                gpu_enc, _ = build_video_encoder_args(hw_encoder, gop=gop, cq_mode=True)
+                try:
+                    _run(args + gpu_enc + common_tail, cancelled)
+                    continue
+                except RuntimeError:
+                    hw_encoder = None
+            cpu_enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0']
+            _run(args + cpu_enc + common_tail, cancelled)
         listing = folder / 'concat.txt'
         listing.write_text(''.join(f"file '{name}'\n" for name in names), encoding='utf-8')
         progress('Đang hoàn tất file video gộp…')

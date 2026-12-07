@@ -227,6 +227,8 @@ class VoicePreviewPayload(BaseModel):
 class CapCutSTTPayload(BaseModel):
     language: str = "zh-CN"
     smart_merge: bool = True
+    clean_voice: bool = True
+    hybrid_ocr: bool = True
 
 
 class ExtractCharsPayload(BaseModel):
@@ -256,6 +258,7 @@ class KnowledgeSyncPayload(BaseModel):
 class KnowledgeSaveCuePayload(BaseModel):
     source_text: str
     translated_text: str
+    old_translated_text: str = ""
     style_profile: str = ""
 
 
@@ -283,10 +286,12 @@ class BatchTTSPayload(BaseModel):
     default_voice: str = "BV074_streaming"
     auto_speed_fit: bool = True
     skip_existing: bool = False
+    enable_video_slowdown: bool = True
+    base_speed: float = 1.08
+    allow_edge_fallback: bool = True
 
 
 class RenderPayload(BaseModel):
-    preview_seconds: Optional[float] = None
     start_sec: Optional[float] = None
     end_sec: Optional[float] = None
     fast_softsub: bool = False
@@ -336,7 +341,7 @@ def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "CineWeave Studio",
-        "version": "3.2.1",
+        "version": "3.3",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -359,18 +364,30 @@ def get_knowledge_stats() -> Dict[str, Any]:
 @app.post("/api/knowledge/pull")
 def pull_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[str, Any]:
     token = payload.token if payload else None
+    _start_job("global_knowledge", "knowledge_pull", "📥 Đang tải & gộp Kho Tri Thức từ GitHub Releases...", 100)
     try:
-        return knowledge_sync.pull_and_merge(token=token)
+        _update_job("global_knowledge", 25, 100, "Đang tải knowledge_pack.zip từ knowledge-latest...")
+        res = knowledge_sync.pull_and_merge(token=token)
+        _update_job("global_knowledge", 95, 100, "Đã gộp xong Kho Tri Thức vào SQLite local.")
+        _finish_job("global_knowledge")
+        return res
     except Exception as exc:
+        _finish_job("global_knowledge")
         raise HTTPException(status_code=500, detail=f"Lỗi tải Kho Tri Thức: {exc}") from exc
 
 
 @app.post("/api/knowledge/sync-push")
 def push_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[str, Any]:
     token = payload.token if payload else None
+    _start_job("global_knowledge", "knowledge_push", "☁️ Đang đồng bộ Kho Tri Thức lên GitHub Releases...", 100)
     try:
-        return knowledge_sync.sync_push(token=token)
+        _update_job("global_knowledge", 30, 100, "Đang kéo & gộp bản mới nhất rồi nén knowledge_pack.zip...")
+        res = knowledge_sync.sync_push(token=token)
+        _update_job("global_knowledge", 95, 100, "Đã tải lên & xác minh knowledge_pack.zip.")
+        _finish_job("global_knowledge")
+        return res
     except Exception as exc:
+        _finish_job("global_knowledge")
         raise HTTPException(status_code=500, detail=f"Lỗi đồng bộ Kho Tri Thức: {exc}") from exc
 
 
@@ -382,6 +399,13 @@ def save_knowledge_cue(payload: KnowledgeSaveCuePayload) -> Dict[str, Any]:
         source_engine="user",
         quality_score=1.2,
     )
+    if payload.old_translated_text and payload.old_translated_text.strip() != payload.translated_text.strip():
+        knowledge_tm.record_correction(
+            payload.style_profile,
+            payload.source_text,
+            payload.old_translated_text,
+            payload.translated_text,
+        )
     return {"saved": saved, "stats": knowledge_tm.get_stats()}
 
 
@@ -764,6 +788,94 @@ def _build_project_dict(
     return data
 
 
+def _apply_hardsub_detection_to_project(
+    proj_data: Dict[str, Any],
+    res: Dict[str, Any],
+    force: bool = False,
+) -> bool:
+    """
+    Apply detected hardsub blur box + adaptive sigma + aligned subtitle typography
+    (posX, posY, fontSize, strokeWidth, bgOpacity). Respects `user_adjusted` unless `force=True`.
+    """
+    if not res:
+        return False
+    regions = proj_data.get("blur_regions") or []
+    if not force and regions and regions[0].get("user_adjusted"):
+        return False
+
+    if res.get("detected") and res.get("blur_region"):
+        br = res["blur_region"]
+        sp = res.get("subtitle_pos") or {}
+        sf = res.get("subtitle_fit") or {}
+        if not regions:
+            regions = [{
+                "id": "blur-1",
+                "name": "Che Hardsub Tiếng Trung",
+                "enabled": True,
+                "sigma": int(br.get("sigma", 22)),
+                "mode": "gaussian",
+                "start_ms": 0,
+                "end_ms": int(proj_data.get("duration_ms") or 0),
+            }]
+        regions[0]["enabled"] = True
+        regions[0]["auto_detected"] = True
+        if force:
+            regions[0]["user_adjusted"] = False
+        regions[0]["x_pct"] = br["x_pct"]
+        regions[0]["y_pct"] = br["y_pct"]
+        regions[0]["w_pct"] = br["w_pct"]
+        regions[0]["h_pct"] = br["h_pct"]
+        if br.get("sigma") is not None:
+            regions[0]["sigma"] = int(br["sigma"])
+        proj_data["blur_regions"] = regions
+        proj_data["hardsub_detected"] = True
+
+        st = proj_data.get("subtitle_style") or {}
+        if sp:
+            st["posX"] = sp.get("posX", st.get("posX", 50.0))
+            st["posY"] = sp.get("posY", st.get("posY", 85.0))
+            st["pos_x_pct"] = st["posX"]
+            st["pos_y_pct"] = st["posY"]
+        if sf:
+            if sf.get("fontSize") is not None:
+                st["fontSize"] = float(sf["fontSize"])
+                st["font_size_pct"] = float(sf["fontSize"])
+            if sf.get("strokeWidth") is not None:
+                st["strokeWidth"] = float(sf["strokeWidth"])
+                st["stroke_width"] = float(sf["strokeWidth"])
+            if sf.get("bgOpacity") is not None:
+                st["bgOpacity"] = float(sf["bgOpacity"])
+                st["bg_opacity"] = float(sf["bgOpacity"])
+        proj_data["subtitle_style"] = st
+        return True
+
+    proj_data["hardsub_detected"] = False
+    if regions:
+        regions[0]["enabled"] = False
+        regions[0]["auto_detected"] = False
+        proj_data["blur_regions"] = regions
+    return False
+
+
+def _auto_apply_hardsub_blur(proj_data: Dict[str, Any], video_path: Path) -> None:
+    """
+    Auto-detect hardsub region whenever a video is received:
+    - If hardsub is detected: lock exact blur box, sigma & aligned subtitle typography.
+    - If no hardsub is detected: disable default blur box so clean video is never blurred unnecessarily.
+    """
+    try:
+        if not video_path or not video_path.is_file() or video_path.stat().st_size == 0:
+            return
+        res = detect_hardsub_region(
+            video_path=video_path,
+            duration_ms=int(proj_data.get("duration_ms") or 0),
+            cues=proj_data.get("cues") or [],
+        )
+        _apply_hardsub_detection_to_project(proj_data, res, force=False)
+    except Exception:
+        pass
+
+
 @app.post("/api/projects/upload-video")
 async def create_project_from_video(
     file: UploadFile = File(...),
@@ -789,6 +901,7 @@ async def create_project_from_video(
         cues=[],
         genre=genre,
     )
+    _auto_apply_hardsub_blur(proj_data, video_path)
     _ensure_webm_preview_async(proj_dir, video_path)
     return save_project(proj_id, proj_data)
 
@@ -818,21 +931,8 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
             qn=payload.qn,
             progress_callback=lambda c, t, d: _update_job(proj_id, c, t, d),
         )
-        cues = bili_res.get("cc_cues") or []
-        stt_source = "bilibili_cc" if cues else "none"
-
-        if not cues and payload.auto_stt:
-            _update_job(proj_id, 92, 100, "⚡ Đang tách phụ đề .SRT tự động bằng CapCut ASR...")
-            try:
-                stt_res = capcut_svc.transcribe_video_fast(
-                    media_path=video_path,
-                    lang="zh-CN",
-                    default_voice="BV074_streaming",
-                )
-                cues = stt_res.get("cues") or []
-                stt_source = "capcut_stt"
-            except Exception:
-                pass
+        cues = []
+        stt_source = "none"
 
         dims = get_video_dimensions(video_path)
         proj_data = _build_project_dict(
@@ -844,6 +944,7 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
             genre=payload.genre,
             extra={"bvid": bili_res["bvid"]},
         )
+        _auto_apply_hardsub_blur(proj_data, video_path)
         _ensure_webm_preview_async(proj_dir, video_path)
         saved = save_project(proj_id, proj_data)
         _finish_job(proj_id)
@@ -1032,6 +1133,7 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                 proj_data['name_scope'] = 'Bilibili:' + dl_res['bvid']
             else:
                 proj_data['name_scope'] = 'url-' + episode_key[:24]
+            _auto_apply_hardsub_blur(proj_data, video_path)
             if context:
                 if context[1]:
                     proj_data["episode_of"] = 'merge-' + context[0][:16]
@@ -1104,7 +1206,9 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                     100 * total,
                     f"Đang gộp {len(ordered_indices)} tập...",
                 )
+                from backend.video_merge import compute_episode_markers
                 ordered_paths = [part_results[i]["path"] for i in ordered_indices]
+                episode_markers = compute_episode_markers(ordered_paths, lambda: _is_job_cancelled(job_id))
                 merge_videos(ordered_paths, video_path, lambda: _is_job_cancelled(job_id),
                              lambda label: _update_job(job_id, 100 * total - 1, 100 * total, label))
                 shutil.rmtree(parts_dir, ignore_errors=True)
@@ -1124,8 +1228,10 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                         "source_url": payload.raw_input or expanded_urls[0],
                         "bvid": first_meta.get("bvid"),
                         "style_profile": payload.style_profile,
+                        "episode_markers": episode_markers,
                     },
                 )
+                _auto_apply_hardsub_blur(proj_data, video_path)
                 _ensure_webm_preview_async(proj_dir, video_path)
                 saved = save_project(proj_id, proj_data)
                 created.append({"project": saved, "sub_source": "none", "cues_count": 0})
@@ -1419,11 +1525,21 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
 
     _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
     try:
+        blur_regions = proj.get("blur_regions") or []
+        active_blur = blur_regions[0] if blur_regions else None
+        # Auto-Hybrid: skip OCR immediately if project was already scanned and has no hardsub
+        eff_hybrid_ocr = bool(payload.hybrid_ocr)
+        if eff_hybrid_ocr and proj.get("hardsub_detected") is False and (not active_blur or not active_blur.get("enabled")):
+            eff_hybrid_ocr = False
         res = capcut_svc.fast_transcribe_to_cues(
             video_path,
             language=payload.language,
             smart_merge=payload.smart_merge,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
+            episode_markers=proj.get("episode_markers"),
+            clean_voice=payload.clean_voice,
+            hybrid_ocr=eff_hybrid_ocr,
+            blur_region=active_blur if (active_blur and active_blur.get("enabled")) else None,
         )
         cues = res["cues"]
         if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
@@ -1445,6 +1561,8 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
             }
 
         proj["cues"] = cues
+        if res.get("detected_hardsub"):
+            _apply_hardsub_detection_to_project(proj, res["detected_hardsub"], force=False)
         save_project(project_id, proj)
 
         _finish_job(project_id)
@@ -1907,27 +2025,34 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             next_start = int(c["end_ms"]) + 800
 
         slot_ms = max(400, next_start - int(c["start_ms"]) - 40)
-        rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.mp3"
+        ext = "wav" if payload.auto_speed_fit else "mp3"
+        rel_file = f"tts/cue_{c['index']:04d}_{int(time.time()*1000)%100000}.{ext}"
         out_path = proj_dir / rel_file
         tasks.append((idx, c, text_to_speak, voice, out_path, rel_file, slot_ms))
 
     total_tasks = max(1, len(tasks))
     max_workers = 6
-    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS ({max_workers} luồng)...", total_tasks)
+    use_global_pacing = bool(payload.auto_speed_fit)
+    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS ({max_workers} luồng bền vững)...", total_tasks)
 
-    def _run_one_tts(task_tuple):
+    from backend.capcut_service import TTSWorkerPool
+    from backend.pacing_engine import PacingConfig, solve_pacing
+
+    def _run_one_tts(pool_inst: TTSWorkerPool, task_tuple):
         idx, c, text_to_speak, voice, out_path, rel_file, slot_ms = task_tuple
         try:
             cancellation.check_cancelled()
-            res = generate_tts_cancellable(
-                cancel_check=lambda: _is_job_cancelled(project_id),
+            res = pool_inst.submit(
+                output_path=out_path,
                 text=text_to_speak,
                 voice_type=voice,
-                output_path=out_path,
                 target_slot_ms=slot_ms,
                 auto_speed_fit=payload.auto_speed_fit,
                 max_speed=1.38,
                 hard_limit_slot=False,
+                trim_silence=True,
+                raw_only=use_global_pacing,
+                allow_edge_fallback=payload.allow_edge_fallback,
             )
             cancellation.check_cancelled()
             old_file = c.get("tts_file")
@@ -1936,9 +2061,14 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                     (proj_dir / old_file).unlink()
                 except Exception:
                     pass
+            if c.get("orig_start_ms") is None:
+                c["orig_start_ms"] = int(c["start_ms"])
+            if c.get("orig_end_ms") is None:
+                c["orig_end_ms"] = int(c["end_ms"])
             c["tts_file"] = rel_file
             c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
             c["tts_duration_ms"] = res["duration_ms"]
+            c["tts_raw_trimmed_ms"] = res["duration_ms"] if use_global_pacing else res.get("raw_duration_ms", res["duration_ms"])
             c["tts_baked_duration_ms"] = res["duration_ms"]
             c["tts_speed"] = res["applied_speed"]
             c["tts_baked_speed"] = res["applied_speed"]
@@ -1960,61 +2090,168 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     done_count = 0
     try:
         if tasks:
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                task_iter = iter(tasks)
-                in_flight = set()
-                # Keep a continuous pipeline of up to max_workers * 2 futures so slow cues never stall fast ones
-                for _ in range(min(len(tasks), max_workers * 2)):
-                    in_flight.add(pool.submit(_run_one_tts, next(task_iter)))
+            with TTSWorkerPool(max_workers=max_workers, cancel_check=lambda: _is_job_cancelled(project_id)) as tts_pool:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    task_iter = iter(tasks)
+                    in_flight = set()
+                    # Keep a continuous pipeline of up to max_workers * 2 futures so slow cues never stall fast ones
+                    for _ in range(min(len(tasks), max_workers * 2)):
+                        in_flight.add(pool.submit(_run_one_tts, tts_pool, next(task_iter)))
 
-                while in_flight:
-                    if _is_job_cancelled(project_id):
-                        for future in in_flight: future.cancel()
-                        break
-                    done_futs, in_flight = wait(in_flight, timeout=.15, return_when=FIRST_COMPLETED)
-                    if not done_futs: continue
-                    for fut in done_futs:
-                        status = fut.result()
-                        done_count += 1
-                        if status == "ok":
-                            generated_count += 1
-                        elif status == "fallback":
-                            generated_count += 1
-                            fallback_count += 1
-                        else:
-                            failed_count += 1
+                    while in_flight:
+                        if _is_job_cancelled(project_id):
+                            for future in in_flight:
+                                future.cancel()
+                            break
+                        done_futs, in_flight = wait(in_flight, timeout=.15, return_when=FIRST_COMPLETED)
+                        if not done_futs:
+                            continue
+                        for fut in done_futs:
+                            status = fut.result()
+                            done_count += 1
+                            if status == "ok":
+                                generated_count += 1
+                            elif status == "fallback":
+                                generated_count += 1
+                                fallback_count += 1
+                            else:
+                                failed_count += 1
 
-                        if not _is_job_cancelled(project_id):
-                            nxt = next(task_iter, None)
-                            if nxt is not None:
-                                in_flight.add(pool.submit(_run_one_tts, nxt))
+                            if not _is_job_cancelled(project_id):
+                                nxt = next(task_iter, None)
+                                if nxt is not None:
+                                    in_flight.add(pool.submit(_run_one_tts, tts_pool, nxt))
 
-                    err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
-                    fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
-                    _update_job(
-                        project_id,
-                        done_count,
-                        total_tasks,
-                        f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
-                    )
-                    if done_count % 80 == 0:
-                        save_project(project_id, proj)
+                        err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
+                        fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
+                        tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
+                        _update_job(
+                            project_id,
+                            tts_pct,
+                            100,
+                            f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
+                        )
+                        if done_count % 80 == 0:
+                            save_project(project_id, proj)
 
-                    if _is_job_cancelled(project_id):
-                        break
+                        if _is_job_cancelled(project_id):
+                            break
 
         overlaps_fixed_count = 0
+        pacing_summary: Optional[Dict[str, Any]] = None
         if payload.auto_speed_fit and not _is_job_cancelled(project_id):
             _update_job(
                 project_id,
-                total_tasks,
-                total_tasks,
-                "🛡️ Đang tự động khử chồng âm các câu bị tràn...",
+                86,
+                100,
+                "🎚️ Đang đồng bộ tốc độ đọc toàn phim & phân bổ khoảng trống...",
             )
             try:
-                overlaps_fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
-            except Exception as ov_exc:
-                print(f"[TTSBatch] Bỏ qua lỗi auto fix-overlaps: {ov_exc}")
+                vid_path = proj_dir / (proj.get("video_file") or "")
+                total_vid_ms = int(proj.get("duration_ms") or 0)
+                if total_vid_ms <= 0 and vid_path.is_file():
+                    total_vid_ms = get_media_duration_ms(vid_path) or 0
+                if total_vid_ms <= 0 and cues:
+                    total_vid_ms = max(int(c.get("end_ms") or 0) for c in cues) + 500
+
+                plan = solve_pacing(
+                    cues,
+                    total_video_ms=total_vid_ms,
+                    config=PacingConfig(
+                        base_speed=max(1.0, min(1.25, float(payload.base_speed))),
+                        enable_video_slowdown=bool(payload.enable_video_slowdown),
+                    ),
+                )
+                cue_plans = plan.get("cue_plans") or {}
+                to_stretch = []
+                for c in cues:
+                    cid = int(c.get("index") or 0)
+                    cp = cue_plans.get(cid)
+                    if not cp:
+                        continue
+                    c["orig_start_ms"] = cp["orig_start_ms"]
+                    c["orig_end_ms"] = cp["orig_end_ms"]
+                    c["start_ms"] = cp["shifted_start_ms"]
+                    c["end_ms"] = max(int(c.get("end_ms") or 0), c["start_ms"] + 200)
+                    c["over_speed"] = bool(cp.get("over_speed"))
+                    target_spd = float(cp["voice_speed"])
+                    cur_baked = float(c.get("tts_baked_speed") or 1.0)
+                    is_wav_raw = str(c.get("tts_file") or "").lower().endswith(".wav")
+                    if c.get("tts_file") and (is_wav_raw or abs(target_spd - cur_baked) > 0.015):
+                        to_stretch.append((c, target_spd, cur_baked))
+
+                def _apply_one_speed(item):
+                    c_obj, tgt_spd, cur_spd = item
+                    old_rel = c_obj.get("tts_file")
+                    old_p = proj_dir / old_rel if old_rel else None
+                    if not old_p or not old_p.exists():
+                        return False
+                    rel_factor = tgt_spd / cur_spd if cur_spd > 0 else tgt_spd
+                    if not old_p.suffix.lower() == ".wav" and abs(rel_factor - 1.0) <= 0.015:
+                        return False
+                    new_rel = f"tts/cue_{c_obj['index']:04d}_{int(time.time()*1000)%100000}.mp3"
+                    new_p = proj_dir / new_rel
+                    CapCutService._normalize_and_resample_audio(
+                        in_path=old_p,
+                        out_path=new_p,
+                        speed=rel_factor,
+                        sample_rate=24000,
+                        raw_duration_ms=int(c_obj.get("tts_duration_ms") or 0),
+                        trim_silence=False,
+                    )
+                    if old_p != new_p and old_p.exists():
+                        try:
+                            old_p.unlink()
+                        except Exception:
+                            pass
+                    new_dur = get_media_duration_ms(new_p) or int((c_obj.get("tts_duration_ms") or 0) / rel_factor)
+                    c_obj["tts_file"] = new_rel
+                    c_obj["tts_audio_url"] = f"/api/projects/{project_id}/media/{new_rel}"
+                    c_obj["tts_duration_ms"] = new_dur
+                    c_obj["tts_baked_duration_ms"] = new_dur
+                    c_obj["tts_speed"] = round(tgt_spd, 2)
+                    c_obj["tts_baked_speed"] = round(tgt_spd, 2)
+                    c_obj["tts_playback_rate"] = 1.0
+                    return True
+
+                if to_stretch:
+                    tot_s = len(to_stretch)
+                    done_s = 0
+                    with ThreadPoolExecutor(max_workers=max_workers) as stretch_pool:
+                        futs_s = [stretch_pool.submit(_apply_one_speed, it) for it in to_stretch]
+                        from concurrent.futures import as_completed as _as_comp
+                        for fut_s in _as_comp(futs_s):
+                            if fut_s.result():
+                                overlaps_fixed_count += 1
+                            done_s += 1
+                            if done_s % 10 == 0 or done_s == tot_s:
+                                pct_s = 86 + int(round((done_s / max(1, tot_s)) * 13))
+                                _update_job(
+                                    project_id,
+                                    pct_s,
+                                    100,
+                                    f"🎚️ Đang đồng bộ tốc độ đọc: {done_s}/{tot_s} câu...",
+                                )
+
+                proj["pacing_plan"] = {
+                    "enabled": bool(plan.get("enabled")),
+                    "segments": plan.get("segments") or [],
+                    "total_orig_ms": plan.get("total_orig_ms"),
+                    "total_render_ms": plan.get("total_render_ms"),
+                    "slow_segment_count": plan.get("slow_segment_count", 0),
+                    "over_speed_count": plan.get("over_speed_count", 0),
+                }
+                pacing_summary = {
+                    "slow_segment_count": plan.get("slow_segment_count", 0),
+                    "over_speed_count": plan.get("over_speed_count", 0),
+                    "total_render_ms": plan.get("total_render_ms"),
+                }
+            except Exception as pace_exc:
+                print(f"[TTSBatch] Fallback sang auto fix-overlaps do lỗi pacing: {pace_exc}")
+                try:
+                    overlaps_fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
+                except Exception:
+                    pass
 
         if not (tab_context.CURRENT.get() or {}).get("closed"):
             save_project(project_id, proj)
@@ -2028,6 +2265,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             "skipped_existing_count": skipped_existing_count,
             "untranslated_skipped": untranslated_skipped,
             "overlaps_fixed_count": overlaps_fixed_count,
+            "pacing": pacing_summary,
         }
     except cancellation.TaskCancelled:
         if not (tab_context.CURRENT.get() or {}).get("closed"):
@@ -2174,9 +2412,17 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
     so that 100% of speech cues fit neatly on the timeline without bleeding into each other!
     """
     proj = load_project(project_id)
-    fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
-    save_project(project_id, proj)
-    return {"project": proj, "fixed_count": fixed_count}
+    _start_job(project_id, "fix_overlaps", "🛡️ Đang quét & khử chồng âm các câu bị tràn...", 100)
+    try:
+        _update_job(project_id, 30, 100, "Đang kiểm tra độ dài và căn chỉnh tốc độ từng câu...")
+        fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
+        save_project(project_id, proj)
+        _update_job(project_id, 100, 100, f"Đã xử lý xong {fixed_count} câu bị tràn.")
+        _finish_job(project_id)
+        return {"project": proj, "fixed_count": fixed_count}
+    except Exception:
+        _finish_job(project_id)
+        raise
 
 
 @app.post("/api/projects/{project_id}/merge-speaker-cues")
@@ -2239,40 +2485,19 @@ def detect_project_hardsub(project_id: str, apply: bool = True) -> Dict[str, Any
     if not video_name or not video_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file video gốc của dự án.")
 
-    res = detect_hardsub_region(
-        video_path=video_path,
-        duration_ms=int(project.get("duration_ms") or 0),
-        cues=project.get("cues") or [],
-    )
+    _start_job(project_id, "detect_hardsub", "🎯 Đang quét video tìm vùng Hardsub...", 100)
+    try:
+        _update_job(project_id, 35, 100, "Đang trích 20 khung hình mẫu và phân tích vùng phụ đề cứng...")
+        res = detect_hardsub_region(
+            video_path=video_path,
+            duration_ms=int(project.get("duration_ms") or 0),
+            cues=project.get("cues") or [],
+        )
+        _update_job(project_id, 90, 100, "Đang căn đồng bộ khung Blur và vị trí phụ đề...")
+    finally:
+        _finish_job(project_id)
     if res.get("detected") and apply:
-        br = res["blur_region"]
-        sp = res["subtitle_pos"]
-        regions = project.get("blur_regions") or []
-        if not regions:
-            regions = [
-                {
-                    "id": "blur-1",
-                    "name": "Che Hardsub Tiếng Trung",
-                    "enabled": True,
-                    "sigma": 22,
-                    "mode": "gaussian",
-                    "start_ms": 0,
-                    "end_ms": int(project.get("duration_ms") or 0),
-                }
-            ]
-        regions[0]["enabled"] = True
-        regions[0]["x_pct"] = br["x_pct"]
-        regions[0]["y_pct"] = br["y_pct"]
-        regions[0]["w_pct"] = br["w_pct"]
-        regions[0]["h_pct"] = br["h_pct"]
-        project["blur_regions"] = regions
-
-        st = project.get("subtitle_style") or {}
-        st["posX"] = sp["posX"]
-        st["posY"] = sp["posY"]
-        st["pos_x_pct"] = sp["posX"]
-        st["pos_y_pct"] = sp["posY"]
-        project["subtitle_style"] = st
+        _apply_hardsub_detection_to_project(project, res, force=True)
         save_project(project_id, project)
         res["applied"] = True
     else:
@@ -2299,10 +2524,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
     proj = load_project(project_id)
     proj_dir = PROJECTS_DIR / project_id
     stamp = int(time.time())
-    if payload.preview_seconds:
-        suffix = "preview12s"
-        kind_label = "Xuất thử 12s (Chất lượng gốc)"
-    elif payload.fast_softsub or payload.quality_mode == "original_stream_copy":
+    if payload.fast_softsub or payload.quality_mode == "original_stream_copy":
         suffix = "orig_copy_fast"
         kind_label = "⚡ Chất Lượng Gốc Siêu Tốc (-c:v copy)"
     elif payload.start_sec is not None or payload.end_sec is not None:
@@ -2323,7 +2545,6 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             project=proj,
             project_dir=proj_dir,
             output_mp4=out_mp4,
-            preview_seconds=payload.preview_seconds,
             start_sec=payload.start_sec,
             end_sec=payload.end_sec,
             fast_softsub=payload.fast_softsub,
@@ -2347,7 +2568,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
         proj["exports"] = exports[:20]
         save_project(project_id, proj)
         _finish_job(project_id)
-        return {"project": proj, "export": export_record}
+        return {"project": proj, "export": export_record, "pacing_warning": res.get("pacing_warning")}
     except cancellation.TaskCancelled:
         _finish_job(project_id)
         return {"project": proj, "cancelled": True}

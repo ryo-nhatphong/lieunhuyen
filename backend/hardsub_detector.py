@@ -281,10 +281,11 @@ def detect_hardsub_region(
     box_x = round(50.0 - half_w, 1)
     box_w = round(half_w * 2.0, 1)
 
-    # 5. Compute safe padded Blur Region & aligned Subtitle position (centered at X=50%)
+    # 5. Compute safe padded Blur Region, adaptive Sigma, & aligned Subtitle Typography
     pad_y = 1.5
     pad_x = 4.0
-    blur_w = round(max(56.0, min(84.0, box_w + 2.0 * pad_x)), 1)
+    min_blur_w = 82.0 if is_portrait else 68.0
+    blur_w = round(max(min_blur_w, min(88.0, box_w + 2.0 * pad_x)), 1)
     blur_x = round(50.0 - blur_w / 2.0, 1)
 
     blur_y = round(max(0.0, box_y - pad_y), 1)
@@ -296,9 +297,25 @@ def detect_hardsub_region(
             blur_y = round(max(0.0, 100.0 - 10.5), 1)
             blur_h = 10.5
 
+    # Adaptive blur sigma based on original hardsub height
+    sigma = max(16, min(34, int(round(box_h * 2.6))))
+
+    # Measure background luminance of the hardsub band directly from in-memory ROI (0ms)
+    bg_luma = float(np.mean(roi[:, top_i : bot_i + 1, x_scan_l:x_scan_r])) if roi.size else 100.0
+    bg_opacity = 0.55 if bg_luma > 155.0 else 0.38
+
+    # Optimal 2-line Vietnamese font size fitting cleanly inside blur_h
+    raw_fs = (blur_h - 1.8) / 2.55
+    font_size = round(
+        max(2.8, min(4.0, raw_fs)) if is_portrait else max(3.6, min(5.2, raw_fs)),
+        2,
+    )
+    stroke_width = round(max(2.0, min(3.6, font_size * 0.65)), 1)
+
     sub_pos_x = 50.0
-    # Clamp subtitle Y <= 91.5% so 2-line Vietnamese subtitles never clip the bottom edge of the frame
-    sub_pos_y = round(min(91.5, blur_y + blur_h / 2.0), 1)
+    # Safe bottom area: <=88.5% for 9:16 portrait (TikTok/Shorts/Reels UI), <=91.5% for 16:9 landscape
+    max_sub_y = 88.5 if is_portrait else 91.5
+    sub_pos_y = round(min(max_sub_y, blur_y + blur_h / 2.0), 1)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return {
@@ -318,13 +335,22 @@ def detect_hardsub_region(
             "y_pct": blur_y,
             "w_pct": blur_w,
             "h_pct": blur_h,
+            "sigma": sigma,
         },
         "subtitle_pos": {
             "posX": sub_pos_x,
             "posY": sub_pos_y,
         },
+        "subtitle_fit": {
+            "fontSize": font_size,
+            "strokeWidth": stroke_width,
+            "bgOpacity": bg_opacity,
+            "bgLuma": round(bg_luma, 1),
+            "isPortrait": is_portrait,
+        },
         "message": (
             f"Đã nhận diện Hardsub ({int(confidence * 100)}%, {elapsed_ms}ms): "
-            f"Blur X={blur_x}% Y={blur_y}% W={blur_w}% H={blur_h}% · Phụ đề ({sub_pos_x}%, {sub_pos_y}%)"
+            f"Blur X={blur_x}% Y={blur_y}% W={blur_w}% H={blur_h}% (σ={sigma}) · "
+            f"Phụ đề ({sub_pos_x}%, {sub_pos_y}%, cỡ {font_size}%)"
         ),
     }

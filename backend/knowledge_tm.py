@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from difflib import SequenceMatcher
 import hashlib
 import re
 import sqlite3
@@ -31,6 +33,13 @@ _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _REPEAT_LOOP_RE = re.compile(r"(\b\w+(?:\s+\w+){0,2}\b)(?:\s*[,，.]?\s*\1){3,}", re.IGNORECASE)
 
 MIN_AUTO_CACHE_ZH_LEN = 6
+
+_STOP_ZH_BIGRAMS = {
+    "的是", "我们", "你们", "他们", "她们", "什么", "没有", "不是", "这个", "那个",
+    "怎么", "可以", "已经", "就是", "还是", "因为", "所以", "但是", "如果", "知道",
+    "觉得", "一下", "一个", "自己", "现在", "时候", "这样", "那样", "这里", "那里",
+    "不会", "不能", "不要", "这么", "那么", "真的", "可能", "应该", "其实", "然后",
+}
 
 
 def normalize_zh_key(text: str) -> str:
@@ -95,11 +104,16 @@ class KnowledgeTM:
         self._lock = threading.Lock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         conn = sqlite3.connect(str(self.db_path), timeout=15, check_same_thread=False)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        return conn
+        try:
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         self._fts_enabled = False
@@ -123,6 +137,21 @@ class KnowledgeTM:
             conn.executescript(film_names.SCHEMA)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tm_hash ON tm_entries(zh_hash)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tm_style ON tm_entries(style_profile)")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tm_corrections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    style_profile TEXT NOT NULL DEFAULT '',
+                    pattern_zh TEXT NOT NULL,
+                    bad_vi TEXT NOT NULL DEFAULT '',
+                    good_vi TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 1,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(style_profile, pattern_zh)
+                )
+                """
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tm_corr_style ON tm_corrections(style_profile)")
             try:
                 conn.execute(
                     """
@@ -138,26 +167,59 @@ class KnowledgeTM:
                 self._fts_enabled = False
             conn.commit()
 
+    def _rebuild_fts_all(self, conn: sqlite3.Connection) -> None:
+        """Fast O(N) full rebuild of FTS5 bigram index (used after bulk merge)."""
+        if not self._fts_enabled:
+            return
+        try:
+            conn.execute("DELETE FROM tm_fts")
+            rows = conn.execute("SELECT zh_hash, source_text, style_profile FROM tm_entries").fetchall()
+            fts_rows = []
+            for zh_h, src, style in rows:
+                bg = " ".join(extract_zh_bigrams(src, max_tokens=48))
+                if bg:
+                    fts_rows.append((bg, zh_h, style))
+            if fts_rows:
+                conn.executemany(
+                    "INSERT INTO tm_fts (zh_bigrams, zh_hash, style_profile) VALUES (?, ?, ?)",
+                    fts_rows,
+                )
+        except sqlite3.OperationalError:
+            self._fts_enabled = False
+
     def _sync_fts_rows(
         self,
         conn: sqlite3.Connection,
         items: List[Tuple[str, str, str]],
     ) -> None:
-        """Sync (zh_hash, source_text, style_profile) rows into FTS5 bigram index."""
+        """Sync (zh_hash, source_text, style_profile) rows into FTS5 bigram index without O(N^2) scans."""
         if not self._fts_enabled or not items:
             return
+        if len(items) > 200:
+            self._rebuild_fts_all(conn)
+            return
         try:
+            by_style: Dict[str, List[str]] = {}
+            inserts: List[Tuple[str, str, str]] = []
             for zh_h, src, style in items:
                 bg = " ".join(extract_zh_bigrams(src, max_tokens=48))
                 if not bg:
                     continue
-                conn.execute(
-                    "DELETE FROM tm_fts WHERE zh_hash = ? AND style_profile = ?",
-                    (zh_h, style),
-                )
-                conn.execute(
+                by_style.setdefault(style, []).append(zh_h)
+                inserts.append((bg, zh_h, style))
+            for style, hashes in by_style.items():
+                uniq = list(dict.fromkeys(hashes))
+                for start in range(0, len(uniq), 400):
+                    chunk = uniq[start : start + 400]
+                    placeholders = ",".join("?" for _ in chunk)
+                    conn.execute(
+                        f"DELETE FROM tm_fts WHERE style_profile = ? AND zh_hash IN ({placeholders})",
+                        [style, *chunk],
+                    )
+            if inserts:
+                conn.executemany(
                     "INSERT INTO tm_fts (zh_bigrams, zh_hash, style_profile) VALUES (?, ?, ?)",
-                    (bg, zh_h, style),
+                    inserts,
                 )
         except sqlite3.OperationalError:
             self._fts_enabled = False
@@ -326,11 +388,13 @@ class KnowledgeTM:
         batch_cues: List[Dict[str, Any]],
         style_profile: str = "",
         limit: int = 5,
+        min_overlap: int = 2,
+        allow_fallback: bool = False,
     ) -> List[Tuple[str, str]]:
         """
-        Contextual RAG Few-Shot: retrieve top verified examples from TM whose Chinese
-        bigrams overlap most with the upcoming batch, prioritizing user-edited entries.
-        Falls back / pads with get_few_shot_examples() when cold.
+        Contextual RAG Few-Shot: retrieve top verified examples from TM whose informative
+        Chinese bigrams genuinely overlap with the upcoming batch (filtering stop-bigrams
+        and rejecting low-relevance noise).
         """
         style = (style_profile or "").strip()
         results: List[Tuple[str, str]] = []
@@ -338,43 +402,60 @@ class KnowledgeTM:
 
         if self._fts_enabled and batch_cues:
             query_tokens: List[str] = []
+            fallback_tokens: List[str] = []
             seen_tok = set()
             for c in batch_cues:
-                for bg in extract_zh_bigrams(c.get("source_text") or "", max_tokens=8):
+                for bg in extract_zh_bigrams(c.get("source_text") or "", max_tokens=10):
                     if bg not in seen_tok:
                         seen_tok.add(bg)
-                        query_tokens.append(bg)
-                        if len(query_tokens) >= 24:
+                        if bg not in _STOP_ZH_BIGRAMS:
+                            query_tokens.append(bg)
+                        else:
+                            fallback_tokens.append(bg)
+                        if len(query_tokens) >= 32:
                             break
-                if len(query_tokens) >= 24:
+                if len(query_tokens) >= 32:
                     break
 
-            if query_tokens:
-                fts_query = " OR ".join(f'"{t}"' for t in query_tokens)
+            active_tokens = query_tokens or fallback_tokens[:16]
+            active_set = set(active_tokens)
+
+            if active_tokens:
+                fts_query = " OR ".join(f'"{t}"' for t in active_tokens)
+                fetch_k = max(int(limit) * 5, 15)
                 try:
                     with self._lock, self._connect() as conn:
                         rows = conn.execute(
                             """
-                            SELECT e.source_text, e.translated_text
+                            SELECT e.source_text, e.translated_text, (e.source_engine = 'user') AS is_usr, e.hit_count
                             FROM tm_fts f
                             JOIN tm_entries e
                               ON e.zh_hash = f.zh_hash AND e.style_profile = f.style_profile
                             WHERE f.tm_fts MATCH ?
                               AND f.style_profile = ?
                               AND e.quality_score >= 0.85
-                            ORDER BY (e.source_engine = 'user') DESC, bm25(tm_fts) ASC, e.hit_count DESC
+                            ORDER BY is_usr DESC, bm25(tm_fts) ASC, e.hit_count DESC
                             LIMIT ?
                             """,
-                            (fts_query, style, int(limit)),
+                            (fts_query, style, fetch_k),
                         ).fetchall()
-                    for src, vi in rows:
-                        if src not in seen_src:
+                    scored = []
+                    for src, vi, is_usr, hit_cnt in rows:
+                        if src in seen_src:
+                            continue
+                        cand_bgs = {bg for bg in extract_zh_bigrams(src, max_tokens=48) if bg not in _STOP_ZH_BIGRAMS}
+                        overlap = len(cand_bgs & active_set)
+                        eff_min = min(int(min_overlap), max(1, len(active_set)))
+                        if overlap >= eff_min:
                             seen_src.add(src)
-                            results.append((src, vi))
+                            scored.append((int(is_usr), overlap, int(hit_cnt or 0), src, vi))
+                    scored.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+                    for _, _, _, src, vi in scored[: int(limit)]:
+                        results.append((src, vi))
                 except sqlite3.OperationalError:
                     pass
 
-        if len(results) < limit:
+        if allow_fallback and len(results) < limit:
             for src, vi in self.get_few_shot_examples(style_profile=style, limit=limit):
                 if src not in seen_src:
                     seen_src.add(src)
@@ -382,6 +463,130 @@ class KnowledgeTM:
                     if len(results) >= limit:
                         break
         return results[:limit]
+
+    def lookup_fuzzy_hints(
+        self,
+        batch_cues: List[Dict[str, Any]],
+        style_profile: str = "",
+        min_similarity: float = 0.75,
+        max_hints: int = 6,
+    ) -> Dict[int, Tuple[str, str, float]]:
+        """
+        Find near-duplicate TM matches (75%-99% similar) for individual cues in a batch
+        so cloud/local AI can adapt ASR-typo or name-variant sentences consistently.
+        Returns {cue_index: (matched_source_zh, matched_vi, similarity)}.
+        """
+        if not self._fts_enabled or not batch_cues:
+            return {}
+        style = (style_profile or "").strip()
+        hints: Dict[int, Tuple[str, str, float]] = {}
+        try:
+            with self._lock, self._connect() as conn:
+                for c in batch_cues:
+                    if len(hints) >= max_hints:
+                        break
+                    src = (c.get("source_text") or "").strip()
+                    norm = normalize_zh_key(src)
+                    if len(norm) < MIN_AUTO_CACHE_ZH_LEN:
+                        continue
+                    bgs = [bg for bg in extract_zh_bigrams(src, max_tokens=12) if bg not in _STOP_ZH_BIGRAMS]
+                    if not bgs:
+                        bgs = extract_zh_bigrams(src, max_tokens=8)
+                    if not bgs:
+                        continue
+                    fts_query = " OR ".join(f'"{t}"' for t in bgs[:10])
+                    rows = conn.execute(
+                        """
+                        SELECT e.source_text, e.translated_text
+                        FROM tm_fts f
+                        JOIN tm_entries e
+                          ON e.zh_hash = f.zh_hash AND e.style_profile = f.style_profile
+                        WHERE f.tm_fts MATCH ?
+                          AND f.style_profile = ?
+                          AND e.quality_score >= 0.85
+                        ORDER BY (e.source_engine = 'user') DESC, bm25(tm_fts) ASC
+                        LIMIT 6
+                        """,
+                        (fts_query, style),
+                    ).fetchall()
+                    best: Optional[Tuple[str, str, float]] = None
+                    for cand_src, cand_vi in rows:
+                        cand_norm = normalize_zh_key(cand_src)
+                        if not cand_norm or cand_norm == norm:
+                            continue
+                        if abs(len(cand_norm) - len(norm)) > max(4, int(len(norm) * 0.35)):
+                            continue
+                        sim = SequenceMatcher(None, norm, cand_norm).ratio()
+                        if min_similarity <= sim < 0.995:
+                            if best is None or sim > best[2]:
+                                best = (cand_src, cand_vi, round(sim, 2))
+                    if best is not None:
+                        hints[int(c["index"])] = best
+        except sqlite3.OperationalError:
+            return {}
+        return hints
+
+    def record_correction(
+        self,
+        style_profile: str,
+        pattern_zh: str,
+        bad_vi: str,
+        good_vi: str,
+    ) -> None:
+        """Persist a user correction pair (AI bad -> User good) for future style guidance."""
+        style = (style_profile or "").strip()
+        p_zh = (pattern_zh or "").strip()
+        g_vi = (good_vi or "").strip()
+        b_vi = (bad_vi or "").strip()
+        if not p_zh or not g_vi or b_vi == g_vi:
+            return
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO tm_corrections (style_profile, pattern_zh, bad_vi, good_vi, hit_count, updated_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                ON CONFLICT(style_profile, pattern_zh) DO UPDATE SET
+                    bad_vi = CASE WHEN excluded.bad_vi != '' THEN excluded.bad_vi ELSE tm_corrections.bad_vi END,
+                    good_vi = excluded.good_vi,
+                    hit_count = tm_corrections.hit_count + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (style, p_zh, b_vi, g_vi, now),
+            )
+            conn.commit()
+
+    def get_correction_rules(
+        self,
+        style_profile: str,
+        batch_text: str = "",
+        limit: int = 6,
+    ) -> List[Dict[str, str]]:
+        """Fetch matching or top recent correction rules for the active style bucket."""
+        style = (style_profile or "").strip()
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT pattern_zh, bad_vi, good_vi
+                FROM tm_corrections
+                WHERE style_profile = ?
+                ORDER BY hit_count DESC, updated_at DESC
+                LIMIT 60
+                """,
+                (style,),
+            ).fetchall()
+        matched = []
+        general = []
+        for p_zh, b_vi, g_vi in rows:
+            item = {"zh": p_zh, "bad_vi": b_vi, "good_vi": g_vi}
+            if batch_text and p_zh in batch_text:
+                matched.append(item)
+            else:
+                general.append(item)
+        out = matched[:limit]
+        if len(out) < min(3, limit):
+            out.extend(general[: min(3, limit) - len(out)])
+        return out[:limit]
 
     def merge_from_sqlite(self, other_db_path: Path) -> Dict[str, int]:
         """Losslessly merge another TM SQLite database into local TM."""

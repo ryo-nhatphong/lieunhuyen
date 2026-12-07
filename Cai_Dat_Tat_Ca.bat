@@ -55,22 +55,18 @@ if not defined BASE_PY (
     )
 )
 
-REM Uu tien 4: Quet cac thu muc cai dat tieu chuan tren Windows
-if not defined BASE_PY (
-    if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" set "BASE_PY=%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
-    if exist "%LOCALAPPDATA%\Programs\Python\Python312\python.exe" set "BASE_PY=%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    if exist "%LOCALAPPDATA%\Programs\Python\Python311\python.exe" set "BASE_PY=%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
-    if exist "%LOCALAPPDATA%\Programs\Python\Python310\python.exe" set "BASE_PY=%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
-    if exist "C:\Program Files\Python313\python.exe" set "BASE_PY=C:\Program Files\Python313\python.exe"
-    if exist "C:\Program Files\Python312\python.exe" set "BASE_PY=C:\Program Files\Python312\python.exe"
-    if exist "C:\Program Files\Python311\python.exe" set "BASE_PY=C:\Program Files\Python311\python.exe"
-    if exist "C:\Program Files\Python310\python.exe" set "BASE_PY=C:\Program Files\Python310\python.exe"
-)
+REM Uu tien 4: Quet cac thu muc cai dat Python 3.13 tieu chuan tren Windows
+if not defined BASE_PY call :TRY_PY "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+if not defined BASE_PY call :TRY_PY "C:\Program Files\Python313\python.exe"
+if not defined BASE_PY call :TRY_PY "C:\Python313\python.exe"
+
+REM Uu tien 5: Tu dong tai va cai dat Python 3.13 x64 im lang (khong can quyen Admin)
+if not defined BASE_PY call :AUTO_INSTALL_PYTHON
 
 if not defined BASE_PY (
-    echo [CANH BAO] Khong tim thay Python tren may tinh!
+    echo [CANH BAO] Khong the tu dong cai Python 3.13 x64 ^(co the do mat mang^)!
     echo.
-    echo Huong dan cai dat Python:
+    echo Huong dan cai dat Python thu cong:
     echo   1. Truy cap: https://www.python.org/downloads/
     echo   2. Tai va cai dat Python 3.13 x64
     echo   3. QUAN TRONG: Nho tich chon vao muc "Add Python to PATH" luc cai dat!
@@ -194,4 +190,30 @@ set "CAND=%~1"
 if not exist "%CAND%" exit /b 0
 echo "%CAND%" | findstr /I "WindowsApps" >nul && exit /b 0
 "%CAND%" -c "import sys,struct;sys.exit(0 if sys.version_info[:2]==(3,13) and struct.calcsize('P')==8 else 1)" >nul 2>nul && set "BASE_PY=%CAND%"
+exit /b 0
+
+:AUTO_INSTALL_PYTHON
+echo       -^> Chua co Python 3.13 x64 tren may. Dang tu dong tai ^& cai dat...
+set "PY_URL=https://www.python.org/ftp/python/3.13.3/python-3.13.3-amd64.exe"
+set "PY_INSTALLER=%TEMP%\cineweave_python_3.13.3_amd64.exe"
+if exist "%PY_INSTALLER%" del /f /q "%PY_INSTALLER%" >nul 2>nul
+
+where.exe curl.exe >nul 2>nul
+if not errorlevel 1 (
+    curl.exe -L -f --retry 2 --progress-bar -o "%PY_INSTALLER%" "%PY_URL%"
+)
+if not exist "%PY_INSTALLER%" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '%PY_URL%' -OutFile '%PY_INSTALLER%'"
+)
+if not exist "%PY_INSTALLER%" exit /b 1
+
+echo       -^> Dang cai dat Python 3.13.3 x64 im lang cho nguoi dung hien tai...
+"%PY_INSTALLER%" /quiet InstallAllUsers=0 PrependPath=1 Include_test=0 Include_doc=0 Include_launcher=1
+del /f /q "%PY_INSTALLER%" >nul 2>nul
+
+call :TRY_PY "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+if not defined BASE_PY call :TRY_PY "C:\Program Files\Python313\python.exe"
+if not defined BASE_PY (
+    for /f "delims=" %%I in ('py -3.13 -c "import sys; print(sys.executable)" 2^>nul') do call :TRY_PY "%%I"
+)
 exit /b 0

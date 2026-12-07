@@ -558,7 +558,7 @@ function renderCueList() {
     const card = document.createElement("div");
     card.className = "cue-item" + (cue.id === state.selectedCueId ? " active" : "");
     const hasTts = Boolean(cue.tts_audio_url);
-    const speedTag = cue.tts_speed && cue.tts_speed > 1.01 ? ` (${cue.tts_speed}x)` : "";
+    const speedTag = (cue.tts_speed && cue.tts_speed > 1.01 ? ` (${cue.tts_speed}x)` : "") + (cue.over_speed ? " ⚠️" : "");
     const activeVoiceCode = cue.voice_type || state.project.default_voice;
     const matchedVoice = viVoices.find((v) => v.voice_type === activeVoiceCode);
     const shortVoiceName = matchedVoice
@@ -625,6 +625,10 @@ function renderCueList() {
   });
 
   container.querySelectorAll("[data-vi-idx]").forEach((inp) => {
+    inp.dataset.prevVi = inp.value || "";
+    inp.addEventListener("focus", () => {
+      inp.dataset.prevVi = inp.value || "";
+    });
     inp.addEventListener("input", () => {
       const idx = parseInt(inp.dataset.viIdx, 10);
       pushUndoSnapshotForGesture(`cue-vi-${idx}`);
@@ -637,12 +641,15 @@ function renderCueList() {
       const idx = parseInt(inp.dataset.viIdx, 10);
       const cue = state.project.cues[idx];
       if (cue && (cue.source_text || "").trim() && (cue.translated_text || "").trim()) {
+        const oldVi = (inp.dataset.prevVi || "").trim();
+        inp.dataset.prevVi = cue.translated_text;
         fetch("/api/knowledge/save-cue", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             source_text: cue.source_text,
             translated_text: cue.translated_text,
+            old_translated_text: oldVi !== cue.translated_text.trim() ? oldVi : "",
             style_profile: (state.project && state.project.style_profile) || "",
           }),
         }).then(() => { if (typeof refreshKnowledgeStats === "function") refreshKnowledgeStats(); }).catch(() => {});
@@ -961,6 +968,7 @@ function setupInspectorBindings() {
     const b = state.project.blur_regions[state.activeBlurIdx] || state.project.blur_regions[0];
     b.enabled = el("chkBlurEnabled").checked;
     b.mode = el("blurModeSelect").value;
+    b.user_adjusted = true;
     b.sigma = parseInt(el("blurSigmaRange").value, 10);
     el("lblBlurSigma").textContent = b.sigma;
     b.x_pct = parseFloat(el("blurXRange").value);
@@ -996,21 +1004,24 @@ function setupInspectorBindings() {
       const origText = btn.textContent;
       btn.disabled = true;
       btn.textContent = "⏳ Đang quét...";
+      startProgressPolling(state.project.id, "🎯 Đang quét video tìm vùng Hardsub...");
       try {
         const res = await fetch(`/api/projects/${state.project.id}/detect-hardsub?apply=false`, {
           method: "POST",
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Lỗi nhận diện Hardsub");
+        stopProgressPolling(false);
         if (!data.detected) {
           showToast(data.message || "Không phát hiện vùng hardsub rõ ràng.", "warning");
           return;
         }
 
-        // Push single Undo snapshot so Ctrl+Z reverts both Blur & Subtitle position
+        // Push single Undo snapshot so Ctrl+Z reverts both Blur & Subtitle typography/position
         pushUndoSnapshot();
         const br = data.blur_region;
         const sp = data.subtitle_pos;
+        const sf = data.subtitle_fit || {};
 
         if (!state.project.blur_regions || !state.project.blur_regions.length) {
           state.project.blur_regions = [
@@ -1022,7 +1033,7 @@ function setupInspectorBindings() {
               y_pct: br.y_pct,
               w_pct: br.w_pct,
               h_pct: br.h_pct,
-              sigma: 22,
+              sigma: br.sigma || 22,
               mode: "gaussian",
               start_ms: 0,
               end_ms: state.project.duration_ms || 0,
@@ -1032,10 +1043,13 @@ function setupInspectorBindings() {
         const idx = state.activeBlurIdx || 0;
         const targetRegion = state.project.blur_regions[idx] || state.project.blur_regions[0];
         targetRegion.enabled = true;
+        targetRegion.auto_detected = true;
+        targetRegion.user_adjusted = false;
         targetRegion.x_pct = br.x_pct;
         targetRegion.y_pct = br.y_pct;
         targetRegion.w_pct = br.w_pct;
         targetRegion.h_pct = br.h_pct;
+        if (br.sigma != null) targetRegion.sigma = br.sigma;
 
         if (el("chkBlurEnabled")) el("chkBlurEnabled").checked = true;
         el("blurXRange").value = br.x_pct;
@@ -1046,15 +1060,35 @@ function setupInspectorBindings() {
         if (el("lblBlurY")) el("lblBlurY").textContent = br.y_pct;
         if (el("lblBlurW")) el("lblBlurW").textContent = br.w_pct;
         if (el("lblBlurH")) el("lblBlurH").textContent = br.h_pct;
+        if (br.sigma != null) {
+          if (el("blurSigmaRange")) el("blurSigmaRange").value = br.sigma;
+          if (el("lblBlurSigma")) el("lblBlurSigma").textContent = br.sigma;
+        }
 
-        // Sync subtitle position to exact center of detected Blur region
+        // Sync subtitle position & typography to fit cleanly inside detected Blur region
         state.project.subtitle_style = state.project.subtitle_style || {};
         state.project.subtitle_style.posX = sp.posX;
         state.project.subtitle_style.posY = sp.posY;
         state.project.subtitle_style.pos_x_pct = sp.posX;
         state.project.subtitle_style.pos_y_pct = sp.posY;
+        const stylePatch = { posX: sp.posX, posY: sp.posY };
+        if (sf.fontSize != null) {
+          state.project.subtitle_style.fontSize = sf.fontSize;
+          state.project.subtitle_style.font_size_pct = sf.fontSize;
+          stylePatch.fontSize = sf.fontSize;
+        }
+        if (sf.strokeWidth != null) {
+          state.project.subtitle_style.strokeWidth = sf.strokeWidth;
+          state.project.subtitle_style.stroke_width = sf.strokeWidth;
+          stylePatch.strokeWidth = sf.strokeWidth;
+        }
+        if (sf.bgOpacity != null) {
+          state.project.subtitle_style.bgOpacity = sf.bgOpacity;
+          state.project.subtitle_style.bg_opacity = sf.bgOpacity;
+          stylePatch.bgOpacity = sf.bgOpacity;
+        }
         if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.store) {
-          window.CineWeaveSubtitle.store.updateStyle({ posX: sp.posX, posY: sp.posY });
+          window.CineWeaveSubtitle.store.updateStyle(stylePatch);
         }
 
         renderVideoOverlays();
@@ -1062,6 +1096,7 @@ function setupInspectorBindings() {
         scheduleSaveProject();
         showToast(`🎯 ${data.message}`);
       } catch (err) {
+        stopProgressPolling(true);
         showToast(err.message || "Không thể nhận diện Hardsub", "error");
       } finally {
         btn.disabled = false;
@@ -1367,6 +1402,20 @@ function escapeTimelineHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function _pacingSpeedAtOrigMs(origMs) {
+  const pPlan = state.project && state.project.pacing_plan;
+  if (!pPlan || !pPlan.enabled || !Array.isArray(pPlan.segments) || !pPlan.segments.length) {
+    return 1.0;
+  }
+  for (let i = 0; i < pPlan.segments.length; i++) {
+    const seg = pPlan.segments[i];
+    if (origMs >= (seg.orig_start_ms || 0) && origMs <= (seg.orig_end_ms || 0)) {
+      return Math.max(0.5, Math.min(2.0, Number(seg.video_speed) || 1.0));
+    }
+  }
+  return 1.0;
+}
+
 function computeTtsSchedule(cues) {
   const MAX_DRIFT_MS = 350;
   const RIPPLE_GAP_MS = 20;
@@ -1386,7 +1435,9 @@ function computeTtsSchedule(cues) {
       origStart >= playheadMs
         ? origStart
         : Math.min(origStart + MAX_DRIFT_MS, playheadMs + RIPPLE_GAP_MS);
-    const dur = c.tts_duration_ms || Math.max(0, (c.end_ms || 0) - origStart);
+    const rawDur = c.tts_duration_ms || Math.max(0, (c.end_ms || 0) - origStart);
+    // In preview, video.currentTime advances at video_speed during slow segments; project TTS duration onto orig_ms
+    const dur = c.tts_duration_ms ? Math.round(rawDur * _pacingSpeedAtOrigMs(schedStart)) : rawDur;
     const schedEnd = schedStart + dur;
     playheadMs = schedEnd;
     sched[i] = {
@@ -1464,6 +1515,24 @@ function syncPlaybackLoop() {
   if (!state.project) return;
   const curMs = (video.currentTime || 0) * 1000;
   const durMs = state.project.duration_ms || (video.duration ? video.duration * 1000 : 14800);
+
+  // Sync preview playbackRate with selective video slow-down segments (v3.3 pacing_plan)
+  const pPlan = state.project.pacing_plan;
+  if (pPlan && pPlan.enabled && Array.isArray(pPlan.segments) && pPlan.segments.length) {
+    let targetRate = 1.0;
+    for (let i = 0; i < pPlan.segments.length; i++) {
+      const seg = pPlan.segments[i];
+      if (curMs >= (seg.orig_start_ms || 0) && curMs <= (seg.orig_end_ms || 0)) {
+        targetRate = Math.max(0.5, Math.min(2.0, Number(seg.video_speed) || 1.0));
+        break;
+      }
+    }
+    if (Math.abs((video.playbackRate || 1.0) - targetRate) > 0.01) {
+      video.playbackRate = targetRate;
+    }
+  } else if (Math.abs((video.playbackRate || 1.0) - 1.0) > 0.01) {
+    video.playbackRate = 1.0;
+  }
 
   // If video is long (> 15 min) and playhead stepped outside current timeline window while playing, follow playhead
   const curSec = curMs / 1000.0;
@@ -2109,12 +2178,13 @@ function setupTimelineInteractions() {
     const btn = el("btnFixOverlaps");
     if (btn) btn.disabled = true;
     try {
-      showToast("🛡️ Đang tự động quét & khử đè chồng giọng...");
+      startProgressPolling(state.project.id, "🛡️ Đang quét & khử đè chồng giọng...");
       const res = await fetch(`/api/projects/${state.project.id}/fix-overlaps`, {
         method: "POST",
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi khử đè giọng");
+      stopProgressPolling(false);
       state.project = data.project;
       renderAllViews();
       if (data.fixed_count > 0) {
@@ -2123,6 +2193,7 @@ function setupTimelineInteractions() {
         showToast("✅ Toàn bộ câu thoại đã vừa khít, không có câu nào bị đè chồng giọng!");
       }
     } catch (err) {
+      stopProgressPolling(true);
       showToast(err.message, true);
     } finally {
       if (btn) btn.disabled = false;
@@ -2622,16 +2693,54 @@ function setupTopbarActions() {
     fd.append("file", file);
     fd.append("name", file.name.replace(/\.[^.]+$/, ""));
     fd.append("genre", "auto");
+    const wrap = el("taskProgressWrap");
+    if (wrap) {
+      wrap.classList.remove("hidden");
+      if (el("taskProgressTitleText")) el("taskProgressTitleText").textContent = `📤 Đang nạp video "${file.name}"...`;
+      if (el("taskProgressPctText")) el("taskProgressPctText").textContent = "1%";
+      if (el("taskProgressFill")) el("taskProgressFill").style.width = "1%";
+      if (el("taskProgressStepText")) el("taskProgressStepText").textContent = "Đang tải tệp lên workspace...";
+      if (el("taskProgressEtaText")) el("taskProgressEtaText").textContent = "";
+    }
     try {
-      const res = await fetch("/api/projects/upload-video", { method: "POST", body: fd });
-      const proj = await res.json();
-      if (!res.ok) throw new Error(proj.detail || "Lỗi tải video");
+      const proj = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/projects/upload-video");
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable || !wrap) return;
+          const pct = Math.min(85, Math.max(1, Math.round((ev.loaded / ev.total) * 85)));
+          const loadedMb = (ev.loaded / (1024 * 1024)).toFixed(1);
+          const totalMb = (ev.total / (1024 * 1024)).toFixed(1);
+          if (el("taskProgressPctText")) el("taskProgressPctText").textContent = `${pct}%`;
+          if (el("taskProgressFill")) el("taskProgressFill").style.width = `${pct}%`;
+          if (el("taskProgressStepText")) el("taskProgressStepText").textContent = `Đã tải ${loadedMb}/${totalMb} MB...`;
+        };
+        xhr.upload.onload = () => {
+          if (!wrap) return;
+          if (el("taskProgressPctText")) el("taskProgressPctText").textContent = "90%";
+          if (el("taskProgressFill")) el("taskProgressFill").style.width = "90%";
+          if (el("taskProgressStepText")) el("taskProgressStepText").textContent = "🎯 Đang tự động nhận diện vùng Blur Hardsub...";
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || "{}");
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+            else reject(new Error(data.detail || "Lỗi tải video"));
+          } catch {
+            reject(new Error("Lỗi đọc phản hồi khi tải video"));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Mất kết nối khi tải video"));
+        xhr.send(fd);
+      });
+      stopProgressPolling(false);
       const listRes = await fetch("/api/projects").then((r) => r.json());
       state.projects = listRes.projects || [];
       renderProjectSelector();
       await loadProject(proj.id);
       showToast("Đã tạo dự án phim mới! Bấm '1. Tách .SRT' để lấy phụ đề.");
     } catch (err) {
+      stopProgressPolling(true);
       showToast(err.message, true);
     }
   });
@@ -2851,6 +2960,7 @@ function setupTopbarActions() {
           narration_mode: "single_narrator",
           default_voice: state.project.default_voice || "BV074_streaming",
           auto_speed_fit: el("chkAutoSpeedFit") ? el("chkAutoSpeedFit").checked : true,
+          enable_video_slowdown: el("chkVideoSlowdown") ? el("chkVideoSlowdown").checked : true,
           skip_existing: el("chkSkipExistingTts") ? el("chkSkipExistingTts").checked : true,
         }),
       });
@@ -2999,13 +3109,16 @@ function setupTopbarActions() {
     el("btnPullKnowledge").addEventListener("click", async () => {
       const btn = el("btnPullKnowledge");
       btn.disabled = true;
+      startProgressPolling("global_knowledge", "📥 Đang tải & gộp Kho Tri Thức từ GitHub...");
       try {
         const res = await fetch("/api/knowledge/pull", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Lỗi tải Kho Tri Thức");
+        stopProgressPolling(false);
         showToast(data.message || `Đã gộp Kho Tri Thức (+${data.inserted || 0} mới)`);
         refreshKnowledgeStats();
       } catch (err) {
+        stopProgressPolling(true);
         showToast(err.message, "error");
       } finally {
         btn.disabled = false;
@@ -3017,13 +3130,16 @@ function setupTopbarActions() {
     el("btnPushKnowledge").addEventListener("click", async () => {
       const btn = el("btnPushKnowledge");
       btn.disabled = true;
+      startProgressPolling("global_knowledge", "☁️ Đang đồng bộ Kho Tri Thức lên GitHub...");
       try {
         const res = await fetch("/api/knowledge/sync-push", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Lỗi đồng bộ Kho Tri Thức");
+        stopProgressPolling(false);
         showToast(`☁️ Đã đồng bộ Kho Tri Thức (${data.zip_size_mb || 0} MB) lên GitHub Releases!`);
         refreshKnowledgeStats();
       } catch (err) {
+        stopProgressPolling(true);
         showToast(err.message, "error");
       } finally {
         btn.disabled = false;
@@ -3404,7 +3520,6 @@ function setupTopbarActions() {
   const triggerRender = async (opts = {}) => {
     if (!state.project) return;
     const {
-      previewSeconds = null,
       startSec = null,
       endSec = null,
       fastSoftsub = false,
@@ -3412,7 +3527,7 @@ function setupTopbarActions() {
       customOutputPath = null,
       btnEl = null,
     } = opts;
-    const btn = btnEl || (previewSeconds ? el("btnRenderPreview") : el("btnConfirmStartExport"));
+    const btn = btnEl || el("btnConfirmStartExport");
     const origText = btn ? btn.textContent : "";
     if (btn) {
       btn.disabled = true;
@@ -3436,7 +3551,6 @@ function setupTopbarActions() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          preview_seconds: previewSeconds,
           start_sec: startSec,
           end_sec: endSec,
           fast_softsub: fastSoftsub || qualityMode === "original_stream_copy",
@@ -3461,6 +3575,9 @@ function setupTopbarActions() {
         }
       }
       showToast(`✅ Đã xuất xong: ${savedPath || data.export.filename} (${data.export.size_mb} MB)!`);
+      if (data.pacing_warning) {
+        setTimeout(() => showToast(`⚠️ ${data.pacing_warning}`, true), 1200);
+      }
     } catch (err) {
       showToast(err.message, true);
     } finally {

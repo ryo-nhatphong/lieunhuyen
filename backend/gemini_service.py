@@ -841,14 +841,20 @@ Transcript:
             first_pos = cue_pos_by_idx.get(int(sub_batch[0]["index"]), 0)
             last_pos = cue_pos_by_idx.get(int(sub_batch[-1]["index"]), first_pos)
 
-            # Compact 2-way Context Bridge: 2 previous cues + 1 lookahead Chinese cue
-            prev_slice = cues[max(0, first_pos - 2) : first_pos]
-            prev_lines = [
-                f"[{pc['index']}] ({pc.get('speaker') or 'Nhân vật'}): {(pc.get('translated_text') or pc.get('source_text') or '').strip()}"
-                for pc in prev_slice
-                if (pc.get("translated_text") or pc.get("source_text") or "").strip()
-            ]
-            next_slice = cues[last_pos + 1 : last_pos + 2]
+            # Expanded 2-way Context Bridge: 5 previous cues (zh + vi) + 2 lookahead Chinese cues
+            prev_slice = cues[max(0, first_pos - 5) : first_pos]
+            prev_lines = []
+            for pc in prev_slice:
+                p_src = (pc.get("source_text") or "").strip()
+                p_vi = (pc.get("translated_text") or "").strip()
+                if not p_src and not p_vi:
+                    continue
+                spk = pc.get("speaker") or "Nhân vật"
+                if p_src and p_vi:
+                    prev_lines.append(f"[{pc['index']}] ({spk}): {p_src} => {p_vi}")
+                else:
+                    prev_lines.append(f"[{pc['index']}] ({spk}): {p_vi or p_src}")
+            next_slice = cues[last_pos + 1 : last_pos + 3]
             next_lines = [
                 f"[{nc['index']}]: {(nc.get('source_text') or '').strip()}"
                 for nc in next_slice
@@ -857,30 +863,42 @@ Transcript:
             ctx_parts: List[str] = []
             if prev_lines:
                 ctx_parts.append(
-                    "Ngữ cảnh 2 câu liền trước (chỉ để nối mạch và giữ đúng ngôi xưng, không dịch lại):\n"
+                    "Ngữ cảnh 5 câu liền trước (chỉ để nối mạch, giữ đúng chủ ngữ & ngôi xưng, không dịch lại):\n"
                     + "\n".join(prev_lines)
                 )
             if next_lines:
                 ctx_parts.append(
-                    "Ngữ cảnh 1 câu kế tiếp (chỉ đọc để hiểu câu bị ASR ngắt lửng, KHÔNG dịch lại):\n"
+                    "Ngữ cảnh 2 câu kế tiếp (chỉ đọc để hiểu câu bị ASR ngắt lửng, KHÔNG dịch lại):\n"
                     + "\n".join(next_lines)
                 )
 
-            # Contextual RAG Few-Shot from Knowledge TM (compact top-3 examples)
+            # Contextual RAG Few-Shot from Knowledge TM (relevance-filtered top-3 examples)
             ctx_examples = knowledge_tm.get_contextual_few_shot(
-                sub_batch, style_profile=style_profile, limit=3
+                sub_batch, style_profile=style_profile, limit=3, min_overlap=2, allow_fallback=False
             )
             if ctx_examples:
                 ex_lines = [f'- "{s}" => "{t}"' for s, t in ctx_examples]
                 ctx_parts.append(
-                    "Ví dụ mẫu gần ngữ cảnh đã duyệt từ Kho Tri Thức (ưu tiên giữ đúng văn phong này):\n"
+                    "Ví dụ mẫu sát ngữ cảnh đã duyệt từ Kho Tri Thức (ưu tiên giữ đúng văn phong này):\n"
                     + "\n".join(ex_lines)
+                )
+
+            # Style-specific correction rules learned from user edits
+            joined_zh = " ".join((c.get("source_text") or "") for c in sub_batch)
+            corr_rules = knowledge_tm.get_correction_rules(style_profile, batch_text=joined_zh, limit=6)
+            if corr_rules:
+                corr_lines = [
+                    (f'- "{r["zh"]}": TRÁNH "{r["bad_vi"]}" → NÊN "{r["good_vi"]}"'
+                     if r.get("bad_vi") else f'- "{r["zh"]}" → "{r["good_vi"]}"')
+                    for r in corr_rules
+                ]
+                ctx_parts.append(
+                    "Quy tắc sửa lỗi ưu tiên theo thể loại:\n" + "\n".join(corr_lines)
                 )
 
             previous_context_block = ("\n\n".join(ctx_parts) + "\n") if ctx_parts else ""
 
             # Per-Batch Glossary Filtering: only include terms appearing in this sub-batch
-            joined_zh = " ".join((c.get("source_text") or "") for c in sub_batch)
             active = {g['zh']: g for g in glossary_clean if g['zh'] in joined_zh}
             active.update({r['zh']: {'zh': r['zh'], 'vi': r['vi']} for r in rules if r['zh'] in joined_zh})
             batch_glossary = list(active.values())
@@ -890,9 +908,12 @@ Transcript:
                 else "[]"
             )
 
-            batch_input = [
-                {
-                    "index": int(c["index"]),
+            fuzzy_hints = knowledge_tm.lookup_fuzzy_hints(sub_batch, style_profile=style_profile, min_similarity=0.75)
+            batch_input = []
+            for c in sub_batch:
+                cid = int(c["index"])
+                item = {
+                    "index": cid,
                     "speaker": (c.get("speaker") or "Nhân vật").strip(),
                     "duration_sec": round(
                         max(0.4, (int(c.get("end_ms", 0)) - int(c.get("start_ms", 0))) / 1000.0),
@@ -900,8 +921,10 @@ Transcript:
                     ),
                     "text": (c.get("source_text") or "").strip(),
                 }
-                for c in sub_batch
-            ]
+                if cid in fuzzy_hints:
+                    _, h_vi, _ = fuzzy_hints[cid]
+                    item["tm_hint"] = h_vi
+                batch_input.append(item)
             transcript_block = json.dumps(batch_input, ensure_ascii=False, indent=2)
 
             prompt = MASTER_TRANSLATION_PROMPT.format(

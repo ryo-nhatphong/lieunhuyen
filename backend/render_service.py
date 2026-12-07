@@ -1,6 +1,10 @@
 from concurrent.futures import as_completed
 from backend.tab_context import ContextPool as ThreadPoolExecutor
 from backend import cancellation
+import hashlib
+import json
+import os
+import re
 import shutil
 import subprocess
 import textwrap
@@ -15,28 +19,143 @@ from backend.config import FFMPEG_EXE, FONTS_DIR
 from backend.capcut_service import get_video_dimensions
 
 _NVENC_AVAILABLE: Optional[bool] = None
+_BEST_ENCODER: Optional[str] = None
+_ENCODER_LOCK = threading.Lock()
 
 
-def has_nvenc() -> bool:
-    """Detect whether ffmpeg supports h264_nvenc GPU acceleration (cached)."""
-    global _NVENC_AVAILABLE
-    if _NVENC_AVAILABLE is not None:
-        return _NVENC_AVAILABLE
+def _probe_encoder_works(encoder: str) -> bool:
+    """Verify a hardware encoder actually initializes on this machine with a 1-frame null encode."""
+    pix_fmt = "nv12" if encoder in ("h264_qsv", "h264_amf") else "yuv420p"
     try:
         proc = cancellation.run(
-            [FFMPEG_EXE, "-hide_banner", "-encoders"],
+            [
+                FFMPEG_EXE, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.04:r=25",
+                "-frames:v", "1", "-c:v", encoder, "-pix_fmt", pix_fmt,
+                "-f", "null", "-",
+            ],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=10,
+            timeout=8,
         )
-        _NVENC_AVAILABLE = proc.returncode == 0 and "h264_nvenc" in (proc.stdout or "")
+        return proc.returncode == 0
     except cancellation.TaskCancelled:
         raise
     except Exception:
-        _NVENC_AVAILABLE = False
-    return _NVENC_AVAILABLE
+        return False
+
+
+def detect_best_encoder() -> str:
+    """Detect the fastest working H.264 encoder: h264_nvenc > h264_qsv > h264_amf > libx264 (cached)."""
+    global _BEST_ENCODER, _NVENC_AVAILABLE
+    if _BEST_ENCODER is not None:
+        return _BEST_ENCODER
+    with _ENCODER_LOCK:
+        if _BEST_ENCODER is not None:
+            return _BEST_ENCODER
+        compiled = ""
+        try:
+            proc = cancellation.run(
+                [FFMPEG_EXE, "-hide_banner", "-encoders"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+            if proc.returncode == 0:
+                compiled = proc.stdout or ""
+        except cancellation.TaskCancelled:
+            raise
+        except Exception:
+            compiled = ""
+
+        chosen = "libx264"
+        for candidate in ("h264_nvenc", "h264_qsv", "h264_amf"):
+            if candidate in compiled and _probe_encoder_works(candidate):
+                chosen = candidate
+                break
+
+        _BEST_ENCODER = chosen
+        _NVENC_AVAILABLE = chosen == "h264_nvenc"
+        return _BEST_ENCODER
+
+
+def has_nvenc() -> bool:
+    """Detect whether ffmpeg has a working h264_nvenc GPU encoder (cached)."""
+    global _NVENC_AVAILABLE
+    if _NVENC_AVAILABLE is not None:
+        return _NVENC_AVAILABLE
+    return detect_best_encoder() == "h264_nvenc"
+
+
+def build_video_encoder_args(
+    encoder: str,
+    target_kbps: int = 5000,
+    maxrate_kbps: int = 6750,
+    crf_val: str = "19",
+    gop: int = 60,
+    cq_mode: bool = False,
+) -> Tuple[List[str], str]:
+    """Return (ffmpeg_video_codec_args, human_label) for the selected encoder."""
+    g = str(max(24, int(gop)))
+    if encoder == "h264_nvenc":
+        if cq_mode:
+            args = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-spatial-aq", "1", "-g", g, "-pix_fmt", "yuv420p"]
+        else:
+            args = [
+                "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr",
+                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
+                "-spatial-aq", "1", "-g", g, "-pix_fmt", "yuv420p",
+            ]
+        return args, "🚀 Đang kết xuất Video GPU NVIDIA NVENC (p4 · Spatial AQ)"
+    if encoder == "h264_qsv":
+        if cq_mode:
+            args = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20", "-g", g, "-pix_fmt", "nv12"]
+        else:
+            args = [
+                "-c:v", "h264_qsv", "-preset", "medium",
+                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
+                "-g", g, "-pix_fmt", "nv12",
+            ]
+        return args, "🚀 Đang kết xuất Video GPU Intel Quick Sync (QSV)"
+    if encoder == "h264_amf":
+        if cq_mode:
+            args = ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19", "-g", g, "-pix_fmt", "nv12"]
+        else:
+            args = [
+                "-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak",
+                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
+                "-g", g, "-pix_fmt", "nv12",
+            ]
+        return args, "🚀 Đang kết xuất Video GPU AMD AMF"
+    args = [
+        "-c:v", "libx264", "-preset", "superfast", "-crf", crf_val,
+        "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
+        "-g", g, "-pix_fmt", "yuv420p",
+    ]
+    return args, f"🎬 Đang kết xuất Video CPU (CRF {crf_val} superfast)"
+
+
+def _probe_video_fps(video_path: Path) -> str:
+    """Read source video FPS via FFmpeg probe (clamped to 15..60fps, fallback '30')."""
+    try:
+        proc = cancellation.run(
+            [FFMPEG_EXE, "-hide_banner", "-i", str(video_path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10,
+        )
+        m = re.search(r"(\d+(?:\.\d+)?)\s*fps\b", proc.stderr or "")
+        if m:
+            val = float(m.group(1))
+            if 15.0 <= val <= 60.0:
+                return f"{val:.3f}".rstrip("0").rstrip(".")
+    except cancellation.TaskCancelled:
+        raise
+    except Exception:
+        pass
+    return "30"
 
 WINDOWS_FONT_CANDIDATES: Dict[str, List[str]] = {
     "Arial": ["C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"],
@@ -689,12 +808,202 @@ def _decode_tts_pcm(tts_abs: Path, volume: float, playback_rate: float = 1.0) ->
     return np.rint(samples).astype(np.int32)
 
 
+def _probe_video_bitrate_kbps(video_path: Path) -> int:
+    """Read source video bitrate (kbps) via FFmpeg probe to avoid NVENC file-size bloat."""
+    try:
+        proc = cancellation.run(
+            [FFMPEG_EXE, "-i", str(video_path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
+        )
+        m = re.search(r"bitrate:\s*(\d+)\s*kb/s", proc.stderr or "")
+        if m:
+            return max(800, int(m.group(1)))
+    except Exception:
+        pass
+    return 4000
+
+
+def _stretch_pcm_pitch_preserving(sl: np.ndarray, spd: float, target_len: int, sample_rate: int) -> np.ndarray:
+    """Stretch a mono s16le PCM slice using FFmpeg atempo (pitch-preserving), with safe fallback."""
+    if sl.size == 0 or target_len <= 0:
+        return np.zeros(max(0, target_len), dtype=np.int16)
+    s_clamped = max(0.5, min(2.0, float(spd)))
+    try:
+        proc = cancellation.run(
+            [
+                FFMPEG_EXE, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "-i", "pipe:0",
+                "-af", f"atempo={s_clamped:.4f}",
+                "-f", "s16le", "-ar", str(sample_rate), "-ac", "1", "pipe:1",
+            ],
+            input=sl.tobytes(),
+            capture_output=True,
+            timeout=30,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            out_arr = np.frombuffer(proc.stdout, dtype=np.int16)
+            if out_arr.size >= target_len:
+                return out_arr[:target_len].copy()
+            if out_arr.size > 0:
+                padded = np.zeros(target_len, dtype=np.int16)
+                padded[: out_arr.size] = out_arr
+                return padded
+    except cancellation.TaskCancelled:
+        raise
+    except Exception:
+        pass
+    xp = np.linspace(0.0, 1.0, sl.size, dtype=np.float32)
+    xnew = np.linspace(0.0, 1.0, target_len, dtype=np.float32)
+    return np.clip(np.interp(xnew, xp, sl.astype(np.float32)), -32768, 32767).astype(np.int16)
+
+
+def _build_paced_orig_audio_pcm(
+    video_path: Path,
+    segments: List[Dict[str, Any]],
+    total_render_sec: float,
+    temp_dir: Path,
+    sample_rate: int = 24000,
+) -> Optional[Path]:
+    """
+    Build sample-accurate, pitch-preserving paced original audio as 24kHz mono PCM.
+    Normal 1.0x segments are sliced directly from memmap; slow segments use FFmpeg atempo
+    with 6ms boundary crossfades to eliminate clicks/pops.
+    """
+    raw_pcm = temp_dir / "orig_raw_s16.pcm"
+    paced_pcm = temp_dir / "orig_paced_s16.pcm"
+    dec = cancellation.run(
+        [
+            FFMPEG_EXE, "-y", "-nostdin", "-i", str(video_path),
+            "-vn", "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", str(raw_pcm),
+        ],
+        capture_output=True,
+        timeout=300,
+    )
+    if dec.returncode != 0 or not raw_pcm.exists() or raw_pcm.stat().st_size == 0:
+        return None
+    fade_max = int(round(0.006 * sample_rate))  # 6ms crossfade at segment boundaries
+    try:
+        src = np.memmap(raw_pcm, dtype=np.int16, mode="r")
+        n_src = src.size
+        prev_tail: Optional[np.ndarray] = None
+        with paced_pcm.open("wb") as out_f:
+            for seg in segments:
+                cancellation.check_cancelled()
+                os_idx = max(0, min(n_src, int(round((int(seg["orig_start_ms"]) / 1000.0) * sample_rate))))
+                oe_idx = max(os_idx, min(n_src, int(round((int(seg["orig_end_ms"]) / 1000.0) * sample_rate))))
+                r_len = max(0, int(round(((int(seg["render_end_ms"]) - int(seg["render_start_ms"])) / 1000.0) * sample_rate)))
+                if r_len == 0:
+                    continue
+                if oe_idx <= os_idx:
+                    seg_arr = np.zeros(r_len, dtype=np.int16)
+                else:
+                    spd = float(seg.get("video_speed", 1.0))
+                    sl = src[os_idx:oe_idx]
+                    if abs(spd - 1.0) <= 0.005:
+                        if sl.size >= r_len:
+                            seg_arr = sl[:r_len].copy()
+                        else:
+                            seg_arr = np.zeros(r_len, dtype=np.int16)
+                            seg_arr[: sl.size] = sl
+                    else:
+                        seg_arr = _stretch_pcm_pitch_preserving(sl, spd, r_len, sample_rate)
+
+                if prev_tail is not None and fade_max > 0 and seg_arr.size > 0:
+                    fn = min(fade_max, prev_tail.size, seg_arr.size)
+                    if fn > 1:
+                        w = np.linspace(0.0, 1.0, fn, dtype=np.float32)
+                        blended = prev_tail[-fn:].astype(np.float32) * (1.0 - w) + seg_arr[:fn].astype(np.float32) * w
+                        out_f.write(prev_tail[:-fn].tobytes())
+                        out_f.write(np.clip(blended, -32768, 32767).astype(np.int16).tobytes())
+                        seg_arr = seg_arr[fn:]
+                    else:
+                        out_f.write(prev_tail.tobytes())
+                elif prev_tail is not None:
+                    out_f.write(prev_tail.tobytes())
+
+                if seg_arr.size > fade_max and fade_max > 0:
+                    out_f.write(seg_arr[:-fade_max].tobytes())
+                    prev_tail = seg_arr[-fade_max:].copy()
+                else:
+                    prev_tail = seg_arr.copy()
+
+            if prev_tail is not None and prev_tail.size > 0:
+                out_f.write(prev_tail.tobytes())
+
+        if getattr(src, "_mmap", None) is not None:
+            src._mmap.close()
+        del src
+        return paced_pcm if paced_pcm.exists() else None
+    finally:
+        try:
+            raw_pcm.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _build_pacing_video_filter(
+    segments: List[Dict[str, Any]],
+    in_label: str,
+    out_label: str,
+    base_orig_ms: int = 0,
+) -> str:
+    """Build FFmpeg trim+setpts+concat filtergraph for selective slow-down segments."""
+    parts = []
+    concat_inputs = []
+    for idx, seg in enumerate(segments):
+        s_sec = max(0.0, (int(seg["orig_start_ms"]) - base_orig_ms) / 1000.0)
+        e_sec = max(s_sec, (int(seg["orig_end_ms"]) - base_orig_ms) / 1000.0)
+        if e_sec <= s_sec + 0.005:
+            continue
+        spd = float(seg.get("video_speed", 1.0))
+        lbl = f"[vpseg_{idx}]"
+        if abs(spd - 1.0) > 0.005:
+            pts_factor = 1.0 / max(0.5, spd)
+            parts.append(f"{in_label}trim=start={s_sec:.3f}:end={e_sec:.3f},setpts=(PTS-STARTPTS)*{pts_factor:.5f}{lbl}")
+        else:
+            parts.append(f"{in_label}trim=start={s_sec:.3f}:end={e_sec:.3f},setpts=PTS-STARTPTS{lbl}")
+        concat_inputs.append(lbl)
+    if not concat_inputs:
+        return f"{in_label}null{out_label}"
+    parts.append(f"{''.join(concat_inputs)}concat=n={len(concat_inputs)}:v=1:a=0{out_label}")
+    return ";".join(parts)
+
+
+def _build_pacing_audio_filter(
+    segments: List[Dict[str, Any]],
+    in_label: str,
+    out_label: str,
+    base_orig_ms: int = 0,
+) -> str:
+    """Build FFmpeg atrim+atempo+concat filtergraph keeping original audio synced with slow segments."""
+    parts = []
+    concat_inputs = []
+    for idx, seg in enumerate(segments):
+        s_sec = max(0.0, (int(seg["orig_start_ms"]) - base_orig_ms) / 1000.0)
+        e_sec = max(s_sec, (int(seg["orig_end_ms"]) - base_orig_ms) / 1000.0)
+        if e_sec <= s_sec + 0.005:
+            continue
+        spd = float(seg.get("video_speed", 1.0))
+        lbl = f"[apseg_{idx}]"
+        if abs(spd - 1.0) > 0.005:
+            s_clamped = max(0.5, min(2.0, spd))
+            parts.append(f"{in_label}atrim=start={s_sec:.3f}:end={e_sec:.3f},asetpts=PTS-STARTPTS,atempo={s_clamped:.4f}{lbl}")
+        else:
+            parts.append(f"{in_label}atrim=start={s_sec:.3f}:end={e_sec:.3f},asetpts=PTS-STARTPTS{lbl}")
+        concat_inputs.append(lbl)
+    if not concat_inputs:
+        return f"{in_label}acopy{out_label}"
+    parts.append(f"{''.join(concat_inputs)}concat=n={len(concat_inputs)}:v=0:a=1{out_label}")
+    return ";".join(parts)
+
+
 def _build_timeline_narration_track(
     project_dir: Path,
     cues: List[Dict[str, Any]],
     total_dur_sec: float,
     offset_ms: int,
     temp_dir: Path,
+    return_pcm: bool = True,
 ) -> Optional[Path]:
     """
     Assemble all dialogue cues on a unified timeline narration track with consistent volume.
@@ -774,6 +1083,9 @@ def _build_timeline_narration_track(
         except Exception:
             pass
 
+    if return_pcm and s16_pcm.exists():
+        return s16_pcm
+
     enc_cmd = [
         FFMPEG_EXE,
         "-y",
@@ -812,11 +1124,516 @@ def _resolve_custom_export_dest(custom_output_path: str, default_filename: str) 
     return dest
 
 
+_VIDEO_CACHE_META_REL = Path("_render_cache") / "last_video_meta.json"
+_CHAPTER_CACHE_REL = Path("_render_cache") / "chapters"
+_CHAPTER_CACHE_MAX_FILES = 80
+_PARALLEL_CHAPTER_MIN_SEC = 600.0  # Auto-chunk non-paced videos >= 10 minutes
+_CHAPTER_DURATION_SEC = 180.0      # 3-minute chapters for long non-paced videos
+_GLOBAL_RENDER_MAX_WORKERS = min(3, max(2, (os.cpu_count() or 4) // 4))
+_GLOBAL_RENDER_SEMAPHORE = threading.BoundedSemaphore(_GLOBAL_RENDER_MAX_WORKERS)
+
+
+def _compute_video_signature(
+    video_path: Path,
+    clip_start_s: float,
+    clip_end_s: float,
+    quality_mode: str,
+    use_pacing_slowdown: bool,
+    pacing_segments: List[Dict[str, Any]],
+    vid_settings: Dict[str, Any],
+    show_blur: bool,
+    blur_regions: List[Dict[str, Any]],
+    show_subs: bool,
+    sub_style: Dict[str, Any],
+    render_cues: List[Dict[str, Any]],
+) -> str:
+    """Hash only video-affecting inputs so audio-only tweaks can reuse the encoded video stream."""
+    st = video_path.stat()
+    visual_cues = [
+        {
+            "s": int(c.get("start_ms", 0)),
+            "e": int(c.get("end_ms", 0)),
+            "src": c.get("source_text") or "",
+            "tr": c.get("translated_text") or "",
+            "ov": c.get("style_override") or None,
+        }
+        for c in (render_cues if show_subs else [])
+    ]
+    payload = {
+        "v": 1,
+        "src_name": video_path.name,
+        "src_size": st.st_size,
+        "src_mtime_ns": st.st_mtime_ns,
+        "clip": [round(clip_start_s, 3), round(clip_end_s, 3)],
+        "quality_mode": quality_mode,
+        "pacing": pacing_segments if use_pacing_slowdown else [],
+        "color": {
+            "b": round(float(vid_settings.get("brightness", 1.0)), 3),
+            "c": round(float(vid_settings.get("contrast", 1.0)), 3),
+            "s": round(float(vid_settings.get("saturation", 1.0)), 3),
+        },
+        "blur": blur_regions if show_blur else [],
+        "sub_style": sub_style if show_subs else {},
+        "cues": visual_cues,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _save_video_cache_meta(project_dir: Path, signature: str, rendered_mp4: Path) -> None:
+    """Record signature and stat of the rendered MP4 without duplicating video bytes on disk."""
+    try:
+        if not rendered_mp4.exists():
+            return
+        st = rendered_mp4.stat()
+        meta_path = project_dir / _VIDEO_CACHE_META_REL
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(
+            json.dumps(
+                {
+                    "signature": signature,
+                    "video_file": str(rendered_mp4.resolve()),
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _try_audio_only_remux(
+    project_dir: Path,
+    signature: str,
+    final_render_target: Path,
+    mixed_audio_path: Path,
+    has_mixed_audio: bool,
+    video_path: Path,
+    temp_dir: Path,
+    total_dur_sec: float,
+    progress_callback: Optional[Callable[[int, int, str], None]],
+    cancel_check: Optional[Callable[[], bool]],
+) -> bool:
+    """If an identical rendered video stream already exists on disk, remux with new audio via -c:v copy."""
+    meta_path = project_dir / _VIDEO_CACHE_META_REL
+    if not meta_path.exists():
+        return False
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta.get("signature") != signature:
+            return False
+        cached_mp4 = Path(meta.get("video_file", ""))
+        if not cached_mp4.is_file():
+            return False
+        st = cached_mp4.stat()
+        if st.st_size != meta.get("size") or st.st_mtime_ns != meta.get("mtime_ns"):
+            return False
+    except Exception:
+        return False
+
+    remux_tmp = temp_dir / "audio_remux.mp4"
+    remux_cmd = [FFMPEG_EXE, "-y", "-nostdin", "-i", str(cached_mp4)]
+    if has_mixed_audio:
+        remux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy"])
+    else:
+        remux_cmd.extend(["-i", str(video_path), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac"])
+    remux_cmd.extend(["-movflags", "+faststart", str(remux_tmp)])
+    try:
+        _run_ffmpeg_with_progress(
+            remux_cmd,
+            temp_dir,
+            total_dur_sec,
+            progress_callback,
+            stage_label="⚡ Video không đổi — đang ghép nhanh âm thanh mới (-c:v copy)...",
+            base_pct=35,
+            span_pct=60,
+            cancel_check=cancel_check,
+        )
+        if not remux_tmp.exists() or remux_tmp.stat().st_size == 0:
+            return False
+        final_render_target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(remux_tmp, final_render_target)
+        except OSError:
+            shutil.move(str(remux_tmp), str(final_render_target))
+        _save_video_cache_meta(project_dir, signature, final_render_target)
+        return True
+    except cancellation.TaskCancelled:
+        raise
+    except Exception:
+        remux_tmp.unlink(missing_ok=True)
+        return False
+
+
+def _compute_chapter_hash(
+    video_path: Path,
+    orig_start_ms: int,
+    orig_end_ms: int,
+    render_start_ms: int,
+    render_end_ms: int,
+    pacing_segs: Optional[List[Dict[str, Any]]],
+    encoder: str,
+    src_fps_str: str,
+    vw: int,
+    vh: int,
+    target_kbps: int,
+    target_gop: int,
+    quality_mode: str,
+    vid_settings: Dict[str, Any],
+    ch_blur_specs: List[Dict[str, Any]],
+    ch_cues: List[Dict[str, Any]],
+    sub_style: Dict[str, Any],
+) -> str:
+    """Compute a deterministic hash for one chapter so unchanged chapters are reused across exports."""
+    st = video_path.stat()
+    visual_cues = [
+        {
+            "s": int(c.get("start_ms", 0)),
+            "e": int(c.get("end_ms", 0)),
+            "src": c.get("source_text") or "",
+            "tr": c.get("translated_text") or "",
+            "ov": c.get("style_override") or None,
+        }
+        for c in ch_cues
+    ]
+    payload = {
+        "v": 2,
+        "src": [video_path.name, st.st_size, st.st_mtime_ns],
+        "bounds": [orig_start_ms, orig_end_ms, render_start_ms, render_end_ms],
+        "pacing": pacing_segs or [],
+        "enc": [encoder, src_fps_str, vw, vh, target_kbps, target_gop, quality_mode],
+        "color": [
+            round(float(vid_settings.get("brightness", 1.0)), 3),
+            round(float(vid_settings.get("contrast", 1.0)), 3),
+            round(float(vid_settings.get("saturation", 1.0)), 3),
+        ],
+        "blur": ch_blur_specs,
+        "sub_style": sub_style if visual_cues else {},
+        "cues": visual_cues,
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _prune_chapter_cache(cache_dir: Path, keep_names: set) -> None:
+    """Evict oldest chapter cache files when cache exceeds _CHAPTER_CACHE_MAX_FILES."""
+    try:
+        if not cache_dir.exists():
+            return
+        files = [p for p in cache_dir.iterdir() if p.is_file() and p.suffix == ".mp4"]
+        if len(files) <= _CHAPTER_CACHE_MAX_FILES:
+            return
+        evictable = sorted(
+            (p for p in files if p.name not in keep_names),
+            key=lambda p: p.stat().st_mtime,
+        )
+        excess = len(files) - _CHAPTER_CACHE_MAX_FILES
+        for p in evictable[:excess]:
+            p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _render_chapters_parallel(
+    chapters_spec: List[Dict[str, Any]],
+    video_path: Path,
+    project_dir: Path,
+    temp_dir: Path,
+    final_render_target: Path,
+    mixed_audio_path: Path,
+    has_mixed_audio: bool,
+    vw: int,
+    vh: int,
+    src_fps_str: str,
+    target_gop: int,
+    target_kbps: int,
+    maxrate_kbps: int,
+    crf_val: str,
+    quality_mode: str,
+    active_encoder: str,
+    vid_settings: Dict[str, Any],
+    show_blur: bool,
+    blur_regions: List[Dict[str, Any]],
+    limit_ms: int,
+    show_subs: bool,
+    render_cues: List[Dict[str, Any]],
+    sub_style: Dict[str, Any],
+    pacing_segments: Optional[List[Dict[str, Any]]],
+    progress_callback: Optional[Callable[[int, int, str], None]],
+) -> Dict[str, int]:
+    """Render video chapters with disk chapter-cache and controlled GPU parallelism + global tab semaphore."""
+    from backend.pacing_engine import map_time_ms
+
+    chapter_cache_dir = project_dir / _CHAPTER_CACHE_REL
+    chapter_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    b_val = float(vid_settings.get("brightness", 1.0))
+    c_val = float(vid_settings.get("contrast", 1.0))
+    s_val = float(vid_settings.get("saturation", 1.0))
+    use_pacing = bool(pacing_segments)
+
+    def _prepare_jobs(encoder_name: str) -> List[Dict[str, Any]]:
+        jobs = []
+        for idx, spec in enumerate(chapters_spec):
+            ch_orig_start_ms = int(spec["orig_start_ms"])
+            ch_orig_end_ms = int(spec["orig_end_ms"])
+            ch_render_start_ms = int(spec["render_start_ms"])
+            ch_render_end_ms = int(spec["render_end_ms"])
+            ch_render_dur_s = max(0.05, (ch_render_end_ms - ch_render_start_ms) / 1000.0)
+            ch_segs = spec.get("pacing_segs")
+
+            ch_blur_specs: List[Dict[str, Any]] = []
+            if show_blur and blur_regions:
+                for b in blur_regions:
+                    if not b.get("enabled", True):
+                        continue
+                    raw_b_start = float(b.get("start_ms", 0))
+                    raw_b_end = float(b.get("end_ms") or limit_ms)
+                    if use_pacing and pacing_segments:
+                        mapped_b_start = map_time_ms(pacing_segments, int(raw_b_start))
+                        mapped_b_end = map_time_ms(pacing_segments, int(min(raw_b_end, float(limit_ms))))
+                    else:
+                        mapped_b_start = int(raw_b_start)
+                        mapped_b_end = int(min(raw_b_end, float(limit_ms)))
+                    if mapped_b_end <= ch_render_start_ms or mapped_b_start >= ch_render_end_ms:
+                        continue
+                    ch_b_start = max(0.0, (mapped_b_start - ch_render_start_ms) / 1000.0)
+                    ch_b_end = min(ch_render_dur_s, max(ch_b_start + 0.05, (mapped_b_end - ch_render_start_ms) / 1000.0))
+                    ch_blur_specs.append({
+                        "start_s": round(ch_b_start, 3),
+                        "end_s": round(ch_b_end, 3),
+                        "x_pct": float(b.get("x_pct", 8.0)),
+                        "y_pct": float(b.get("y_pct", 80.0)),
+                        "w_pct": float(b.get("w_pct", 84.0)),
+                        "h_pct": float(b.get("h_pct", 12.0)),
+                        "sigma": int(b.get("sigma", 22)),
+                        "mode": b.get("mode", "gaussian"),
+                    })
+
+            ch_cues = (
+                [
+                    c for c in render_cues
+                    if int(c.get("end_ms", 0)) > ch_render_start_ms and int(c.get("start_ms", 0)) < ch_render_end_ms
+                ]
+                if (show_subs and render_cues)
+                else []
+            )
+            ch_hash = _compute_chapter_hash(
+                video_path=video_path,
+                orig_start_ms=ch_orig_start_ms,
+                orig_end_ms=ch_orig_end_ms,
+                render_start_ms=ch_render_start_ms,
+                render_end_ms=ch_render_end_ms,
+                pacing_segs=ch_segs,
+                encoder=encoder_name,
+                src_fps_str=src_fps_str,
+                vw=vw,
+                vh=vh,
+                target_kbps=target_kbps,
+                target_gop=target_gop,
+                quality_mode=quality_mode,
+                vid_settings=vid_settings,
+                ch_blur_specs=ch_blur_specs,
+                ch_cues=ch_cues,
+                sub_style=sub_style,
+            )
+            cache_file = chapter_cache_dir / f"{ch_hash[:20]}.mp4"
+            jobs.append({
+                "idx": idx,
+                "orig_start_ms": ch_orig_start_ms,
+                "orig_end_ms": ch_orig_end_ms,
+                "render_start_ms": ch_render_start_ms,
+                "render_end_ms": ch_render_end_ms,
+                "orig_dur_s": max(0.05, (ch_orig_end_ms - ch_orig_start_ms) / 1000.0),
+                "render_dur_s": ch_render_dur_s,
+                "pacing_segs": ch_segs,
+                "blur_specs": ch_blur_specs,
+                "cues": ch_cues,
+                "cache_file": cache_file,
+            })
+        return jobs
+
+    def _run_one_chapter(job: Dict[str, Any], encoder_name: str, per_worker_threads: int) -> Path:
+        cancellation.check_cancelled()
+        cache_file: Path = job["cache_file"]
+        if cache_file.is_file() and cache_file.stat().st_size > 0:
+            return cache_file
+
+        idx = job["idx"]
+        ch_mp4 = temp_dir / f"ch_{idx:04d}.mp4"
+        ch_filters: List[str] = []
+        cur_v = "[0:v]"
+
+        if job["pacing_segs"]:
+            ch_filters.append(_build_pacing_video_filter(job["pacing_segs"], cur_v, "[v_paced]", base_orig_ms=job["orig_start_ms"]))
+            cur_v = "[v_paced]"
+
+        if abs(b_val - 1.0) > 0.02 or abs(c_val - 1.0) > 0.02 or abs(s_val - 1.0) > 0.02:
+            ff_b = round(b_val - 1.0, 3)
+            ch_filters.append(f"{cur_v}eq=brightness={ff_b}:contrast={c_val:.2f}:saturation={s_val:.2f}[v_col]")
+            cur_v = "[v_col]"
+
+        for b_idx, b in enumerate(job["blur_specs"]):
+            bx = max(0, min(vw - 16, int(round((b["x_pct"] / 100.0) * vw))))
+            by = max(0, min(vh - 16, int(round((b["y_pct"] / 100.0) * vh))))
+            bw = (max(16, min(vw - bx, int(round((b["w_pct"] / 100.0) * vw)))) // 2) * 2
+            bh = (max(16, min(vh - by, int(round((b["h_pct"] / 100.0) * vh)))) // 2) * 2
+            sigma = max(2, min(60, b["sigma"]))
+            mode = b["mode"]
+            nxt = f"[v_bl_{b_idx}]"
+            en_expr = f"enable='between(t,{b['start_s']:.2f},{b['end_s']:.2f})'"
+            if mode == "delogo":
+                ch_filters.append(f"{cur_v}delogo=x={max(2,bx)}:y={max(2,by)}:w={max(4,bw)}:h={max(4,bh)}:show=0:{en_expr}{nxt}")
+            elif mode == "dark_bar":
+                ch_filters.append(f"{cur_v}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=black@0.72:t=fill:{en_expr}{nxt}")
+            else:
+                avg_r = max(2, min(min(bw, bh) // 2 - 1, sigma))
+                ch_filters.append(
+                    f"{cur_v}split=2[vm_{b_idx}][vc_{b_idx}];"
+                    f"[vc_{b_idx}]crop={bw}:{bh}:{bx}:{by},avgblur=sizeX={avg_r}:sizeY={avg_r}:{en_expr}[vb_{b_idx}];"
+                    f"[vm_{b_idx}][vb_{b_idx}]overlay={bx}:{by}:{en_expr}{nxt}"
+                )
+            cur_v = nxt
+
+        if job["cues"]:
+            ch_ass = temp_dir / f"sub_{idx:04d}.ass"
+            write_ass_subtitles_for_long_video(ch_ass, job["cues"], sub_style, vw, vh, offset_ms=job["render_start_ms"])
+            ch_filters.append(f"{cur_v}ass={ch_ass.name}[v_sub]")
+            cur_v = "[v_sub]"
+
+        if vw % 2 != 0 or vh % 2 != 0:
+            ch_filters.append(f"{cur_v}pad=ceil(iw/2)*2:ceil(ih/2)*2[v_even]")
+            cur_v = "[v_even]"
+
+        ch_cmd = [FFMPEG_EXE, "-y", "-nostdin"]
+        if per_worker_threads > 0:
+            ch_cmd.extend(["-filter_threads", "2"])
+        ch_cmd.extend([
+            "-ss", f"{job['orig_start_ms'] / 1000.0:.3f}",
+            "-t", f"{job['orig_dur_s'] + 0.5:.3f}",
+            "-i", str(video_path),
+        ])
+        if ch_filters:
+            ch_cmd.extend(["-filter_complex", ";".join(ch_filters), "-map", cur_v])
+        else:
+            ch_cmd.extend(["-map", "0:v"])
+        ch_frames = max(1, int(round(job["render_dur_s"] * float(src_fps_str))))
+        ch_cmd.extend(["-an", "-r", src_fps_str, "-frames:v", str(ch_frames)])
+        if per_worker_threads > 0:
+            ch_cmd.extend(["-threads", str(per_worker_threads)])
+
+        enc_args, _ = build_video_encoder_args(encoder_name, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+        with _GLOBAL_RENDER_SEMAPHORE:
+            cancellation.check_cancelled()
+            ch_proc = cancellation.run(
+                ch_cmd + enc_args + [str(ch_mp4)],
+                cwd=str(temp_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=600,
+            )
+        if ch_proc.returncode != 0 or not ch_mp4.exists() or ch_mp4.stat().st_size == 0:
+            raise RuntimeError(f"Lỗi xuất chương {idx + 1}/{len(chapters_spec)}: {(ch_proc.stderr or '')[-500:]}")
+
+        # Atomically promote rendered chapter into persistent chapter cache
+        cache_tmp = chapter_cache_dir / f"{cache_file.stem}_{os.getpid()}_{idx}.tmp"
+        try:
+            shutil.copy2(ch_mp4, cache_tmp)
+            os.replace(cache_tmp, cache_file)
+            return cache_file
+        except OSError:
+            cache_tmp.unlink(missing_ok=True)
+            return ch_mp4
+
+    def _execute_all(encoder_name: str) -> Tuple[List[Path], int, int]:
+        jobs = _prepare_jobs(encoder_name)
+        total = len(jobs)
+        cached_count = sum(1 for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)
+        pending = [j for j in jobs if not (j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)]
+
+        # GPU encoders benefit from 2-3 parallel workers (CPU decode+libass+avgblur in parallel);
+        # CPU libx264 already saturates all cores so keep 1 worker to avoid L3 cache contention.
+        if encoder_name != "libx264" and len(pending) > 1:
+            workers = min(_GLOBAL_RENDER_MAX_WORKERS, len(pending))
+            per_worker_threads = max(2, (os.cpu_count() or 4) // workers)
+        else:
+            workers = 1
+            per_worker_threads = 0
+
+        results: Dict[int, Path] = {
+            j["idx"]: j["cache_file"] for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0
+        }
+        completed = len(results)
+        if progress_callback and cached_count > 0:
+            pct = 22 + int(round((completed / max(1, total)) * 72))
+            progress_callback(pct, 100, f"⚡ Tái sử dụng {cached_count}/{total} chương từ Chapter Cache...")
+
+        if pending:
+            if workers == 1:
+                for j in pending:
+                    results[j["idx"]] = _run_one_chapter(j, encoder_name, per_worker_threads)
+                    completed += 1
+                    if progress_callback:
+                        pct = 22 + int(round((completed / total) * 72))
+                        progress_callback(pct, 100, f"🚀 Đang kết xuất chương {completed}/{total}...")
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    fut_map = {pool.submit(_run_one_chapter, j, encoder_name, per_worker_threads): j["idx"] for j in pending}
+                    for fut in as_completed(fut_map):
+                        ch_idx = fut_map[fut]
+                        results[ch_idx] = fut.result()
+                        completed += 1
+                        if progress_callback:
+                            pct = 22 + int(round((completed / total) * 72))
+                            progress_callback(pct, 100, f"⚡ Song song {workers} luồng · xong chương {completed}/{total}...")
+
+        ordered_files = [results[i] for i in range(total)]
+        keep_names = {j["cache_file"].name for j in jobs}
+        _prune_chapter_cache(chapter_cache_dir, keep_names)
+        return ordered_files, cached_count, workers
+
+    try:
+        chapter_files, cached_count, workers_used = _execute_all(active_encoder)
+    except cancellation.TaskCancelled:
+        raise
+    except Exception:
+        if active_encoder == "libx264":
+            raise
+        chapter_files, cached_count, workers_used = _execute_all("libx264")
+
+    def _ff_quote(p: Path) -> str:
+        return "'" + p.resolve().as_posix().replace("'", "'\\''") + "'"
+
+    list_txt = temp_dir / "chapters.txt"
+    list_txt.write_text("".join(f"file {_ff_quote(p)}\n" for p in chapter_files), encoding="utf-8")
+    mux_cmd = [
+        FFMPEG_EXE, "-y", "-nostdin",
+        "-f", "concat", "-safe", "0", "-i", str(list_txt),
+    ]
+    if has_mixed_audio:
+        mux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy"])
+    else:
+        mux_cmd.extend(["-map", "0:v", "-c:v", "copy"])
+    mux_cmd.extend(["-movflags", "+faststart", str(final_render_target)])
+    mux_proc = cancellation.run(mux_cmd, cwd=str(temp_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+    if mux_proc.returncode != 0 or not final_render_target.exists():
+        raise RuntimeError(f"Lỗi ghép các chương xuất video: {(mux_proc.stderr or '')[-500:]}")
+
+    return {
+        "chapters_total": len(chapters_spec),
+        "chapters_cached": cached_count,
+        "workers_used": workers_used,
+    }
+
+
 def export_project_video(
     project: Dict[str, Any],
     project_dir: Path,
     output_mp4: Path,
-    preview_seconds: Optional[float] = None,
     start_sec: Optional[float] = None,
     end_sec: Optional[float] = None,
     fast_softsub: bool = False,
@@ -847,7 +1664,6 @@ def export_project_video(
             project_dir=project_dir,
             output_mp4=output_mp4,
             temp_dir=temp_dir,
-            preview_seconds=preview_seconds,
             start_sec=start_sec,
             end_sec=end_sec,
             fast_softsub=fast_softsub,
@@ -870,7 +1686,6 @@ def _export_project_video_impl(
     project_dir: Path,
     output_mp4: Path,
     temp_dir: Path,
-    preview_seconds: Optional[float] = None,
     start_sec: Optional[float] = None,
     end_sec: Optional[float] = None,
     fast_softsub: bool = False,
@@ -904,9 +1719,7 @@ def _export_project_video_impl(
         raise ValueError(
             f"Thời gian bắt đầu ({clip_start_s / 60:.1f}p) vượt quá thời lượng video ({full_dur_sec / 60:.1f}p)."
         )
-    if preview_seconds:
-        clip_end_s = min(full_dur_sec, clip_start_s + float(preview_seconds))
-    elif end_sec is not None:
+    if end_sec is not None:
         if float(end_sec) <= clip_start_s:
             raise ValueError("Thời gian kết thúc (Đến phút) phải lớn hơn thời gian bắt đầu (Từ phút).")
         clip_end_s = min(full_dur_sec, float(end_sec))
@@ -952,9 +1765,46 @@ def _export_project_video_impl(
     ducking_ratio = float(audio_settings.get("ducking_ratio", 0.20))
     vocal_reduction = bool(audio_settings.get("vocal_reduction", False))
 
+    from backend.pacing_engine import map_time_ms, slice_pacing_segments
+
+    pacing_plan = project.get("pacing_plan") or {}
+    raw_pacing_segments = pacing_plan.get("segments") or []
+    has_raw_slow = any(abs(float(s.get("video_speed", 1.0)) - 1.0) > 0.005 for s in raw_pacing_segments)
+    pacing_segments = (
+        slice_pacing_segments(raw_pacing_segments, offset_ms, limit_ms)
+        if (pacing_plan.get("enabled") and has_raw_slow)
+        else []
+    )
+    has_slow_segs = any(abs(float(s.get("video_speed", 1.0)) - 1.0) > 0.005 for s in pacing_segments)
+    is_stream_copy_mode = bool(fast_softsub or quality_mode == "original_stream_copy")
+    use_pacing_slowdown = bool(
+        pacing_plan.get("enabled")
+        and has_slow_segs
+        and not is_stream_copy_mode
+    )
+    pacing_warning = (
+        "Chế độ Nối nhanh (-c:v copy) không làm chậm được video cục bộ; nếu bị lệch tiếng, hãy chọn 'Chất lượng gốc'."
+        if (is_stream_copy_mode and pacing_plan.get("enabled") and has_slow_segs)
+        else None
+    )
+
+    render_cues = cues
+    if use_pacing_slowdown:
+        mapped_cues = []
+        for c in cues:
+            mc = dict(c)
+            mc["start_ms"] = map_time_ms(pacing_segments, max(offset_ms, int(c.get("start_ms", 0))))
+            mc["end_ms"] = max(mc["start_ms"] + 200, map_time_ms(pacing_segments, min(limit_ms, int(c.get("end_ms", 0)))))
+            mapped_cues.append(mc)
+        render_cues = mapped_cues
+        if pacing_segments:
+            total_dur_sec = max(1.0, float(pacing_segments[-1]["render_end_ms"]) / 1000.0)
+
+    eff_offset_ms = 0 if use_pacing_slowdown else offset_ms
+
     valid_tts_cues = []
     if play_tts:
-        for c in cues:
+        for c in render_cues:
             if c.get("is_merged_duplicate"):
                 continue
             tts_file = c.get("tts_file")
@@ -963,23 +1813,32 @@ def _export_project_video_impl(
 
     mixed_audio_path = temp_dir / "mixed_audio.m4a"
 
-    # Assemble timeline narration track (incorporates 100% of cues with uniform volume)
+    # Assemble timeline narration track directly as lossless 24kHz PCM (eliminates double AAC encode!)
     narration_track_path = None
     if valid_tts_cues:
         narration_track_path = _build_timeline_narration_track(
             project_dir=project_dir,
             cues=valid_tts_cues,
             total_dur_sec=total_dur_sec,
-            offset_ms=offset_ms,
+            offset_ms=eff_offset_ms,
             temp_dir=temp_dir,
+            return_pcm=True,
         )
 
     source_has_audio = _video_has_audio_stream(video_path)
+    paced_orig_pcm = None
     audio_inputs = []
     if source_has_audio:
-        if clip_start_s > 0:
-            audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
-        audio_inputs.extend(["-t", f"{total_dur_sec:.3f}", "-i", str(video_path)])
+        if use_pacing_slowdown and orig_vol > 0.01 and len(pacing_segments) > 25:
+            paced_orig_pcm = _build_paced_orig_audio_pcm(video_path, pacing_segments, total_dur_sec, temp_dir)
+        if paced_orig_pcm and paced_orig_pcm.exists():
+            audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(paced_orig_pcm)])
+        else:
+            if clip_start_s > 0:
+                audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
+            if not use_pacing_slowdown:
+                audio_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
+            audio_inputs.extend(["-i", str(video_path)])
     else:
         # Silent source video: synthesize silent base bed so TTS + BGM still mix cleanly
         audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
@@ -987,6 +1846,9 @@ def _export_project_video_impl(
 
     filter_parts = []
     orig_chain = "[0:a]"
+    if use_pacing_slowdown and source_has_audio and orig_vol > 0.01 and not paced_orig_pcm:
+        filter_parts.append(_build_pacing_audio_filter(pacing_segments, "[0:a]", "[a_orig_paced]", base_orig_ms=offset_ms))
+        orig_chain = "[a_orig_paced]"
     orig_filters = [f"volume={orig_vol:.3f}"]
     if vocal_reduction and orig_vol > 0.01:
         orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
@@ -995,7 +1857,10 @@ def _export_project_video_impl(
     has_tts = bool(narration_track_path and narration_track_path.exists())
     if has_tts:
         tts_idx = audio_inputs.count("-i")
-        audio_inputs.extend(["-i", str(narration_track_path)])
+        if narration_track_path.suffix.lower() == ".pcm":
+            audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(narration_track_path)])
+        else:
+            audio_inputs.extend(["-i", str(narration_track_path)])
         if auto_ducking and orig_vol > 0.01 and ducking_ratio > 0.01:
             sc_ratio = max(1.0, min(20.0, 1.0 + ducking_ratio * 24.0))
             filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f},asplit=2[a_tts_sc][a_tts]")
@@ -1026,23 +1891,34 @@ def _export_project_video_impl(
     else:
         filter_parts.append("[a_orig]alimiter=limit=0.97:attack=5:release=50[a_out]")
 
-    audio_cmd = [
-        FFMPEG_EXE,
-        "-y",
-        *audio_inputs,
-        "-filter_complex",
-        ";".join(filter_parts),
+    audio_filter_str = ";".join(filter_parts)
+    audio_cmd = [FFMPEG_EXE, "-y", *audio_inputs]
+    if len(audio_filter_str) >= 6000:
+        audio_filter_script = temp_dir / "audio_filter.txt"
+        audio_filter_script.write_text(audio_filter_str, encoding="utf-8")
+        audio_cmd.extend(["-/filter_complex", str(audio_filter_script)])
+    else:
+        audio_cmd.extend(["-filter_complex", audio_filter_str])
+    audio_cmd.extend([
         "-map",
         "[a_out]",
         "-t",
         f"{total_dur_sec:.3f}",
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
         "-c:a",
         "aac",
         "-b:a",
         "192k",
         str(mixed_audio_path),
-    ]
+    ])
     audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    if narration_track_path and narration_track_path.suffix.lower() == ".pcm":
+        narration_track_path.unlink(missing_ok=True)
+    if paced_orig_pcm and paced_orig_pcm.exists():
+        paced_orig_pcm.unlink(missing_ok=True)
     has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
     if not has_mixed_audio and (has_tts or has_bgm):
         raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
@@ -1109,21 +1985,179 @@ def _export_project_video_impl(
             "custom_output_path": saved_custom_path,
             "size_bytes": output_mp4.stat().st_size,
             "duration_sec": round(total_dur_sec, 2),
+            "pacing_warning": pacing_warning,
         }
 
     # -------------------------------------------------------------------------
-    # STEP 2: Video Filter Complex (Blur Regions + Subtitles with Original Quality CRF 16)
+    # SMART VIDEO CACHE: Audio-Only Re-mux when visual inputs are unchanged
+    # -------------------------------------------------------------------------
+    final_render_target = output_mp4
+    saved_custom_path = None
+    if custom_output_path:
+        dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        final_render_target = dest
+        saved_custom_path = str(dest)
+
+    vid_settings = project.get("video_settings") or audio_settings.get("video_settings") or {}
+    video_signature = _compute_video_signature(
+        video_path=video_path,
+        clip_start_s=clip_start_s,
+        clip_end_s=clip_end_s,
+        quality_mode=quality_mode,
+        use_pacing_slowdown=use_pacing_slowdown,
+        pacing_segments=pacing_segments,
+        vid_settings=vid_settings,
+        show_blur=show_blur,
+        blur_regions=blur_regions,
+        show_subs=show_subs,
+        sub_style=sub_style,
+        render_cues=render_cues,
+    )
+    if _try_audio_only_remux(
+        project_dir=project_dir,
+        signature=video_signature,
+        final_render_target=final_render_target,
+        mixed_audio_path=mixed_audio_path,
+        has_mixed_audio=has_mixed_audio,
+        video_path=video_path,
+        temp_dir=temp_dir,
+        total_dur_sec=total_dur_sec,
+        progress_callback=progress_callback,
+        cancel_check=cancel_check,
+    ):
+        if progress_callback:
+            progress_callback(100, 100, "⚡ Đã ghép xong âm thanh mới từ Video Cache!")
+        return {
+            "output_path": saved_custom_path or str(final_render_target),
+            "custom_output_path": saved_custom_path,
+            "size_bytes": final_render_target.stat().st_size,
+            "duration_sec": round(total_dur_sec, 2),
+            "pacing_applied": use_pacing_slowdown,
+            "video_cache_hit": True,
+        }
+
+    src_fps_str = _probe_video_fps(video_path)
+    target_gop = max(24, int(round(float(src_fps_str) * 2)))
+    best_encoder = detect_best_encoder() if use_gpu else "libx264"
+
+    # -------------------------------------------------------------------------
+    # STEP 2A / 2B: PARALLEL CHAPTER RENDER + CHAPTER CACHE
+    #   - 2A: Paced long video (> 35 slow segments)
+    #   - 2B: Non-paced long video (>= _PARALLEL_CHAPTER_MIN_SEC) with visual filters
+    # -------------------------------------------------------------------------
+    b_val = float(vid_settings.get("brightness", 1.0))
+    c_val = float(vid_settings.get("contrast", 1.0))
+    s_val = float(vid_settings.get("saturation", 1.0))
+    has_color_fx = abs(b_val - 1.0) > 0.02 or abs(c_val - 1.0) > 0.02 or abs(s_val - 1.0) > 0.02
+    has_blur_fx = bool(
+        show_blur
+        and any(
+            float(b.get("end_ms") or limit_ms) > offset_ms and float(b.get("start_ms", 0)) < limit_ms
+            for b in blur_regions
+        )
+    )
+    has_sub_fx = bool(show_subs and render_cues)
+    has_visual_filters = has_color_fx or has_blur_fx or has_sub_fx
+
+    chapters_spec: List[Dict[str, Any]] = []
+    if use_pacing_slowdown and len(pacing_segments) > 35:
+        chapter_size = 24
+        for i in range(0, len(pacing_segments), chapter_size):
+            ch_segs = pacing_segments[i : i + chapter_size]
+            chapters_spec.append({
+                "orig_start_ms": int(ch_segs[0]["orig_start_ms"]),
+                "orig_end_ms": int(ch_segs[-1]["orig_end_ms"]),
+                "render_start_ms": int(ch_segs[0]["render_start_ms"]),
+                "render_end_ms": int(ch_segs[-1]["render_end_ms"]),
+                "pacing_segs": ch_segs,
+            })
+    elif not use_pacing_slowdown and has_visual_filters and total_dur_sec >= _PARALLEL_CHAPTER_MIN_SEC:
+        fps_f = max(15.0, float(src_fps_str))
+        ch_step_ms = max(1000, int(round(round(_CHAPTER_DURATION_SEC * fps_f) / fps_f * 1000)))
+        cur_ms = offset_ms
+        while cur_ms < limit_ms:
+            nxt_ms = min(limit_ms, cur_ms + ch_step_ms)
+            # Avoid tiny trailing sliver (< 15% of chapter duration)
+            if limit_ms - nxt_ms < int(ch_step_ms * 0.15):
+                nxt_ms = limit_ms
+            chapters_spec.append({
+                "orig_start_ms": cur_ms,
+                "orig_end_ms": nxt_ms,
+                "render_start_ms": cur_ms,
+                "render_end_ms": nxt_ms,
+                "pacing_segs": None,
+            })
+            cur_ms = nxt_ms
+
+    if chapters_spec:
+        src_kbps = _probe_video_bitrate_kbps(video_path)
+        is_hd1080 = max(vw, vh) >= 1080
+        base_target = 6500 if is_hd1080 else 3800
+        target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
+        maxrate_kbps = int(target_kbps * 1.35)
+        crf_val = "19" if quality_mode == "original_crf16" else "21"
+
+        ch_stats = _render_chapters_parallel(
+            chapters_spec=chapters_spec,
+            video_path=video_path,
+            project_dir=project_dir,
+            temp_dir=temp_dir,
+            final_render_target=final_render_target,
+            mixed_audio_path=mixed_audio_path,
+            has_mixed_audio=has_mixed_audio,
+            vw=vw,
+            vh=vh,
+            src_fps_str=src_fps_str,
+            target_gop=target_gop,
+            target_kbps=target_kbps,
+            maxrate_kbps=maxrate_kbps,
+            crf_val=crf_val,
+            quality_mode=quality_mode,
+            active_encoder=best_encoder,
+            vid_settings=vid_settings,
+            show_blur=show_blur,
+            blur_regions=blur_regions,
+            limit_ms=limit_ms,
+            show_subs=show_subs,
+            render_cues=render_cues,
+            sub_style=sub_style,
+            pacing_segments=pacing_segments if use_pacing_slowdown else None,
+            progress_callback=progress_callback,
+        )
+        _save_video_cache_meta(project_dir, video_signature, final_render_target)
+        if progress_callback:
+            progress_callback(100, 100, "✅ Đã xuất xong video hoàn chỉnh!")
+        return {
+            "output_path": saved_custom_path or str(final_render_target),
+            "custom_output_path": saved_custom_path,
+            "size_bytes": final_render_target.stat().st_size,
+            "duration_sec": round(total_dur_sec, 2),
+            "pacing_applied": use_pacing_slowdown,
+            **ch_stats,
+        }
+
+    # -------------------------------------------------------------------------
+    # STEP 2: Video Filter Complex (Pacing Slow-down + Blur + Subtitles + Smart Bitrate)
     # -------------------------------------------------------------------------
     video_inputs = []
     if clip_start_s > 0:
         video_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
-    video_inputs.extend(["-t", f"{total_dur_sec:.3f}", "-i", str(video_path)])
+    if not use_pacing_slowdown:
+        video_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
+    video_inputs.extend(["-i", str(video_path)])
     if has_mixed_audio:
         video_inputs.extend(["-i", str(mixed_audio_path)])
 
     v_filters = []
     cur_v = "[0:v]"
     step_counter = 0
+
+    if use_pacing_slowdown:
+        step_counter += 1
+        next_v = f"[v_paced_{step_counter}]"
+        v_filters.append(_build_pacing_video_filter(pacing_segments, cur_v, next_v, base_orig_ms=offset_ms))
+        cur_v = next_v
 
     # Apply Color Adjustments (Brightness, Contrast, Saturation) & Video FX
     vid_settings = project.get("video_settings") or audio_settings.get("video_settings") or {}
@@ -1151,8 +2185,12 @@ def _export_project_video_impl(
             bh = (bh // 2) * 2
             sigma = max(2, min(60, int(b.get("sigma", 22))))
             mode = b.get("mode", "gaussian")
-            b_start = max(0.0, (raw_b_start - offset_ms) / 1000.0)
-            b_end = max(b_start + 0.1, (min(raw_b_end, float(limit_ms)) - offset_ms) / 1000.0)
+            if use_pacing_slowdown:
+                b_start = map_time_ms(pacing_segments, int(raw_b_start)) / 1000.0
+                b_end = max(b_start + 0.1, map_time_ms(pacing_segments, int(min(raw_b_end, float(limit_ms)))) / 1000.0)
+            else:
+                b_start = max(0.0, (raw_b_start - offset_ms) / 1000.0)
+                b_end = max(b_start + 0.1, (min(raw_b_end, float(limit_ms)) - offset_ms) / 1000.0)
 
             step_counter += 1
             next_v = f"[v_blur_{step_counter}]"
@@ -1169,18 +2207,19 @@ def _export_project_video_impl(
                     f"{cur_v}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=black@0.72:t=fill:enable='between(t,{b_start:.2f},{b_end:.2f})'{next_v}"
                 )
             else:
-                luma_r = max(2, min(min(bw, bh) // 4 - 1, sigma))
+                avg_r = max(2, min(min(bw, bh) // 2 - 1, sigma))
+                en_expr = f"enable='between(t,{b_start:.2f},{b_end:.2f})'"
                 v_filters.append(
                     f"{cur_v}split=2[v_main_{b_idx}][v_crop_{b_idx}];"
-                    f"[v_crop_{b_idx}]crop={bw}:{bh}:{bx}:{by},boxblur=luma_radius={luma_r}:luma_power=2[v_blurred_{b_idx}];"
-                    f"[v_main_{b_idx}][v_blurred_{b_idx}]overlay={bx}:{by}:enable='between(t,{b_start:.2f},{b_end:.2f})'{next_v}"
+                    f"[v_crop_{b_idx}]crop={bw}:{bh}:{bx}:{by},avgblur=sizeX={avg_r}:sizeY={avg_r}:{en_expr}[v_blurred_{b_idx}];"
+                    f"[v_main_{b_idx}][v_blurred_{b_idx}]overlay={bx}:{by}:{en_expr}{next_v}"
                 )
             cur_v = next_v
 
     display_mode = sub_style.get("display_mode", "vi")
-    if show_subs and cues:
+    if show_subs and render_cues:
         ass_file = temp_dir / "subtitles_render.ass"
-        write_ass_subtitles_for_long_video(ass_file, cues, sub_style, vw, vh, offset_ms=offset_ms)
+        write_ass_subtitles_for_long_video(ass_file, render_cues, sub_style, vw, vh, offset_ms=eff_offset_ms)
         step_counter += 1
         next_v = f"[v_sub_{step_counter}]"
         v_filters.append(f"{cur_v}ass=subtitles_render.ass{next_v}")
@@ -1195,7 +2234,13 @@ def _export_project_video_impl(
 
     cmd = [FFMPEG_EXE, "-y", *video_inputs]
     if v_filters:
-        cmd.extend(["-filter_complex", ";".join(v_filters), "-map", cur_v])
+        video_filter_str = ";".join(v_filters)
+        if len(video_filter_str) >= 6000:
+            video_filter_script = temp_dir / "video_filter.txt"
+            video_filter_script.write_text(video_filter_str, encoding="utf-8")
+            cmd.extend(["-/filter_complex", str(video_filter_script), "-map", cur_v])
+        else:
+            cmd.extend(["-filter_complex", video_filter_str, "-map", cur_v])
     else:
         cmd.extend(["-map", "0:v"])
 
@@ -1206,7 +2251,7 @@ def _export_project_video_impl(
 
     # If no visual filters are active at all, we can even copy video stream 100% losslessly!
     if not v_filters:
-        cmd.extend(["-t", f"{total_dur_sec:.3f}", "-c:v", "copy", "-movflags", "+faststart", str(output_mp4)])
+        cmd.extend(["-t", f"{total_dur_sec:.3f}", "-c:v", "copy", "-movflags", "+faststart", str(final_render_target)])
         _run_ffmpeg_with_progress(
             cmd,
             temp_dir,
@@ -1218,27 +2263,22 @@ def _export_project_video_impl(
             cancel_check=cancel_check,
         )
     else:
-        crf_val = "16" if quality_mode == "original_crf16" else "20"
-        gpu_ready = bool(use_gpu and has_nvenc())
-        if gpu_ready:
+        src_kbps = _probe_video_bitrate_kbps(video_path)
+        is_hd1080 = max(vw, vh) >= 1080
+        base_target = 6500 if is_hd1080 else 3800
+        target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
+        maxrate_kbps = int(target_kbps * 1.35)
+        crf_val = "19" if quality_mode == "original_crf16" else "21"
+        active_encoder = best_encoder
+        if active_encoder != "libx264":
+            hw_args, hw_label = build_video_encoder_args(active_encoder, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
             gpu_cmd = list(cmd) + [
                 "-t",
                 f"{total_dur_sec:.3f}",
-                "-c:v",
-                "h264_nvenc",
-                "-preset",
-                "p4",
-                "-rc",
-                "vbr",
-                "-cq",
-                crf_val,
-                "-b:v",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
+                *hw_args,
                 "-movflags",
                 "+faststart",
-                str(output_mp4),
+                str(final_render_target),
             ]
             try:
                 _run_ffmpeg_with_progress(
@@ -1246,60 +2286,48 @@ def _export_project_video_impl(
                     temp_dir,
                     total_dur_sec,
                     progress_callback,
-                    stage_label="🚀 Đang kết xuất Video GPU RTX NVENC (p4 · Siêu tốc)",
+                    stage_label=hw_label,
                     base_pct=22,
                     span_pct=76,
                     cancel_check=cancel_check,
                 )
             except cancellation.TaskCancelled:
                 raise
-            except Exception as gpu_exc:
+            except Exception:
                 if cancel_check and cancel_check():
                     raise
-                gpu_ready = False
+                active_encoder = "libx264"
 
-        if not gpu_ready:
+        if active_encoder == "libx264":
+            cpu_args, cpu_label = build_video_encoder_args("libx264", target_kbps, maxrate_kbps, crf_val, gop=target_gop)
             cpu_cmd = list(cmd) + [
                 "-t",
                 f"{total_dur_sec:.3f}",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "superfast",
-                "-crf",
-                crf_val,
-                "-pix_fmt",
-                "yuv420p",
+                *cpu_args,
                 "-movflags",
                 "+faststart",
-                str(output_mp4),
+                str(final_render_target),
             ]
             _run_ffmpeg_with_progress(
                 cpu_cmd,
                 temp_dir,
                 total_dur_sec,
                 progress_callback,
-                stage_label="🎬 Đang kết xuất Video Chất Lượng Gốc (CRF 16 Superfast)",
+                stage_label=cpu_label,
                 base_pct=22,
                 span_pct=76,
                 cancel_check=cancel_check,
             )
 
-    saved_custom_path = None
     cancellation.check_cancelled()
-    if custom_output_path:
-        dest = _resolve_custom_export_dest(custom_output_path, output_mp4.name)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if output_mp4.resolve() != dest.resolve():
-            cancellation.copy_file(output_mp4, dest)
-        saved_custom_path = str(dest)
-
+    _save_video_cache_meta(project_dir, video_signature, final_render_target)
     if progress_callback:
         progress_callback(100, 100, "✅ Đã xuất xong video hoàn chỉnh!")
 
     return {
-        "output_path": saved_custom_path or str(output_mp4),
+        "output_path": saved_custom_path or str(final_render_target),
         "custom_output_path": saved_custom_path,
-        "size_bytes": output_mp4.stat().st_size,
+        "size_bytes": final_render_target.stat().st_size,
         "duration_sec": round(total_dur_sec, 2),
+        "pacing_applied": use_pacing_slowdown,
     }

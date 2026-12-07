@@ -1,6 +1,6 @@
-# CINEWEAVE STUDIO 3.2.1 (Liễu Như Yên)
+# CINEWEAVE STUDIO 3.3 (Liễu Như Yên)
 
-Phiên bản **v3.2.1** — xem [ghi chú phát hành](docs/RELEASE_3.2.1.md).
+Phiên bản **v3.3** — xem [ghi chú phát hành](docs/RELEASE_3.3.md).
 
 **Một cửa sổ, nhiều workspace tab:** bấm + để tạo tab; mỗi tab có dữ liệu riêng và tiếp tục chạy khi chuyển tab. Cancel dừng worker lồng tiếng và FFmpeg của đúng workspace. Xem [kiến trúc workspace](docs/SINGLE_WINDOW.md).
 

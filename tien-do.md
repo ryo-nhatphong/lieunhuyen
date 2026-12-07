@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.2.1`
-> **Cập nhật lần cuối:** 2026-12-07
-> **Trạng thái:** Hoàn tất bản v3.2.1 (Giao diện Premiere Pro Spectrum 2 Darkest, thanh công cụ 0px tràn ngang ở 1040×660, lược bỏ chữ thừa, đồng bộ 4 công đoạn & truy cập bàn phím/ARIA).
+> **Phiên bản hiện tại:** `v3.3`
+> **Cập nhật lần cuối:** 2026-12-08
+> **Trạng thái:** Hoàn tất bản v3.3 (Global Pacing & Làm chậm cục bộ giữ cao độ, Render GPU đa hãng NVENC/QSV/AMF + Song song theo chương + Video/Chapter Cache, Bộ cài tự tải Python 3.13 x64, Sửa lỗi TTS đọc chữ "Vi" thành "sáu").
 
 ---
 
@@ -29,6 +29,12 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.3 (2026-12-08):**
+  - **Tối ưu Render Engine (`render_service.py`, `video_merge.py`):** Dò GPU phần cứng thực tế theo thứ tự `NVENC → Intel QSV → AMD AMF → CPU`, bật `-spatial-aq 1` cho NVENC, đổi `boxblur` → `avgblur` có `enable='between(t,...)'`, bổ sung **Smart Video Cache (Audio-Only Re-mux)** tái sử dụng video khi chỉ chỉnh âm thanh, **Parallel Chapter Render (2–3 worker + Semaphore đa tab)** và **Chapter Cache** theo từng chương cho phim dài.
+  - **Global Pacing & Làm chậm cục bộ chuẩn hóa (`pacing_engine.py`, `render_service.py`, `main.py`, `app.js`, `index.html`):** Hỗ trợ cắt xuất theo đoạn `[start_sec, end_sec]` kể cả giữa phim, nâng cấp âm thanh gốc sang FFmpeg `atempo` giữ nguyên cao độ + crossfade 6ms, chốt số frame chính xác từng chương chống trôi A/V, thêm công tắc `Làm chậm cục bộ` trên UI, cảnh báo khi xuất Stream Copy, đồng bộ lịch Preview Timeline và bỏ tính năng xuất preview (xuất thử) không cần thiết.
+  - **Chuẩn hóa phát âm TTS tiếng Việt (`capcut_service.py`):** Khắc phục triệt để lỗi CapCut TTS / Edge TTS đọc chữ `Vi` thành số La Mã `"sáu"` (giữ nguyên phụ đề hiển thị `Vi` và giữ nguyên ngữ cảnh `Chương VI` / `Phần VI`).
+  - **Bộ cài đặt 1-Click thật sự (`Cai_Dat_Tat_Ca.bat`):** Tự động tải và cài im lặng Python 3.13.3 x64 (không cần quyền Admin) nếu máy chưa có; sửa lỗi phiên bản Python thấp hơn ghi đè Python 3.13.
 
 - **Phiên bản v3.2.1 (2026-12-07):**
   - **Giao diện Adobe Premiere Pro (Spectrum 2 — Darkest):** Đồng bộ toàn bộ 4 công đoạn (`Tải video`, `Dịch video`, `Biên tập`, `Upload`), khung tab và panel kiểu phụ đề qua hệ token chung `frontend/tokens.css` (nền `#0F0F0F`/`#1D1D1D`/`#2A2A2A`, điểm nhấn Spectrum Blue `#1473E6`/`#2680EB`/`#4B9CF5`, tương phản WCAG 2.1 ≥ 4.5:1).

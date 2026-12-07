@@ -221,8 +221,18 @@ def run_merge(jid, project_ids, name=''):
         raise InterruptedError('Đã dừng gộp video.')
     # Reuse an atomic MP4 if the app stopped just before saving its project record.
     if not output.exists():
-        merge_videos(paths, output, cancelled,
-                     lambda detail: store.update_task(jid, detail=detail, percent=95))
+        def _merge_progress(detail: str) -> None:
+            pct = 65
+            m = re.search(r'(\d+)\s*/\s*(\d+)', detail or '')
+            if m:
+                cur_n, tot_n = int(m.group(1)), max(1, int(m.group(2)))
+                pct = min(94, 10 + round(84 * cur_n / tot_n))
+            elif 'hoàn tất' in (detail or '').lower():
+                pct = 96
+            store.update_task(jid, detail=detail, percent=pct)
+
+        store.update_task(jid, detail=f'Đang chuẩn bị gộp {len(paths)} video…', percent=8)
+        merge_videos(paths, output, cancelled, _merge_progress)
     if cancelled():
         raise InterruptedError('Đã dừng gộp video.')
     if not (folder / 'project.json').exists():
@@ -233,10 +243,14 @@ def run_merge(jid, project_ids, name=''):
         if not scope:
             identity = sorted(p.get('source_url') or p['id'] for p in episodes)
             scope = 'series-' + hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+        from backend.video_merge import compute_episode_markers
+        ep_markers = compute_episode_markers(paths, cancelled)
         project = main._build_project_dict(merged_id, name.strip() or f'Video gộp ({len(paths)} tập)',
                                           output.name, dims, [], extra={
                                               'merged_from': project_ids, 'name_scope': scope,
-                                              'episode_names': [p.get('name', p['id']) for p in episodes]})
+                                              'episode_names': [p.get('name', p['id']) for p in episodes],
+                                              'episode_markers': ep_markers})
+        main._auto_apply_hardsub_blur(project, output)
         main.save_project(merged_id, project)
     store.update_task(jid, status='completed', percent=100, project_ids=[merged_id],
                       source_project_ids=project_ids, detail=f'Đã gộp {len(paths)} video; giữ nguyên các video nguồn.')
