@@ -51,7 +51,8 @@ knowledge_pack.zip
 .env
 .venv
 
-# IDE
+# IDE & Agent skills
+.agents/
 .vscode/
 .idea/
 *.suo

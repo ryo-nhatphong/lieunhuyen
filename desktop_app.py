@@ -22,11 +22,6 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 os.environ["PYTHONUTF8"] = "1"
-trash_temp = Path("F:/Trash/Temp")
-if trash_temp.exists() or Path("F:/Trash").exists():
-    trash_temp.mkdir(parents=True, exist_ok=True)
-    os.environ["TEMP"] = str(trash_temp)
-    os.environ["TMP"] = str(trash_temp)
 
 HOST = "127.0.0.1"
 PORT = 8120
@@ -35,11 +30,14 @@ ICON_PATH = BASE_DIR / "cineweave.ico"
 
 
 def _is_server_alive() -> bool:
-    # TCP connect only (same as control_panel.is_server_alive): no HTTP request, no access-log spam.
+    import urllib.request
     try:
-        with socket.create_connection((HOST, PORT), timeout=1.0):
-            return True
-    except OSError:
+        with urllib.request.urlopen(f"{APP_URL}/api/health", timeout=1.0) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            return data.get("app") == "cineweave"
+    except Exception:
         return False
 
 
@@ -61,10 +59,31 @@ def _start_backend_server() -> None:
     server.run()
 
 
+def _apply_windows_dwm(win, maximized: bool = False) -> None:
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = int(win.winId())
+        dwmapi = ctypes.windll.dwmapi
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (20)
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        # DWMWA_WINDOW_CORNER_PREFERENCE (33): 2 = DWMWCP_ROUND, 1 = DWMWCP_DONOTROUND
+        corner = ctypes.c_int(1 if maximized else 2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+        # DWMWA_BORDER_COLOR (34): COLORREF BGR for #2E2E34
+        border = ctypes.c_uint(0x00342E2E)
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border), ctypes.sizeof(border))
+    except Exception:
+        pass
+
+
 def launch_qt_desktop(on_ready=None) -> int:
-    from PyQt6.QtCore import QObject, QUrl, QTimer, pyqtSignal
+    from PyQt6.QtCore import QEvent, QFile, QObject, Qt, QUrl, QTimer, pyqtSlot
     from PyQt6.QtGui import QColor, QIcon
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
+    from PyQt6.QtWebChannel import QWebChannel
     from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest, QWebEngineProfile, QWebEnginePage, QWebEngineSettings
     from PyQt6.QtWebEngineWidgets import QWebEngineView
     from PyQt6.QtWidgets import QApplication, QFileDialog, QMainWindow
@@ -90,13 +109,74 @@ def launch_qt_desktop(on_ready=None) -> int:
         # Do not risk a second UI when another launch won the race.
         return 1
 
-    win = QMainWindow()
-    win.setWindowTitle("CineWeave Studio — Dịch & Lồng Tiếng Phim Chuyên Nghiệp (Standalone Desktop)")
+    class FramelessMainWindow(QMainWindow):
+        def __init__(self):
+            super().__init__()
+            self._state_callback = None
+            self.setWindowFlags(
+                Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.Window
+                | Qt.WindowType.WindowSystemMenuHint
+                | Qt.WindowType.WindowMinimizeButtonHint
+                | Qt.WindowType.WindowMaximizeButtonHint
+                | Qt.WindowType.WindowCloseButtonHint
+            )
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ActivationChange):
+                _apply_windows_dwm(self, self.isMaximized())
+                if self._state_callback:
+                    self._state_callback()
+
+    win = FramelessMainWindow()
+    win.setWindowTitle("CineWeave Studio")
     win.resize(1480, 910)
     win.setMinimumSize(1040, 660)
-    win.setStyleSheet("background-color: #070a12;")
+    win.setStyleSheet("background-color: #0E0E10;")
 
     windows = [win]
+
+    class WindowBridge(QObject):
+        @pyqtSlot()
+        def minimize(self):
+            win.showMinimized()
+
+        @pyqtSlot()
+        def toggleMaximize(self):
+            if win.isMaximized():
+                win.showNormal()
+            else:
+                win.showMaximized()
+
+        @pyqtSlot()
+        def closeWindow(self):
+            win.close()
+
+        @pyqtSlot()
+        def startDrag(self):
+            handle = win.windowHandle()
+            if handle is not None:
+                handle.startSystemMove()
+
+        @pyqtSlot(str)
+        def startResize(self, direction: str):
+            if win.isMaximized():
+                return
+            handle = win.windowHandle()
+            if handle is None:
+                return
+            edges = Qt.Edge(0)
+            if "n" in direction:
+                edges |= Qt.Edge.TopEdge
+            if "s" in direction:
+                edges |= Qt.Edge.BottomEdge
+            if "w" in direction:
+                edges |= Qt.Edge.LeftEdge
+            if "e" in direction:
+                edges |= Qt.Edge.RightEdge
+            if edges:
+                handle.startSystemResize(edges)
 
     class LocalPage(QWebEnginePage):
         def acceptNavigationRequest(self, url, navigation_type, is_main_frame):
@@ -117,7 +197,40 @@ def launch_qt_desktop(on_ready=None) -> int:
 
     view = WorkspaceView(win)
     view.titleChanged.connect(win.setWindowTitle)
-    view.page().setBackgroundColor(QColor("#070a12"))
+    view.page().setBackgroundColor(QColor("#0E0E10"))
+
+    bridge = WindowBridge(win)
+    channel = QWebChannel(view.page())
+    channel.registerObject("cineWindowBridge", bridge)
+    view.page().setWebChannel(channel)
+
+    qwc_js = ""
+    qwc_file = QFile(":/qtwebchannel/qwebchannel.js")
+    if qwc_file.open(QFile.OpenModeFlag.ReadOnly):
+        qwc_js = bytes(qwc_file.readAll()).decode("utf-8", errors="ignore")
+        qwc_file.close()
+
+    def push_window_state():
+        payload = json.dumps({"maximized": win.isMaximized(), "active": win.isActiveWindow()})
+        view.page().runJavaScript(f"window.cineWindowState?.({payload});")
+
+    win._state_callback = push_window_state
+
+    def on_load_finished(ok: bool):
+        if not ok or not qwc_js:
+            return
+        init_js = (
+            qwc_js
+            + "\n(function(){if(window.qt&&window.qt.webChannelTransport&&!window.cineWindow){"
+            + "new QWebChannel(qt.webChannelTransport,function(ch){"
+            + "window.cineWindow=ch.objects.cineWindowBridge;"
+            + "window.cineWindowReady?.();"
+            + "});}})();"
+        )
+        view.page().runJavaScript(init_js)
+        QTimer.singleShot(60, push_window_state)
+
+    view.loadFinished.connect(on_load_finished)
 
     # Handle .SRT / .MP4 file downloads natively inside the desktop app
     def on_download_requested(download: QWebEngineDownloadRequest) -> None:
@@ -125,7 +238,7 @@ def launch_qt_desktop(on_ready=None) -> int:
         default_dir = str(Path.home() / "Desktop" / suggested)
         save_path, _ = QFileDialog.getSaveFileName(
             win,
-            "Chọn nơi lưu file — CineWeave Studio",
+            "Lưu file — CineWeave Studio",
             default_dir,
             "Tất cả file (*.*)",
         )
@@ -138,40 +251,6 @@ def launch_qt_desktop(on_ready=None) -> int:
             download.cancel()
 
     QWebEngineProfile.defaultProfile().downloadRequested.connect(on_download_requested)
-
-    # Native centered QFileDialog bridge for /api/dialog/save-video (avoids background PowerShell focus issues)
-    class _SaveDialogBridge(QObject):
-        requested = pyqtSignal(str, str, object, object)
-
-        def __init__(self) -> None:
-            super().__init__()
-            self.requested.connect(self._on_request)
-
-        def _on_request(self, init_dir: str, filename: str, box: list, ev: threading.Event) -> None:
-            try:
-                chosen, _ = QFileDialog.getSaveFileName(
-                    win,
-                    "Chọn nơi lưu Video — CineWeave Studio",
-                    str(Path(init_dir) / filename),
-                    "Video MP4 (*.mp4);;Tất cả file (*.*)",
-                )
-                box.append(chosen or None)
-            finally:
-                ev.set()
-
-        def ask(self, init_dir: str, filename: str) -> str | None:
-            box: list = []
-            ev = threading.Event()
-            self.requested.emit(init_dir, filename, box, ev)
-            ev.wait(timeout=120)
-            return box[0] if box else None
-
-    dialog_bridge = _SaveDialogBridge()
-    try:
-        import backend.main as backend_main
-        backend_main.NATIVE_SAVE_DIALOG_HANDLER = dialog_bridge.ask
-    except Exception:
-        pass
 
     view.setUrl(QUrl(APP_URL + '/tabs.html?view=' + selected))
     sockets = []
@@ -190,6 +269,7 @@ def launch_qt_desktop(on_ready=None) -> int:
     instance.newConnection.connect(receive_intent)
     win.setCentralWidget(view)
     win.show()
+    _apply_windows_dwm(win, win.isMaximized())
     if on_ready is not None:
         QTimer.singleShot(0, lambda: on_ready(qt_app, win, windows))
     return qt_app.exec()
@@ -198,12 +278,19 @@ def launch_qt_desktop(on_ready=None) -> int:
 def main() -> None:
     if not _is_server_alive():
         # Backend lifetime is independent of every window, including the first one.
-        python_cli = Path(sys.executable).with_name('python.exe')
         log_path = BASE_DIR / 'data' / 'workspace_server.log'
-        with log_path.open('a', encoding='utf-8') as log:
-            subprocess.Popen([str(python_cli), '-m', 'uvicorn', 'backend.main:app', '--host', HOST,
-                              '--port', str(PORT), '--log-level', 'warning'], cwd=str(BASE_DIR),
-                             stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        if getattr(sys, 'frozen', False):
+            # Running from PyInstaller bundle: run uvicorn in background daemon thread
+            threading.Thread(target=_start_backend_server, daemon=True).start()
+        else:
+            python_cli = Path(sys.executable).with_name('python.exe')
+            if not python_cli.exists():
+                python_cli = Path(sys.executable)
+            with log_path.open('a', encoding='utf-8') as log:
+                subprocess.Popen([str(python_cli), '-m', 'uvicorn', 'backend.main:app', '--host', HOST,
+                                  '--port', str(PORT), '--log-level', 'warning'], cwd=str(BASE_DIR),
+                                 stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
         for _ in range(60):
             if _is_server_alive():

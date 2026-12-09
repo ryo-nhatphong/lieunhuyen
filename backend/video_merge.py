@@ -13,7 +13,10 @@ def _run(args, cancelled, check=True):
     if cancelled():
         raise InterruptedError('Đã dừng gộp video.')
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen([FFMPEG_EXE, '-nostdin', '-y', '-hide_banner', *args], stdout=subprocess.DEVNULL, stderr=log)
+        popen_kw = {"stdout": subprocess.DEVNULL, "stderr": log}
+        if os.name == 'nt':
+            popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+        process = subprocess.Popen([FFMPEG_EXE, '-nostdin', '-y', '-hide_banner', *args], **popen_kw)
         try:
             while process.poll() is None:
                 if cancelled():
@@ -208,6 +211,14 @@ def merge_videos(paths, output, cancelled, progress):
     if not dims:
         raise ValueError('Không đọc được khung hình video đầu tiên.')
     width, height = (int(v) // 2 * 2 for v in dims.groups())
+    rot_m = re.search(r'rotation of\s+(-?\d+(?:\.\d+)?)\s+degrees', probes[0], re.IGNORECASE)
+    if rot_m:
+        try:
+            angle = abs(round(float(rot_m.group(1)))) % 360
+            if angle in (90, 270):
+                width, height = height, width
+        except ValueError:
+            pass
     if not (2 <= width <= 7680 and 2 <= height <= 7680):
         raise ValueError('Kích thước video không được hỗ trợ.')
     with tempfile.TemporaryDirectory(prefix='merge-', dir=output.parent) as tmp:
@@ -224,39 +235,46 @@ def merge_videos(paths, output, cancelled, progress):
         target_fps = _probe_fps(probes[0])
         hw_encoder = _best_hw_encoder()
         gop = max(24, int(round(float(target_fps) * 2)))
-        names = []
-        for index, (source, probe) in enumerate(zip(paths, probes)):
-            progress(f'Đang chuẩn hóa video {index + 1}/{len(paths)}…')
-            name = f'clip_{index:04d}.mp4'
-            names.append(name)
-            args = ['-i', str(source)]
-            audio = 'Audio:' in probe
-            duration = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)', probe)
-            if not duration:
-                raise ValueError('Không đọc được thời lượng video: ' + source.name)
-            hours, minutes, seconds = map(float, duration.groups())
-            length = hours * 3600 + minutes * 60 + seconds
-            if length <= 0:
-                raise ValueError('Video có thời lượng không hợp lệ.')
-            if not audio:
-                args += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
-            common_tail = [
-                '-map', '0:v:0', '-map', '0:a:0' if audio else '1:a:0',
-                '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
-                '-r', target_fps,
-                '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '192k',
-                '-af', 'apad', '-t', str(length), str(folder / name),
-            ]
-            if hw_encoder:
-                from backend.render_service import build_video_encoder_args
-                gpu_enc, _ = build_video_encoder_args(hw_encoder, gop=gop, cq_mode=True)
-                try:
+        def _encode_all(use_hw_encoder):
+            encoded_names = []
+            for index, (source, probe) in enumerate(zip(paths, probes)):
+                progress(f'Đang chuẩn hóa video {index + 1}/{len(paths)}…')
+                name = f'clip_{index:04d}.mp4'
+                encoded_names.append(name)
+                args = ['-i', str(source)]
+                audio = 'Audio:' in probe
+                duration = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)', probe)
+                if not duration:
+                    raise ValueError('Không đọc được thời lượng video: ' + source.name)
+                hours, minutes, seconds = map(float, duration.groups())
+                length = hours * 3600 + minutes * 60 + seconds
+                if length <= 0:
+                    raise ValueError('Video có thời lượng không hợp lệ.')
+                if not audio:
+                    args += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
+                common_tail = [
+                    '-map', '0:v:0', '-map', '0:a:0' if audio else '1:a:0',
+                    '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
+                    '-r', target_fps,
+                    '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '192k',
+                    '-af', 'apad', '-t', str(length), str(folder / name),
+                ]
+                if use_hw_encoder:
+                    from backend.render_service import build_video_encoder_args
+                    gpu_enc, _ = build_video_encoder_args(use_hw_encoder, gop=gop, cq_mode=True)
                     _run(args + gpu_enc + common_tail, cancelled)
-                    continue
-                except RuntimeError:
-                    hw_encoder = None
-            cpu_enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0']
-            _run(args + cpu_enc + common_tail, cancelled)
+                else:
+                    cpu_enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0']
+                    _run(args + cpu_enc + common_tail, cancelled)
+            return encoded_names
+
+        if hw_encoder:
+            try:
+                names = _encode_all(hw_encoder)
+            except RuntimeError:
+                names = _encode_all(None)
+        else:
+            names = _encode_all(None)
         listing = folder / 'concat.txt'
         listing.write_text(''.join(f"file '{name}'\n" for name in names), encoding='utf-8')
         progress('Đang hoàn tất file video gộp…')

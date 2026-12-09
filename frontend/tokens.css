@@ -6,39 +6,39 @@
 :root {
   color-scheme: dark;
 
-  /* Core neutral chrome surfaces */
-  --cw-bg-canvas: #0F0F0F;
+  /* Core neutral chrome surfaces (3-tier studio depth) */
+  --cw-bg-canvas: #0E0E10;
   --cw-bg-stage: #000000;
-  --cw-bg-inset: #141414;
-  --cw-bg-surface: #1D1D1D;
-  --cw-bg-header: #232323;
-  --cw-bg-elevated: #2A2A2A;
-  --cw-bg-hover: #353535;
-  --cw-bg-active: #3F3F3F;
+  --cw-bg-inset: #131316;
+  --cw-bg-surface: #18181B;
+  --cw-bg-header: #1F1F23;
+  --cw-bg-elevated: #26262B;
+  --cw-bg-hover: #303037;
+  --cw-bg-active: #3A3A42;
   --cw-bg-selection: rgba(38, 128, 235, 0.22);
-  --cw-bg-scrim: rgba(0, 0, 0, 0.80);
+  --cw-bg-scrim: rgba(0, 0, 0, 0.78);
 
-  /* Text hierarchy (all >= 4.5:1 on #1D1D1D and #2A2A2A except disabled) */
-  --cw-text-primary: #E6E6E6;    /* 13.4:1 on #1D1D1D, 11.1:1 on #2A2A2A */
-  --cw-text-secondary: #B8B8B8;  /* 8.6:1 on #1D1D1D, 7.1:1 on #2A2A2A */
-  --cw-text-muted: #9A9A9A;      /* 6.1:1 on #1D1D1D, 5.0:1 on #2A2A2A */
-  --cw-text-disabled: #6B6B6B;
-  --cw-text-on-primary: #FFFFFF; /* 4.67:1 on #1473E6 */
+  /* Text hierarchy (all >= 4.5:1 on #18181B and #26262B except disabled) */
+  --cw-text-primary: #EDEDEF;
+  --cw-text-secondary: #B4B4BC;
+  --cw-text-muted: #8E8E98;
+  --cw-text-disabled: #63636D;
+  --cw-text-on-primary: #FFFFFF;
 
-  /* Adobe Spectrum Blue accents */
+  /* Single Accent: Adobe Spectrum Blue */
   --cw-accent-primary: #1473E6;
   --cw-accent-primary-hover: #2680EB;
   --cw-accent-primary-active: #0D66D0;
-  --cw-accent-soft: rgba(20, 115, 230, 0.18);
-  --cw-accent-text: #4B9CF5;     /* Timecode & active indicator (6.6:1 on #141414) */
+  --cw-accent-soft: rgba(20, 115, 230, 0.16);
+  --cw-accent-text: #5EA6F8;
   --cw-focus-ring: #4B9CF5;
   --cw-playhead: #2680EB;
 
-  /* Structural borders (Premiere Pro crisp 1px dividers) */
-  --cw-border-subtle: #303030;
-  --cw-border-default: #404040;
-  --cw-border-strong: #585858;
-  --cw-border-selected: #FFFFFF;
+  /* Structural borders (crisp 1px studio dividers) */
+  --cw-border-subtle: #2A2A30;
+  --cw-border-default: #383840;
+  --cw-border-strong: #50505A;
+  --cw-border-selected: #EDEDEF;
 
   /* Semantic Spectrum states (always paired with icon + text label) */
   --cw-danger: #E34850;
@@ -65,13 +65,18 @@
   --cw-track-a1-border: #1F9D7A;
   --cw-track-a1-text: #E0FAF2;
 
-  /* Typography & Radii (Premiere Pro tight corners + Spectrum 2 pill CTAs) */
+  /* Typography & Radii (unified studio geometry) */
   --cw-font-sans: "Segoe UI", "Inter", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   --cw-font-mono: "Consolas", "Cascadia Mono", ui-monospace, monospace;
-  --cw-radius-sm: 3px;
-  --cw-radius-md: 4px;
-  --cw-radius-lg: 6px;
+  --cw-radius-sm: 4px;
+  --cw-radius-md: 6px;
+  --cw-radius-lg: 8px;
   --cw-radius-pill: 999px;
+  --cw-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Shared accessible focus indicator (Spectrum Blue) */

@@ -19,7 +19,9 @@ from backend import main, workspace_store as store, workspace_api as api, publis
 class WorkspaceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp = tempfile.TemporaryDirectory(prefix='cineweave-tests-', dir=Path(__file__).resolve().parents[1]/'data/maintenance')
+        maint_dir = Path(__file__).resolve().parents[1] / 'data' / 'maintenance'
+        maint_dir.mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(prefix='cineweave-tests-', dir=maint_dir)
         cls.root = Path(cls.temp.name)
         cls.patchers = [patch.object(store, 'PROJECTS_DIR', cls.root/'projects'),
                         patch.object(api, 'PROJECTS_DIR', cls.root/'projects'),
@@ -118,6 +120,7 @@ class WorkspaceTests(unittest.TestCase):
         store.recover_tasks()
         self.assertEqual(store.get_task(j['id'])['status'],'interrupted')
 
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI only')
     def test_dpapi_roundtrip(self):
         pub.save_secret('test',{'token':'secret-test-token'})
         self.assertNotIn(b'secret-test-token',(pub.ROOT/'test.bin').read_bytes())

@@ -41,14 +41,14 @@ document.addEventListener('DOMContentLoaded', () => {
       line.title = r.sample;
       line.append(control('Chọn tên', () => suggest(r.zh,r.vi)));
     }
-    for (const r of data.history) row(r.vi+' · '+r.count+' câu trong kho cũ').append(control('Chọn tên', () => suggest(zh,r.vi)));
-    if (search && !data.history.length) row('Chưa tìm thấy tên Việt trong các câu cũ.');
-    row('Câu cần duyệt: '+data.affected.length);
+    for (const r of data.history) row(r.vi+' · '+r.count+' câu trong kho').append(control('Chọn', () => suggest(zh,r.vi)));
+    if (search && !data.history.length) row('Chưa có tên Việt trong kho.');
+    row('Cần duyệt: '+data.affected.length);
     for (const c of data.affected) {
-      const line = row(c.title+' · câu '+c.index+' · '+c.source+' · Tên chuẩn: '+c.expected.join(', '));
+      const line = row(c.title+' · câu '+c.index+' · '+c.source+' · Chuẩn: '+c.expected.join(', '));
       const input = document.createElement('textarea');
       input.value = c.text;
-      line.append(input,control('Duyệt câu', async () => {
+      line.append(input,control('Duyệt', async () => {
         const saved = await request(c.project_id,'name-review',{cue_id:c.cue_id,previous:c.text,text:input.value});
         if(state.project.id===saved.id){state.project=saved;renderAllViews();}
         await refresh();

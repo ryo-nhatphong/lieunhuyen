@@ -202,11 +202,14 @@ def solve_pacing(
     (falls back to `tts_duration_ms`). Preserves `orig_start_ms` / `orig_end_ms` non-destructively.
     """
     cfg = config or PacingConfig()
-    active = [
-        c for c in cues
-        if not c.get("is_merged_duplicate")
-        and (int(c.get("tts_raw_trimmed_ms") or c.get("tts_duration_ms") or 0) > 0)
-    ]
+    active = sorted(
+        [
+            c for c in cues
+            if not c.get("is_merged_duplicate")
+            and (int(c.get("tts_raw_trimmed_ms") or c.get("tts_duration_ms") or 0) > 0)
+        ],
+        key=lambda c: int(c.get("orig_start_ms") if c.get("orig_start_ms") is not None else c["start_ms"]),
+    )
     if not active:
         segs = build_timeline_segments(total_video_ms, [])
         return {
@@ -268,7 +271,8 @@ def solve_pacing(
                 slow_raw.append((seg_start, seg_end, v_speed))
 
     coalesced = _coalesce_slow_intervals(slow_raw, cfg.coalesce_gap_ms, cfg.min_video_speed)
-    segments = build_timeline_segments(max(total_video_ms, orig_ends[-1] if orig_ends else 0), coalesced)
+    bounded_end_ms = int(total_video_ms) if int(total_video_ms) > 0 else (orig_ends[-1] if orig_ends else 0)
+    segments = build_timeline_segments(bounded_end_ms, coalesced)
 
     # Pass 3: Compute final voice speeds on the rendered timeline + neighbor smoothing
     voice_speeds: List[float] = []

@@ -14,7 +14,9 @@ from backend.video_merge import merge_videos
 
 class MergeTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=Path('data/maintenance'))
+        maint_dir = Path(__file__).resolve().parents[1] / 'data' / 'maintenance'
+        maint_dir.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=maint_dir)
         self.root = Path(self.temp.name).resolve()
         self.patches = [patch.object(store, 'PROJECTS_DIR', self.root), patch.object(api, 'PROJECTS_DIR', self.root),
                         patch.object(main, 'PROJECTS_DIR', self.root), patch.object(store, 'ROOT', self.root/'workspace')]

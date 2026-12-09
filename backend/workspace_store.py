@@ -44,8 +44,18 @@ def read_json(p, default=None):
 def write_json(p, data):
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix('.' + uuid.uuid4().hex + '.tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    os.replace(tmp, p)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        for attempt in range(4):
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                time.sleep(0.03)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 def editorial(pid):
     p = project_dir(pid)
@@ -88,7 +98,8 @@ def legacy_grouped_episodes():
 def get_task(jid):
     if not re.fullmatch(r'[a-f0-9]{32}', jid):
         raise HTTPException(404, 'Không tìm thấy tác vụ')
-    j = read_json(ROOT / 'jobs' / (jid + '.json'))
+    with LOCK:
+        j = read_json(ROOT / 'jobs' / (jid + '.json'))
     if j is None:
         raise HTTPException(404, 'Không tìm thấy tác vụ')
     return j

@@ -58,7 +58,16 @@ def run(cmd, *, cancel_check=None, timeout=None, check=False, capture_output=Fal
         return result
     except BaseException:
         terminate_tree(proc)
-        proc.communicate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            pass
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
         raise
 
 

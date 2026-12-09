@@ -19,5 +19,10 @@ Bản nâng cấp lớn về **tốc độ xuất video**, **đồng bộ làm c
 - **Bộ cài đặt tự động tải Python (`Cai_Dat_Tat_Ca.bat`):**
   - Khi máy chưa có Python 3.13 x64, tự động tải và cài im lặng `Python 3.13.3 x64` (không cần quyền Admin), sau đó chạy tiếp toàn bộ quy trình tạo `venv`, cài thư viện và tải Kho Tri Thức.
 
+## Cập nhật 2026-12-09 (Ổn định hệ thống & Giao diện mới)
+- **Vá toàn diện 6 trụ cột kỹ thuật (`backend/`, `frontend/`, `desktop_app.py`, `tests/test_regression_v33.py`):** Khóa nguyên tử `project.json` + chặn Path Traversal/XSS, quản lý vòng đời job `run_project_job()`, hỗ trợ `Range 206` cho QtWebEngine & đồng bộ TTS/BGM/Pacing, cách ly hoàn toàn cookie/tab đa phiên, xuất MP4 nguyên tử (`.part.mp4` → `os.replace`), đạt 76/76 `unittest`.
+- **Cửa sổ Frameless Windows 11 & Nâng cấp UI/UX (`desktop_app.py`, `frontend/`):** Hợp nhất Titlebar + Tab Bar 38px với bo góc DWM Windows 11, kéo giãn 8 cạnh qua `QWebChannel`, 3 bậc nền tối đồng nhất, tối giản toàn bộ chữ, bỏ emoji & 4 ô logo màu ở track timeline, gấp cụm cấu hình dịch, nối lại chọn giọng nhanh & bộ đếm TTS.
+- **Đa ngôn ngữ giao diện (`frontend/i18n.js`):** Mặc định Tiếng Anh (`EN`), chuyển tức thì sang Tiếng Việt (`VI`) bằng cụm `EN | VI` góc phải thanh công đoạn.
+
 ## Cài trên Windows
 Chạy 1-click `Cai_Dat_Tat_Ca.bat` (tự cài Python 3.13.3 x64 nếu máy chưa có). Mã phiên bản tại `/api/health` là `3.3`.

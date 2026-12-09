@@ -141,8 +141,9 @@ def lock_keys_to_vault(
 
 def unlock_keys_from_vault(
     passphrase: str,
-    vault_path: Path = VAULT_FILE,
+    vault_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
+    vault_path = vault_path or VAULT_FILE
     if not vault_path.exists():
         raise FileNotFoundError("Chưa có file data/api_keys.vault trong phần mềm.")
     pwd = (passphrase or "").strip()
@@ -163,9 +164,6 @@ def unlock_keys_from_vault(
     plaintext = _keystream_xor(ciphertext, enc_key, nonce)
     data = json.loads(plaintext.decode("utf-8"))
     bili_cookie = (data.get("bilibili_cookie") or "").strip()
-    if bili_cookie:
-        BILIBILI_COOKIE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        BILIBILI_COOKIE_FILE.write_text(bili_cookie + "\n", encoding="utf-8")
 
     return {
         "gemini_api_keys": [k.strip() for k in (data.get("gemini_api_keys") or []) if k and k.strip()],
@@ -173,4 +171,5 @@ def unlock_keys_from_vault(
         "deepseek_api_keys": [k.strip() for k in (data.get("deepseek_api_keys") or []) if k and k.strip()],
         "deepseek_base_url": (data.get("deepseek_base_url") or "https://api.deepseek.com/v1").strip(),
         "deepseek_model": (data.get("deepseek_model") or "deepseek-flash").strip(),
+        "bilibili_cookie": bili_cookie,
     }

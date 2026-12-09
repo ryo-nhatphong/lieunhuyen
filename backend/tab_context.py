@@ -189,6 +189,18 @@ class AuthMap(MutableMapping):
     def copy(self): return self.mapping().copy()
 
 
+def all_active_jobs():
+    """Return active project jobs across all open tabs (for global GPU/VRAM contention checks)."""
+    out = []
+    with LOCK:
+        for tab in TABS.values():
+            if not tab.get('closed'):
+                for j in tab.get('jobs', {}).values():
+                    if j.get('active'):
+                        out.append(j)
+    return out
+
+
 def install(app):
     from fastapi import Request
     from fastapi.responses import JSONResponse
@@ -232,4 +244,7 @@ def install(app):
                 if job.get('tab_id') == tab_id and job['status'] in ('queued', 'running'):
                     store.update_task(job['id'], cancel=True,
                         **({'status': 'cancelled'} if job['status'] == 'queued' else {}))
+        tab_disk = DATA_DIR / 'workspace' / 'tabs' / tab_id
+        if tab_disk.exists():
+            shutil.rmtree(tab_disk, ignore_errors=True)
         return {'closed': True}

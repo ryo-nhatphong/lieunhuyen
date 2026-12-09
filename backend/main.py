@@ -8,8 +8,9 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import imageio_ffmpeg
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -94,12 +95,19 @@ SETTINGS_FILE = DATA_DIR / "settings.json"
 PROJECT_JOBS = tab_context.JobMap()
 
 
-def _start_job(project_id: str, task_type: str, title: str, total_items: int = 100) -> None:
+_JOB_CANCEL_TOKENS: Dict[tuple, Any] = {}
+
+
+def _job_token_key(project_id: str) -> tuple:
+    return (tab_context.current_id(), project_id)
+
+
+def _start_job(project_id: str, task_type: str, title: str, total_items: int = 100) -> Any:
     with tab_context.LOCK:
         existing = PROJECT_JOBS.get(project_id)
         if existing and existing.get("active"):
             raise HTTPException(409, "Dự án này đang có tác vụ. Hãy hủy hoặc chờ tác vụ kết thúc.")
-        PROJECT_JOBS[project_id] = {
+        owned_job = {
             "active": True,
             "task_type": task_type,
             "title": title,
@@ -114,49 +122,67 @@ def _start_job(project_id: str, task_type: str, title: str, total_items: int = 1
             "quota_reset_seconds": 0,
             "quota_message": "",
         }
+        PROJECT_JOBS[project_id] = owned_job
 
-    owned_job = PROJECT_JOBS[project_id]
-    cancellation.CHECK.set(lambda: bool(owned_job.get("cancel_requested")))
+    token = cancellation.CHECK.set(lambda: bool(owned_job.get("cancel_requested")))
+    _JOB_CANCEL_TOKENS[_job_token_key(project_id)] = token
+    return token
 
 
 def _update_job(project_id: str, completed: int, total: int, detail: str) -> None:
-    job = PROJECT_JOBS.get(project_id)
-    if not job:
-        return
-    if job.get("cancel_requested"):
-        raise cancellation.TaskCancelled("Tác vụ đã được dừng bởi workspace sở hữu")
-    tot = max(1, total)
-    comp = max(0, min(tot, completed))
-    pct = round((comp / tot) * 100.0, 1)
-    elapsed = max(0.2, time.time() - job["started_at"])
-    eta = int(round((elapsed / max(1, comp)) * (tot - comp))) if comp > 0 and comp < tot else 0
-    job.update(
-        {
-            "completed_items": comp,
-            "total_items": tot,
-            "percent": pct,
-            "detail": detail,
-            "eta_sec": eta,
-        }
-    )
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        if not job:
+            return
+        if job.get("cancel_requested"):
+            raise cancellation.TaskCancelled("Tác vụ đã được dừng bởi workspace sở hữu")
+        tot = max(1, total)
+        comp = max(0, min(tot, completed))
+        pct = round((comp / tot) * 100.0, 1)
+        elapsed = max(0.2, time.time() - job["started_at"])
+        eta = int(round((elapsed / max(1, comp)) * (tot - comp))) if comp > 0 and comp < tot else 0
+        job.update(
+            {
+                "completed_items": comp,
+                "total_items": tot,
+                "percent": pct,
+                "detail": detail,
+                "eta_sec": eta,
+            }
+        )
 
 
-def _finish_job(project_id: str, extra: Optional[Dict[str, Any]] = None) -> None:
-    job = PROJECT_JOBS.get(project_id)
-    if not job:
-        return
-    job["active"] = False
-    job["cancelled"] = bool(job.get("cancel_requested"))
-    job["status"] = "cancelled" if job["cancelled"] else "completed"
-    if job["cancelled"]: job["detail"] = "Đã hủy tác vụ."
-    job["percent"] = 100.0 if not job["cancelled"] and not (extra and extra.get("quota_paused")) else job.get("percent", 0.0)
-    if extra:
-        job.update(extra)
+def _finish_job(project_id: str, extra: Optional[Dict[str, Any]] = None, error: Optional[str] = None) -> None:
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        if job:
+            job["active"] = False
+            job["cancelled"] = bool(job.get("cancel_requested"))
+            if job["cancelled"]:
+                job["status"] = "cancelled"
+                job["detail"] = "Đã hủy tác vụ."
+            elif error is not None:
+                job["status"] = "failed"
+                job["error"] = str(error)
+                job["detail"] = f"Lỗi: {error}"
+            else:
+                job["status"] = "completed"
+                if not (extra and extra.get("quota_paused")):
+                    job["percent"] = 100.0
+            if extra:
+                job.update(extra)
+    token = _JOB_CANCEL_TOKENS.pop(_job_token_key(project_id), None)
+    if token is not None:
+        try:
+            cancellation.CHECK.reset(token)
+        except Exception:
+            pass
 
 
 def _is_job_cancelled(project_id: str) -> bool:
-    job = PROJECT_JOBS.get(project_id)
-    return bool(job and job.get("cancel_requested"))
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        return bool(job and job.get("cancel_requested"))
 
 
 def load_settings() -> Dict[str, Any]:
@@ -185,16 +211,44 @@ def save_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     return merged
 
 
+_PROJECT_LOCKS_GUARD = threading.Lock()
+_PROJECT_LOCKS: Dict[str, threading.RLock] = {}
+_PROJECT_SAVE_LOCK = threading.RLock()
+
+
+def _get_project_lock(project_id: str) -> threading.RLock:
+    key = f"{tab_context.current_id()}:{project_id}"
+    with _PROJECT_LOCKS_GUARD:
+        lock = _PROJECT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _PROJECT_LOCKS[key] = lock
+        return lock
+
+
+def _safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
+    if not rel_path or "\x00" in str(rel_path):
+        raise HTTPException(status_code=400, detail="Đường dẫn không hợp lệ")
+    base_resolved = base_dir.resolve()
+    candidate = (base_resolved / rel_path).resolve()
+    if not candidate.is_relative_to(base_resolved):
+        raise HTTPException(status_code=403, detail="Đường dẫn nằm ngoài thư mục dự án")
+    return candidate
+
+
+def _invalidate_pacing_plan(proj: Dict[str, Any]) -> None:
+    if proj.get("pacing_plan"):
+        proj["pacing_plan"] = {"enabled": False, "segments": [], "stale": True}
+
+
 def load_project(project_id: str) -> Dict[str, Any]:
-    proj_file = PROJECTS_DIR / project_id / "project.json"
-    if not proj_file.exists():
-        if project_id == "demo-cdrama-01":
-            return ensure_demo_project()
-        raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {project_id}")
-    return json.loads(proj_file.read_text(encoding="utf-8"))
-
-
-_PROJECT_SAVE_LOCK = threading.Lock()
+    with _get_project_lock(project_id):
+        proj_file = PROJECTS_DIR / project_id / "project.json"
+        if not proj_file.exists():
+            if project_id == "demo-cdrama-01":
+                return ensure_demo_project()
+            raise HTTPException(status_code=404, detail=f"Không tìm thấy dự án {project_id}")
+        return json.loads(proj_file.read_text(encoding="utf-8"))
 
 
 def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -204,11 +258,34 @@ def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     data["updated_at"] = int(time.time())
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     target = proj_dir / "project.json"
-    tmp_target = proj_dir / f"project.json.{threading.get_ident()}.tmp"
-    with _PROJECT_SAVE_LOCK:
-        tmp_target.write_text(payload, encoding="utf-8")
-        os.replace(tmp_target, target)
+    tmp_target = proj_dir / f"project.json.{uuid.uuid4().hex}.tmp"
+    with _get_project_lock(project_id):
+        try:
+            tmp_target.write_text(payload, encoding="utf-8")
+            for attempt in range(4):
+                try:
+                    os.replace(tmp_target, target)
+                    break
+                except PermissionError:
+                    if attempt == 3:
+                        raise
+                    time.sleep(0.03)
+        finally:
+            tmp_target.unlink(missing_ok=True)
     return data
+
+
+def mutate_project(project_id: str, mutator: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
+    """Read-modify-write project.json atomically under per-project lock."""
+    with _get_project_lock(project_id):
+        proj = load_project(project_id)
+        mutator(proj)
+        return save_project(project_id, proj)
+
+
+@app.get("/api/health")
+def health_check() -> Dict[str, Any]:
+    return {"ok": True, "app": "cineweave"}
 
 
 class SettingsPayload(BaseModel):
@@ -372,7 +449,7 @@ def pull_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[
         _finish_job("global_knowledge")
         return res
     except Exception as exc:
-        _finish_job("global_knowledge")
+        _finish_job("global_knowledge", error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi tải Kho Tri Thức: {exc}") from exc
 
 
@@ -387,7 +464,7 @@ def push_knowledge_pack(payload: Optional[KnowledgeSyncPayload] = None) -> Dict[
         _finish_job("global_knowledge")
         return res
     except Exception as exc:
-        _finish_job("global_knowledge")
+        _finish_job("global_knowledge", error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi đồng bộ Kho Tri Thức: {exc}") from exc
 
 
@@ -612,9 +689,14 @@ def lock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
 
 @app.post("/api/settings/vault/unlock")
 def unlock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
-    from backend.key_vault import get_vault_status, unlock_keys_from_vault
+    from backend.key_vault import BILIBILI_COOKIE_FILE, get_vault_status, unlock_keys_from_vault
     try:
         restored = unlock_keys_from_vault(payload.passphrase)
+        bili_cookie = (restored.pop("bilibili_cookie", "") or "").strip()
+        if bili_cookie:
+            cookie_dir = tab_context.storage_dir(BILIBILI_COOKIE_FILE.parent)
+            cookie_dir.mkdir(parents=True, exist_ok=True)
+            (cookie_dir / BILIBILI_COOKIE_FILE.name).write_text(bili_cookie + "\n", encoding="utf-8")
         saved = save_settings(restored)
         saved["vault"] = get_vault_status()
         return {"ok": True, "settings": saved}
@@ -667,12 +749,56 @@ def get_project(project_id: str) -> Dict[str, Any]:
     return load_project(project_id)
 
 
+_CLIENT_WRITABLE_PROJECT_FIELDS = {
+    "name",
+    "genre",
+    "style_profile",
+    "gemini_model",
+    "translation_mode",
+    "narration_mode",
+    "default_voice",
+    "auto_speed_fit",
+    "condense_for_dubbing",
+    "cues",
+    "glossary",
+    "blur_regions",
+    "subtitle_style",
+    "audio_settings",
+    "tracks_state",
+    "video_settings",
+    "pacing_plan",
+    "hardsub_detected",
+    "auto_context_bible",
+    "episode_markers",
+}
+
+
 @app.put("/api/projects/{project_id}")
 def update_project(project_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    existing = load_project(project_id)
-    existing.update(payload)
-    existing["id"] = project_id
-    return save_project(project_id, existing)
+    def _apply(existing: Dict[str, Any]) -> None:
+        old_cues_by_id = {c.get("id"): c for c in (existing.get("cues") or []) if isinstance(c, dict) and c.get("id")}
+        for k, v in payload.items():
+            if k not in _CLIENT_WRITABLE_PROJECT_FIELDS:
+                continue
+            if k == "cues" and isinstance(v, list):
+                sanitized_cues = []
+                for cue in v:
+                    if not isinstance(cue, dict):
+                        continue
+                    c_copy = dict(cue)
+                    prev = old_cues_by_id.get(c_copy.get("id"))
+                    if prev is not None:
+                        c_copy["tts_file"] = prev.get("tts_file") if c_copy.get("tts_file") is not None else None
+                    elif c_copy.get("tts_file"):
+                        # Reject arbitrary client-injected tts_file paths
+                        c_copy["tts_file"] = None
+                    sanitized_cues.append(c_copy)
+                existing["cues"] = sanitized_cues
+            else:
+                existing[k] = v
+        existing["id"] = project_id
+
+    return mutate_project(project_id, _apply)
 
 
 def _build_project_dict(
@@ -950,7 +1076,7 @@ def create_project_from_bilibili(payload: BilibiliImportPayload) -> Dict[str, An
         _finish_job(proj_id)
         return {"project": saved, "stt_source": stt_source, "cues_count": len(cues)}
     except Exception as exc:
-        _finish_job(proj_id)
+        _finish_job(proj_id, error=str(exc))
         shutil.rmtree(proj_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=f"Lỗi tải Bilibili: {exc}") from exc
 
@@ -1250,9 +1376,11 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                     except Exception as exc:
                         errors.append({"url": url, "error": str(exc)})
 
-        _finish_job(job_id)
         if not created and errors:
-            raise HTTPException(status_code=500, detail=f"Tải thất bại: {errors[0]['error']}")
+            err_msg = f"Tải thất bại: {errors[0]['error']}"
+            _finish_job(job_id, error=err_msg)
+            raise HTTPException(status_code=500, detail=err_msg)
+        _finish_job(job_id)
         created.sort(key=lambda r: r["project"].get("updated_at", 0))
         return {
             "projects": [r["project"] for r in created],
@@ -1260,14 +1388,16 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
             "errors": errors,
             "total_created": len(created),
         }
-    except HTTPException:
+    except HTTPException as exc:
+        _finish_job(job_id, error=str(exc.detail))
         raise
     except Exception as exc:
-        _finish_job(job_id)
+        _finish_job(job_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi tải video: {exc}") from exc
 
 
 _WEBM_BUILDING: set[str] = set()
+_WEBM_BUILD_LOCK = threading.Lock()
 
 
 def _is_h264_mp4(src_video: Path) -> bool:
@@ -1291,20 +1421,29 @@ def _is_h264_mp4(src_video: Path) -> bool:
         return False
 
 
-def _ensure_webm_preview_async(proj_dir: Path, src_video: Path, target_webm: Optional[Path] = None) -> None:
-    """Build a VP8/Vorbis WebM preview proxy in the background ONLY when source is not native H.264 MP4."""
-    if _is_h264_mp4(src_video):
+def _ensure_webm_preview_async(
+    proj_dir: Path,
+    src_video: Path,
+    target_webm: Optional[Path] = None,
+    force_webm: bool = False,
+) -> None:
+    """Build a VP8/Vorbis WebM preview proxy in the background (always when force_webm=True for QtWebEngine)."""
+    if not force_webm and _is_h264_mp4(src_video):
         return
     out_webm = target_webm or (proj_dir / "preview_proxy.webm")
     key = str(out_webm.resolve())
-    if key in _WEBM_BUILDING or (out_webm.exists() and out_webm.stat().st_size > 10000):
-        return
+    with _WEBM_BUILD_LOCK:
+        if key in _WEBM_BUILDING or (out_webm.exists() and out_webm.stat().st_size > 10000):
+            return
+        _WEBM_BUILDING.add(key)
 
     def _worker() -> None:
-        _WEBM_BUILDING.add(key)
-        tmp_webm = out_webm.with_suffix(".tmp.webm")
+        tmp_webm = out_webm.with_name(f"{out_webm.stem}.{uuid.uuid4().hex[:8]}.tmp.webm")
         try:
             ff = imageio_ffmpeg.get_ffmpeg_exe()
+            popen_kw: Dict[str, Any] = {"capture_output": True, "check": False}
+            if os.name == "nt":
+                popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
             subprocess.run(
                 [
                     ff,
@@ -1331,26 +1470,21 @@ def _ensure_webm_preview_async(proj_dir: Path, src_video: Path, target_webm: Opt
                     "2",
                     str(tmp_webm),
                 ],
-                capture_output=True,
-                check=False,
+                **popen_kw,
             )
             if tmp_webm.exists() and tmp_webm.stat().st_size > 10000:
-                tmp_webm.replace(out_webm)
+                os.replace(tmp_webm, out_webm)
         except Exception:
             pass
         finally:
-            _WEBM_BUILDING.discard(key)
+            tmp_webm.unlink(missing_ok=True)
+            with _WEBM_BUILD_LOCK:
+                _WEBM_BUILDING.discard(key)
 
     threading.Thread(target=_worker, daemon=True).start()
 
 
-@app.get("/api/projects/{project_id}/media/{filename:path}")
-def serve_project_media(project_id: str, filename: str, request: Request):
-    proj_dir = PROJECTS_DIR / project_id
-    file_path = proj_dir / filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Không tìm thấy file media")
-
+def _serve_video_or_qt_webm(proj_dir: Path, file_path: Path, request: Request, webm_proxy: Path):
     if request.query_params.get("download") == "1":
         return FileResponse(file_path, filename=file_path.name)
 
@@ -1358,22 +1492,27 @@ def serve_project_media(project_id: str, filename: str, request: Request):
     is_qt_desktop = "QtWebEngine" in ua or request.query_params.get("format") == "webm"
     ext = file_path.suffix.lower()
 
-    # Standalone QtWebEngine desktop window uses open-source VP8/VP9 WebM for video preview
-    # while FFmpeg rendering/exporting always uses the 100% original MP4 video on disk.
     if is_qt_desktop and ext in (".mp4", ".mkv", ".mov", ".avi", ".flv"):
-        if filename.startswith("exports/"):
-            webm_proxy = file_path.with_suffix(".preview.webm")
-        else:
-            webm_proxy = proj_dir / "preview_proxy.webm"
-
         if webm_proxy.exists() and webm_proxy.stat().st_size > 10000:
             return FileResponse(webm_proxy, media_type="video/webm")
 
-        # Start background proxy build and stream live WebM immediately so playback starts in <0.5s
-        _ensure_webm_preview_async(proj_dir, file_path, webm_proxy)
+        _ensure_webm_preview_async(proj_dir, file_path, webm_proxy, force_webm=True)
+        # If client requested a non-zero byte Range (seeking) while proxy is still building,
+        # return 503 Retry-After instead of an unseekable 200 OK live pipe.
+        range_hdr = (request.headers.get("range") or "").strip().lower()
+        if range_hdr and not range_hdr.startswith("bytes=0-"):
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Đang tạo bản xem trước hỗ trợ tua video, vui lòng thử lại sau giây lát."},
+                headers={"Retry-After": "1"},
+            )
+
         ff = imageio_ffmpeg.get_ffmpeg_exe()
 
         def _stream_live_webm():
+            popen_kw: Dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+            if os.name == "nt":
+                popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
             proc = subprocess.Popen(
                 [
                     ff,
@@ -1401,8 +1540,7 @@ def serve_project_media(project_id: str, filename: str, request: Request):
                     "webm",
                     "pipe:1",
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                **popen_kw,
             )
             try:
                 while True:
@@ -1411,11 +1549,56 @@ def serve_project_media(project_id: str, filename: str, request: Request):
                         break
                     yield chunk
             finally:
-                proc.kill()
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
 
-        return StreamingResponse(_stream_live_webm(), media_type="video/webm")
+        return StreamingResponse(
+            _stream_live_webm(),
+            media_type="video/webm",
+            headers={"Accept-Ranges": "none"},
+        )
 
     return FileResponse(file_path)
+
+
+@app.get("/api/projects/{project_id}/media/{filename:path}")
+def serve_project_media(project_id: str, filename: str, request: Request):
+    proj_dir = PROJECTS_DIR / project_id
+    file_path = _safe_resolve_under(proj_dir, filename)
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file media")
+
+    if filename.startswith("exports/"):
+        webm_proxy = file_path.with_suffix(".preview.webm")
+    else:
+        webm_proxy = proj_dir / "preview_proxy.webm"
+    return _serve_video_or_qt_webm(proj_dir, file_path, request, webm_proxy)
+
+
+@app.get("/api/projects/{project_id}/exports/{export_id}/media")
+def serve_project_export_media(project_id: str, export_id: str, request: Request):
+    proj = load_project(project_id)
+    record = next((e for e in (proj.get("exports") or []) if e.get("id") == export_id), None)
+    if not record:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản xuất")
+    saved_path = Path(record.get("saved_path") or "")
+    if not saved_path.is_file() or saved_path.suffix.lower() not in (".mp4", ".mkv", ".mov", ".webm"):
+        raise HTTPException(status_code=404, detail="File bản xuất không còn tồn tại trên đĩa")
+    proj_dir = PROJECTS_DIR / project_id
+    webm_proxy = proj_dir / "exports" / f"{export_id}.preview.webm"
+    webm_proxy.parent.mkdir(parents=True, exist_ok=True)
+    return _serve_video_or_qt_webm(proj_dir, saved_path, request, webm_proxy)
 
 
 @app.post("/api/dialog/save-video")
@@ -1484,10 +1667,10 @@ def choose_save_video_path(payload: SaveDialogPayload) -> Dict[str, Any]:
 
 @app.post("/api/dialog/open-folder")
 def open_file_in_explorer(payload: OpenFolderPayload) -> Dict[str, Any]:
-    target = Path(payload.path)
+    target = Path(payload.path).resolve()
     if target.exists():
         if target.is_file():
-            subprocess.Popen(f'explorer.exe /select,"{target}"')
+            subprocess.Popen(["explorer.exe", f"/select,{target}"])
         else:
             subprocess.Popen(["explorer.exe", str(target)])
         return {"ok": True}
@@ -1496,19 +1679,21 @@ def open_file_in_explorer(payload: OpenFolderPayload) -> Dict[str, Any]:
 
 @app.get("/api/projects/{project_id}/progress")
 def get_project_progress(project_id: str) -> Dict[str, Any]:
-    job = PROJECT_JOBS.get(project_id)
-    if not job:
-        return {"active": False, "percent": 0.0, "detail": ""}
-    return job
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        if not job:
+            return {"active": False, "percent": 0.0, "detail": ""}
+        return dict(job)
 
 
 @app.post("/api/projects/{project_id}/cancel-job")
 def cancel_project_job(project_id: str) -> Dict[str, Any]:
-    job = PROJECT_JOBS.get(project_id)
-    if job:
-        job["cancel_requested"] = True
-        job["status"] = "cancelling"
-        job["detail"] = "⏹ Đang tạm dừng và lưu Checkpoint..."
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        if job:
+            job["cancel_requested"] = True
+            job["status"] = "cancelling"
+            job["detail"] = "⏹ Đang tạm dừng và lưu Checkpoint..."
     return {"ok": True}
 
 
@@ -1560,10 +1745,13 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
                 "message": "Đã trích xuất .SRT từ lời thoại mẫu (4 câu thoại tiếng Trung).",
             }
 
-        proj["cues"] = cues
-        if res.get("detected_hardsub"):
-            _apply_hardsub_detection_to_project(proj, res["detected_hardsub"], force=False)
-        save_project(project_id, proj)
+        def _apply_stt(fresh: Dict[str, Any]) -> None:
+            fresh["cues"] = cues
+            _invalidate_pacing_plan(fresh)
+            if res.get("detected_hardsub"):
+                _apply_hardsub_detection_to_project(fresh, res["detected_hardsub"], force=False)
+
+        proj = mutate_project(project_id, _apply_stt)
 
         _finish_job(project_id)
         return {
@@ -1572,7 +1760,7 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
             "message": f"Đã tách nhanh {len(cues)} câu phụ đề (.SRT) bằng CapCut STT!",
         }
     except Exception as exc:
-        _finish_job(project_id)
+        _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi tách phụ đề CapCut STT: {exc}") from exc
 
 
@@ -1584,28 +1772,15 @@ async def import_srt_file(
 ) -> Dict[str, Any]:
     proj = load_project(project_id)
     raw_bytes = await file.read()
-    trash_temp = Path("F:/Trash/Temp")
-    tmp_srt = PROJECTS_DIR / project_id / "_imported.srt"
-    if trash_temp.exists() or Path("F:/Trash").exists():
-        try:
-            trash_temp.mkdir(parents=True, exist_ok=True)
-            cand = trash_temp / f"imported_{project_id}_{int(time.time()*1000)}.srt"
-            cand.write_bytes(raw_bytes)
-            tmp_srt = cand
-        except OSError:
-            tmp_srt.write_bytes(raw_bytes)
-    else:
-        tmp_srt.write_bytes(raw_bytes)
+    tmp_srt = PROJECTS_DIR / project_id / f"_imported_{uuid.uuid4().hex[:8]}.srt"
+    tmp_srt.parent.mkdir(parents=True, exist_ok=True)
+    tmp_srt.write_bytes(raw_bytes)
     try:
         sub_res = SubtitleResult.from_srt(tmp_srt)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"File SRT không hợp lệ: {exc}") from exc
     finally:
-        if tmp_srt.exists():
-            try:
-                tmp_srt.unlink()
-            except Exception:
-                pass
+        tmp_srt.unlink(missing_ok=True)
 
     cues = []
     for idx, u in enumerate(sub_res.utterances, 1):
@@ -1626,8 +1801,12 @@ async def import_srt_file(
                 "volume": 1.0,
             }
         )
-    proj["cues"] = cues
-    save_project(project_id, proj)
+
+    def _apply_import(fresh: Dict[str, Any]) -> None:
+        fresh["cues"] = cues
+        _invalidate_pacing_plan(fresh)
+
+    proj = mutate_project(project_id, _apply_import)
     return {"project": proj, "imported_count": len(cues)}
 
 
@@ -1668,8 +1847,12 @@ def import_srt_from_path(project_id: str, payload: ImportSRTPathPayload) -> Dict
                 "volume": 1.0,
             }
         )
-    proj["cues"] = cues
-    save_project(project_id, proj)
+
+    def _apply_import_path(fresh: Dict[str, Any]) -> None:
+        fresh["cues"] = cues
+        _invalidate_pacing_plan(fresh)
+
+    proj = mutate_project(project_id, _apply_import_path)
     return {"project": proj, "imported_count": len(cues)}
 
 
@@ -1721,11 +1904,13 @@ def extract_characters_endpoint(project_id: str, payload: ExtractCharsPayload) -
             genre=payload.genre or proj.get("genre", "tien_hiep"),
             existing_glossary=proj.get("glossary") or [],
         )
-        proj["glossary"] = res["glossary"]
-        proj["cues"] = res["cues"]
-        proj["genre"] = payload.genre
-        proj["gemini_model"] = payload.model
-        save_project(project_id, proj)
+        def _apply_chars(fresh: Dict[str, Any]) -> None:
+            fresh["glossary"] = res["glossary"]
+            fresh["cues"] = res["cues"]
+            fresh["genre"] = payload.genre
+            fresh["gemini_model"] = payload.model
+
+        proj = mutate_project(project_id, _apply_chars)
         _finish_job(project_id)
         return {
             "project": proj,
@@ -1733,7 +1918,7 @@ def extract_characters_endpoint(project_id: str, payload: ExtractCharsPayload) -
             "warning": res.get("warning"),
         }
     except Exception as exc:
-        _finish_job(project_id)
+        _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
@@ -1795,13 +1980,17 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             now_ts = time.time()
             if force or (now_ts - last_ckpt_ts[0] >= 25.0):
                 last_ckpt_ts[0] = now_ts
-                save_project(project_id, proj)
+                mutate_project(project_id, lambda fresh: fresh.__setitem__("cues", updated_cues))
 
         def _bible_save(bible_dict: Dict[str, Any], bucket: str) -> None:
             proj["auto_context_bible"] = bible_dict
             if bucket:
                 proj["style_profile"] = bucket
-            save_project(project_id, proj)
+            def _apply_bible(fresh: Dict[str, Any]) -> None:
+                fresh["auto_context_bible"] = bible_dict
+                if bucket:
+                    fresh["style_profile"] = bucket
+            mutate_project(project_id, _apply_bible)
 
         scope = film_scope(proj)
         existing = {r['zh'] for r in knowledge_tm.name_rules(scope) if r['locked']}
@@ -1832,18 +2021,21 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             deepseek_model=ds_model,
         )
         invalidate_changed_voices(trans_res["cues"])
-        proj["cues"] = trans_res["cues"]
-        if trans_res.get("glossary") is not None:
-            proj["glossary"] = trans_res["glossary"]
-        proj["genre"] = payload.genre
-        if trans_res.get("style_profile"):
-            proj["style_profile"] = trans_res["style_profile"]
-        if trans_res.get("auto_context_bible"):
-            proj["auto_context_bible"] = trans_res["auto_context_bible"]
-        proj["gemini_model"] = payload.model
-        proj["translation_mode"] = payload.mode
-        proj["condense_for_dubbing"] = payload.condense_for_dubbing
-        save_project(project_id, proj)
+
+        def _apply_trans(fresh: Dict[str, Any]) -> None:
+            fresh["cues"] = trans_res["cues"]
+            if trans_res.get("glossary") is not None:
+                fresh["glossary"] = trans_res["glossary"]
+            fresh["genre"] = payload.genre
+            if trans_res.get("style_profile"):
+                fresh["style_profile"] = trans_res["style_profile"]
+            if trans_res.get("auto_context_bible"):
+                fresh["auto_context_bible"] = trans_res["auto_context_bible"]
+            fresh["gemini_model"] = payload.model
+            fresh["translation_mode"] = payload.mode
+            fresh["condense_for_dubbing"] = payload.condense_for_dubbing
+
+        proj = mutate_project(project_id, _apply_trans)
 
         quota_paused = bool(trans_res.get("quota_paused"))
         quota_reset_seconds = int(trans_res.get("quota_reset_seconds") or 0)
@@ -1875,7 +2067,7 @@ def translate_project_cues(project_id: str, payload: TranslatePayload) -> Dict[s
             "total_cues": trans_res.get("total_cues"),
         }
     except Exception as exc:
-        _finish_job(project_id)
+        _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi dịch thuật Gemini: {exc}") from exc
 
 
@@ -1921,20 +2113,34 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             hard_limit_slot=False,
         )
         old_file = target_cue.get("tts_file")
-        if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+        if old_file and old_file != rel_file:
             try:
-                (proj_dir / old_file).unlink()
+                old_p = _safe_resolve_under(proj_dir, old_file)
+                if old_p.is_file():
+                    old_p.unlink()
             except Exception:
                 pass
-        target_cue["tts_file"] = rel_file
-        target_cue["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
-        target_cue["tts_duration_ms"] = res["duration_ms"]
-        target_cue["tts_baked_duration_ms"] = res["duration_ms"]
-        target_cue["tts_speed"] = res["applied_speed"]
-        target_cue["tts_baked_speed"] = res["applied_speed"]
-        target_cue["tts_playback_rate"] = 1.0
-        save_project(project_id, proj)
-        return {"project": proj, "cue": target_cue, "tts_info": res}
+        cue_patch = {
+            "translated_text": target_cue.get("translated_text"),
+            "voice_type": voice,
+            "tts_file": rel_file,
+            "tts_audio_url": f"/api/projects/{project_id}/media/{rel_file}",
+            "tts_duration_ms": res["duration_ms"],
+            "tts_baked_duration_ms": res["duration_ms"],
+            "tts_speed": res["applied_speed"],
+            "tts_baked_speed": res["applied_speed"],
+            "tts_playback_rate": 1.0,
+        }
+        updated_cue_ref: List[Dict[str, Any]] = []
+
+        def _apply_single_tts(fresh: Dict[str, Any]) -> None:
+            fc = next((x for x in (fresh.get("cues") or []) if x.get("id") == payload.cue_id), None)
+            if fc is not None:
+                fc.update(cue_patch)
+                updated_cue_ref.append(fc)
+
+        proj = mutate_project(project_id, _apply_single_tts)
+        return {"project": proj, "cue": updated_cue_ref[0] if updated_cue_ref else target_cue, "tts_info": res}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Lỗi tạo giọng CapCut TTS: {exc}") from exc
 
@@ -2056,33 +2262,38 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             )
             cancellation.check_cancelled()
             old_file = c.get("tts_file")
-            if old_file and old_file != rel_file and (proj_dir / old_file).exists():
+            if old_file and old_file != rel_file:
                 try:
-                    (proj_dir / old_file).unlink()
+                    old_p = _safe_resolve_under(proj_dir, old_file)
+                    if old_p.is_file():
+                        old_p.unlink()
                 except Exception:
                     pass
-            if c.get("orig_start_ms") is None:
-                c["orig_start_ms"] = int(c["start_ms"])
-            if c.get("orig_end_ms") is None:
-                c["orig_end_ms"] = int(c["end_ms"])
-            c["tts_file"] = rel_file
-            c["tts_audio_url"] = f"/api/projects/{project_id}/media/{rel_file}"
-            c["tts_duration_ms"] = res["duration_ms"]
-            c["tts_raw_trimmed_ms"] = res["duration_ms"] if use_global_pacing else res.get("raw_duration_ms", res["duration_ms"])
-            c["tts_baked_duration_ms"] = res["duration_ms"]
-            c["tts_speed"] = res["applied_speed"]
-            c["tts_baked_speed"] = res["applied_speed"]
-            c["tts_playback_rate"] = 1.0
             engine = res.get("engine", "capcut-tts-api")
-            c["tts_engine"] = engine
-            return ("fallback" if "edge-tts" in str(engine) else "ok")
+            patch: Dict[str, Any] = {
+                "tts_file": rel_file,
+                "tts_audio_url": f"/api/projects/{project_id}/media/{rel_file}",
+                "tts_duration_ms": res["duration_ms"],
+                "tts_raw_trimmed_ms": res["duration_ms"] if use_global_pacing else res.get("raw_duration_ms", res["duration_ms"]),
+                "tts_baked_duration_ms": res["duration_ms"],
+                "tts_speed": res["applied_speed"],
+                "tts_baked_speed": res["applied_speed"],
+                "tts_playback_rate": 1.0,
+                "tts_engine": engine,
+            }
+            if c.get("orig_start_ms") is None:
+                patch["orig_start_ms"] = int(c["start_ms"])
+            if c.get("orig_end_ms") is None:
+                patch["orig_end_ms"] = int(c["end_ms"])
+            status = "fallback" if "edge-tts" in str(engine) else "ok"
+            return (status, c, patch)
         except cancellation.TaskCancelled:
             out_path.unlink(missing_ok=True)
-            return "cancelled"
+            return ("cancelled", c, None)
         except Exception as err:
             import logging
             logging.error(f"[TTS Error] Không thể tạo audio cho câu #{c.get('index')}: {err}")
-            return "failed"
+            return ("failed", c, None)
 
     generated_count = 0
     failed_count = 0
@@ -2107,7 +2318,9 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                         if not done_futs:
                             continue
                         for fut in done_futs:
-                            status = fut.result()
+                            status, cue_ref, cue_patch = fut.result()
+                            if cue_patch:
+                                cue_ref.update(cue_patch)
                             done_count += 1
                             if status == "ok":
                                 generated_count += 1
@@ -2273,7 +2486,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         _finish_job(project_id)
         return {"project": proj, "cancelled": True, "generated_count": generated_count}
     except Exception as exc:
-        _finish_job(project_id)
+        _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Lỗi tạo TTS hàng loạt: {exc}") from exc
 
 
@@ -2416,12 +2629,18 @@ def fix_tts_overlaps_endpoint(project_id: str) -> Dict[str, Any]:
     try:
         _update_job(project_id, 30, 100, "Đang kiểm tra độ dài và căn chỉnh tốc độ từng câu...")
         fixed_count = _fix_tts_overlaps_inplace(project_id, proj)
-        save_project(project_id, proj)
+
+        def _apply_overlaps(fresh: Dict[str, Any]) -> None:
+            fresh["cues"] = proj.get("cues") or []
+            if "pacing_plan" in proj:
+                fresh["pacing_plan"] = proj["pacing_plan"]
+
+        proj = mutate_project(project_id, _apply_overlaps)
         _update_job(project_id, 100, 100, f"Đã xử lý xong {fixed_count} câu bị tràn.")
         _finish_job(project_id)
         return {"project": proj, "fixed_count": fixed_count}
-    except Exception:
-        _finish_job(project_id)
+    except Exception as exc:
+        _finish_job(project_id, error=str(exc))
         raise
 
 
@@ -2451,12 +2670,12 @@ def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
             c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
             for orphan_rel in (c1.get("tts_file"), c2.get("tts_file")):
                 if orphan_rel:
-                    orphan_p = PROJECTS_DIR / project_id / orphan_rel
-                    if orphan_p.exists():
-                        try:
+                    try:
+                        orphan_p = _safe_resolve_under(PROJECTS_DIR / project_id, orphan_rel)
+                        if orphan_p.is_file():
                             orphan_p.unlink()
-                        except Exception:
-                            pass
+                    except Exception:
+                        pass
             c1["tts_file"] = None
             c1["tts_audio_url"] = None
             c1["tts_duration_ms"] = 0
@@ -2471,8 +2690,13 @@ def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
             
     for idx, c in enumerate(cues, 1):
         c["index"] = idx
-        
-    save_project(project_id, proj)
+
+    def _apply_merge(fresh: Dict[str, Any]) -> None:
+        fresh["cues"] = cues
+        if merged_count > 0:
+            _invalidate_pacing_plan(fresh)
+
+    proj = mutate_project(project_id, _apply_merge)
     return {"project": proj, "merged_count": merged_count}
 
 
@@ -2494,11 +2718,12 @@ def detect_project_hardsub(project_id: str, apply: bool = True) -> Dict[str, Any
             cues=project.get("cues") or [],
         )
         _update_job(project_id, 90, 100, "Đang căn đồng bộ khung Blur và vị trí phụ đề...")
-    finally:
         _finish_job(project_id)
+    except Exception as exc:
+        _finish_job(project_id, error=str(exc))
+        raise
     if res.get("detected") and apply:
-        _apply_hardsub_detection_to_project(project, res, force=True)
-        save_project(project_id, project)
+        mutate_project(project_id, lambda fresh: _apply_hardsub_detection_to_project(fresh, res, force=True))
         res["applied"] = True
     else:
         res["applied"] = False
@@ -2553,27 +2778,31 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
         )
+        export_id = f"exp-{stamp}"
         export_record = {
-            "id": f"exp-{stamp}",
+            "id": export_id,
             "filename": Path(res["output_path"]).name,
-            "url": f"/api/projects/{project_id}/media/{export_rel}",
+            "url": f"/api/projects/{project_id}/exports/{export_id}/media",
             "saved_path": res["output_path"],
             "size_mb": round(res["size_bytes"] / (1024 * 1024), 2),
             "duration_sec": res["duration_sec"],
             "created_at": stamp,
             "kind": kind_label,
         }
-        exports = proj.get("exports") or []
-        exports.insert(0, export_record)
-        proj["exports"] = exports[:20]
-        save_project(project_id, proj)
+
+        def _append_export(fresh: Dict[str, Any]) -> None:
+            exports = fresh.get("exports") or []
+            exports.insert(0, export_record)
+            fresh["exports"] = exports[:20]
+
+        fresh_proj = mutate_project(project_id, _append_export)
         _finish_job(project_id)
-        return {"project": proj, "export": export_record, "pacing_warning": res.get("pacing_warning")}
+        return {"project": fresh_proj, "export": export_record, "pacing_warning": res.get("pacing_warning")}
     except cancellation.TaskCancelled:
         _finish_job(project_id)
-        return {"project": proj, "cancelled": True}
+        return {"project": load_project(project_id), "cancelled": True}
     except Exception as exc:
-        _finish_job(project_id)
+        _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

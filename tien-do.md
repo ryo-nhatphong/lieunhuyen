@@ -3,8 +3,8 @@
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
 > **Phiên bản hiện tại:** `v3.3`
-> **Cập nhật lần cuối:** 2026-12-08
-> **Trạng thái:** Hoàn tất bản v3.3 (Global Pacing & Làm chậm cục bộ giữ cao độ, Render GPU đa hãng NVENC/QSV/AMF + Song song theo chương + Video/Chapter Cache, Bộ cài tự tải Python 3.13 x64, Sửa lỗi TTS đọc chữ "Vi" thành "sáu").
+> **Cập nhật lần cuối:** 2026-12-09
+> **Trạng thái:** Hoàn tất bản v3.3 (vá toàn diện 50+ lỗi/xung đột backend-frontend, cửa sổ Frameless Windows 11 gộp thanh Tab, tối giản UI/UX + đa ngôn ngữ EN mặc định / VI).
 
 ---
 
@@ -29,6 +29,11 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.3 — Cập nhật 2026-12-09 (Ổn định hệ thống & Giao diện mới):**
+  - **Vá toàn diện 6 trụ cột kỹ thuật (`backend/`, `frontend/`, `desktop_app.py`, `tests/test_regression_v33.py`):** Khóa nguyên tử `project.json` + chặn Path Traversal/XSS, quản lý vòng đời job `run_project_job()`, hỗ trợ `Range 206` cho QtWebEngine & đồng bộ TTS/BGM/Pacing, cách ly hoàn toàn cookie/tab đa phiên, xuất MP4 nguyên tử (`.part.mp4` → `os.replace`) và pass 76/76 `unittest`.
+  - **Cửa sổ Frameless Windows 11 & Nâng cấp UI/UX (`desktop_app.py`, `tabs.*`, `tokens.css`, `styles.css`, `workspace.*`):** Hợp nhất Titlebar + Tab Bar 38px với bo góc DWM Windows 11, kéo giãn 8 cạnh (`QWebChannel`), 3 bậc nền tối đồng nhất, bỏ toàn bộ emoji và 4 ô logo màu ở track timeline, gấp cụm cấu hình dịch, nối lại chọn giọng nhanh & bộ đếm TTS.
+  - **Đa ngôn ngữ giao diện (`frontend/i18n.js`):** Mặc định Tiếng Anh (`EN`), chuyển tức thì sang Tiếng Việt (`VI`) tại cụm `EN | VI` góc phải thanh công đoạn, đồng bộ toàn bộ 4 màn hình.
 
 - **Phiên bản v3.3 (2026-12-08):**
   - **Tối ưu Render Engine (`render_service.py`, `video_merge.py`):** Dò GPU phần cứng thực tế theo thứ tự `NVENC → Intel QSV → AMD AMF → CPU`, bật `-spatial-aq 1` cho NVENC, đổi `boxblur` → `avgblur` có `enable='between(t,...)'`, bổ sung **Smart Video Cache (Audio-Only Re-mux)** tái sử dụng video khi chỉ chỉnh âm thanh, **Parallel Chapter Render (2–3 worker + Semaphore đa tab)** và **Chapter Cache** theo từng chương cho phim dài.

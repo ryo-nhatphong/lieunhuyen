@@ -10,6 +10,7 @@ import subprocess
 import textwrap
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
@@ -172,15 +173,26 @@ WINDOWS_FONT_CANDIDATES: Dict[str, List[str]] = {
 _FONT_CACHE: Dict[Tuple[str, int], Any] = {}
 
 
+def _ass_filter_arg(ass_filename: str) -> str:
+    has_custom_fonts = FONTS_DIR.exists() and (any(FONTS_DIR.glob("*.ttf")) or any(FONTS_DIR.glob("*.otf")))
+    if has_custom_fonts:
+        fdir = FONTS_DIR.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
+        return f"ass={ass_filename}:fontsdir='{fdir}'"
+    return f"ass={ass_filename}"
+
+
 def resolve_font(font_family: str, size: int) -> ImageFont.FreeTypeFont:
     cache_key = (font_family or "Segoe UI", int(size))
     cached = _FONT_CACHE.get(cache_key)
     if cached is not None:
         return cached
-    custom_candidates = list(FONTS_DIR.glob(f"*{font_family}*.ttf")) + list(FONTS_DIR.glob("*.ttf"))
-    paths = [str(p) for p in custom_candidates] + WINDOWS_FONT_CANDIDATES.get(
-        font_family, WINDOWS_FONT_CANDIDATES["Segoe UI"]
+    fam = (font_family or "Segoe UI").strip()
+    matched_custom = list(FONTS_DIR.glob(f"*{fam}*.ttf")) + list(FONTS_DIR.glob(f"*{fam}*.otf")) if FONTS_DIR.exists() else []
+    paths = [str(p) for p in matched_custom] + WINDOWS_FONT_CANDIDATES.get(
+        fam, WINDOWS_FONT_CANDIDATES["Segoe UI"]
     )
+    if FONTS_DIR.exists():
+        paths += [str(p) for p in FONTS_DIR.glob("*.ttf") if str(p) not in paths]
     for p in paths:
         if Path(p).exists():
             try:
@@ -701,16 +713,18 @@ def _run_ffmpeg_with_progress(
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> None:
     full_cmd = [cmd[0], "-nostdin", "-progress", "pipe:1", "-nostats", *cmd[1:]]
-    proc = subprocess.Popen(
-        full_cmd,
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    popen_kw: Dict[str, Any] = {
+        "cwd": str(cwd),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+    proc = subprocess.Popen(full_cmd, **popen_kw)
     stderr_chunks: List[str] = []
 
     def _drain_stderr() -> None:
@@ -863,34 +877,39 @@ def _build_paced_orig_audio_pcm(
     total_render_sec: float,
     temp_dir: Path,
     sample_rate: int = 24000,
+    clip_start_s: float = 0.0,
+    clip_end_s: Optional[float] = None,
 ) -> Optional[Path]:
     """
     Build sample-accurate, pitch-preserving paced original audio as 24kHz mono PCM.
-    Normal 1.0x segments are sliced directly from memmap; slow segments use FFmpeg atempo
-    with 6ms boundary crossfades to eliminate clicks/pops.
+    Preserves exact segment sample count (zero cumulative drift) with 3ms edge de-clicking.
     """
     raw_pcm = temp_dir / "orig_raw_s16.pcm"
     paced_pcm = temp_dir / "orig_paced_s16.pcm"
-    dec = cancellation.run(
-        [
-            FFMPEG_EXE, "-y", "-nostdin", "-i", str(video_path),
-            "-vn", "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", str(raw_pcm),
-        ],
-        capture_output=True,
-        timeout=300,
-    )
+    dec_cmd = [FFMPEG_EXE, "-y", "-nostdin"]
+    base_orig_ms = int(round(max(0.0, clip_start_s) * 1000))
+    if clip_start_s > 0:
+        dec_cmd.extend(["-ss", f"{clip_start_s:.3f}"])
+    if clip_end_s is not None and clip_end_s > clip_start_s:
+        dec_cmd.extend(["-t", f"{(clip_end_s - clip_start_s) + 0.5:.3f}"])
+    dec_cmd.extend([
+        "-i", str(video_path),
+        "-vn", "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", str(raw_pcm),
+    ])
+    dec = cancellation.run(dec_cmd, capture_output=True, timeout=300)
     if dec.returncode != 0 or not raw_pcm.exists() or raw_pcm.stat().st_size == 0:
         return None
-    fade_max = int(round(0.006 * sample_rate))  # 6ms crossfade at segment boundaries
+    edge_fade = int(round(0.003 * sample_rate))  # 3ms micro-fade without dropping samples
     try:
         src = np.memmap(raw_pcm, dtype=np.int16, mode="r")
         n_src = src.size
-        prev_tail: Optional[np.ndarray] = None
         with paced_pcm.open("wb") as out_f:
-            for seg in segments:
+            for idx_seg, seg in enumerate(segments):
                 cancellation.check_cancelled()
-                os_idx = max(0, min(n_src, int(round((int(seg["orig_start_ms"]) / 1000.0) * sample_rate))))
-                oe_idx = max(os_idx, min(n_src, int(round((int(seg["orig_end_ms"]) / 1000.0) * sample_rate))))
+                rel_os_ms = max(0, int(seg["orig_start_ms"]) - base_orig_ms)
+                rel_oe_ms = max(rel_os_ms, int(seg["orig_end_ms"]) - base_orig_ms)
+                os_idx = max(0, min(n_src, int(round((rel_os_ms / 1000.0) * sample_rate))))
+                oe_idx = max(os_idx, min(n_src, int(round((rel_oe_ms / 1000.0) * sample_rate))))
                 r_len = max(0, int(round(((int(seg["render_end_ms"]) - int(seg["render_start_ms"])) / 1000.0) * sample_rate)))
                 if r_len == 0:
                     continue
@@ -908,27 +927,14 @@ def _build_paced_orig_audio_pcm(
                     else:
                         seg_arr = _stretch_pcm_pitch_preserving(sl, spd, r_len, sample_rate)
 
-                if prev_tail is not None and fade_max > 0 and seg_arr.size > 0:
-                    fn = min(fade_max, prev_tail.size, seg_arr.size)
-                    if fn > 1:
-                        w = np.linspace(0.0, 1.0, fn, dtype=np.float32)
-                        blended = prev_tail[-fn:].astype(np.float32) * (1.0 - w) + seg_arr[:fn].astype(np.float32) * w
-                        out_f.write(prev_tail[:-fn].tobytes())
-                        out_f.write(np.clip(blended, -32768, 32767).astype(np.int16).tobytes())
-                        seg_arr = seg_arr[fn:]
-                    else:
-                        out_f.write(prev_tail.tobytes())
-                elif prev_tail is not None:
-                    out_f.write(prev_tail.tobytes())
+                if edge_fade > 1 and seg_arr.size > edge_fade * 2:
+                    ramp = np.linspace(0.0, 1.0, edge_fade, dtype=np.float32)
+                    if idx_seg > 0:
+                        seg_arr[:edge_fade] = np.clip(seg_arr[:edge_fade].astype(np.float32) * ramp, -32768, 32767).astype(np.int16)
+                    if idx_seg < len(segments) - 1:
+                        seg_arr[-edge_fade:] = np.clip(seg_arr[-edge_fade:].astype(np.float32) * (1.0 - ramp), -32768, 32767).astype(np.int16)
 
-                if seg_arr.size > fade_max and fade_max > 0:
-                    out_f.write(seg_arr[:-fade_max].tobytes())
-                    prev_tail = seg_arr[-fade_max:].copy()
-                else:
-                    prev_tail = seg_arr.copy()
-
-            if prev_tail is not None and prev_tail.size > 0:
-                out_f.write(prev_tail.tobytes())
+                out_f.write(seg_arr.tobytes())
 
         if getattr(src, "_mmap", None) is not None:
             src._mmap.close()
@@ -1146,6 +1152,7 @@ def _compute_video_signature(
     show_subs: bool,
     sub_style: Dict[str, Any],
     render_cues: List[Dict[str, Any]],
+    encoder: str = "",
 ) -> str:
     """Hash only video-affecting inputs so audio-only tweaks can reuse the encoded video stream."""
     st = video_path.stat()
@@ -1160,12 +1167,13 @@ def _compute_video_signature(
         for c in (render_cues if show_subs else [])
     ]
     payload = {
-        "v": 1,
+        "v": 2,
         "src_name": video_path.name,
         "src_size": st.st_size,
         "src_mtime_ns": st.st_mtime_ns,
         "clip": [round(clip_start_s, 3), round(clip_end_s, 3)],
         "quality_mode": quality_mode,
+        "encoder": encoder,
         "pacing": pacing_segments if use_pacing_slowdown else [],
         "color": {
             "b": round(float(vid_settings.get("brightness", 1.0)), 3),
@@ -1215,6 +1223,7 @@ def _try_audio_only_remux(
     total_dur_sec: float,
     progress_callback: Optional[Callable[[int, int, str], None]],
     cancel_check: Optional[Callable[[], bool]],
+    clip_start_s: float = 0.0,
 ) -> bool:
     """If an identical rendered video stream already exists on disk, remux with new audio via -c:v copy."""
     meta_path = project_dir / _VIDEO_CACHE_META_REL
@@ -1236,9 +1245,11 @@ def _try_audio_only_remux(
     remux_tmp = temp_dir / "audio_remux.mp4"
     remux_cmd = [FFMPEG_EXE, "-y", "-nostdin", "-i", str(cached_mp4)]
     if has_mixed_audio:
-        remux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy"])
+        remux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy", "-shortest"])
     else:
-        remux_cmd.extend(["-i", str(video_path), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac"])
+        if clip_start_s > 0:
+            remux_cmd.extend(["-ss", f"{clip_start_s:.3f}"])
+        remux_cmd.extend(["-t", f"{total_dur_sec:.3f}", "-i", str(video_path), "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-shortest"])
     remux_cmd.extend(["-movflags", "+faststart", str(remux_tmp)])
     try:
         _run_ffmpeg_with_progress(
@@ -1485,7 +1496,11 @@ def _render_chapters_parallel(
             nxt = f"[v_bl_{b_idx}]"
             en_expr = f"enable='between(t,{b['start_s']:.2f},{b['end_s']:.2f})'"
             if mode == "delogo":
-                ch_filters.append(f"{cur_v}delogo=x={max(2,bx)}:y={max(2,by)}:w={max(4,bw)}:h={max(4,bh)}:show=0:{en_expr}{nxt}")
+                dbx = max(2, min(vw - 6, bx))
+                dby = max(2, min(vh - 6, by))
+                dbw = max(4, min(vw - 2 - dbx, bw))
+                dbh = max(4, min(vh - 2 - dby, bh))
+                ch_filters.append(f"{cur_v}delogo=x={dbx}:y={dby}:w={dbw}:h={dbh}:show=0:{en_expr}{nxt}")
             elif mode == "dark_bar":
                 ch_filters.append(f"{cur_v}drawbox=x={bx}:y={by}:w={bw}:h={bh}:color=black@0.72:t=fill:{en_expr}{nxt}")
             else:
@@ -1500,7 +1515,7 @@ def _render_chapters_parallel(
         if job["cues"]:
             ch_ass = temp_dir / f"sub_{idx:04d}.ass"
             write_ass_subtitles_for_long_video(ch_ass, job["cues"], sub_style, vw, vh, offset_ms=job["render_start_ms"])
-            ch_filters.append(f"{cur_v}ass={ch_ass.name}[v_sub]")
+            ch_filters.append(f"{cur_v}{_ass_filter_arg(ch_ass.name)}[v_sub]")
             cur_v = "[v_sub]"
 
         if vw % 2 != 0 or vh % 2 != 0:
@@ -1583,13 +1598,18 @@ def _render_chapters_parallel(
             else:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     fut_map = {pool.submit(_run_one_chapter, j, encoder_name, per_worker_threads): j["idx"] for j in pending}
-                    for fut in as_completed(fut_map):
-                        ch_idx = fut_map[fut]
-                        results[ch_idx] = fut.result()
-                        completed += 1
-                        if progress_callback:
-                            pct = 22 + int(round((completed / total) * 72))
-                            progress_callback(pct, 100, f"⚡ Song song {workers} luồng · xong chương {completed}/{total}...")
+                    try:
+                        for fut in as_completed(fut_map):
+                            ch_idx = fut_map[fut]
+                            results[ch_idx] = fut.result()
+                            completed += 1
+                            if progress_callback:
+                                pct = 22 + int(round((completed / total) * 72))
+                                progress_callback(pct, 100, f"⚡ Song song {workers} luồng · xong chương {completed}/{total}...")
+                    except BaseException:
+                        for f in fut_map:
+                            f.cancel()
+                        raise
 
         ordered_files = [results[i] for i in range(total)]
         keep_names = {j["cache_file"].name for j in jobs}
@@ -1610,18 +1630,29 @@ def _render_chapters_parallel(
 
     list_txt = temp_dir / "chapters.txt"
     list_txt.write_text("".join(f"file {_ff_quote(p)}\n" for p in chapter_files), encoding="utf-8")
+    stage_mux = final_render_target.with_name(f"{final_render_target.stem}.{uuid.uuid4().hex[:6]}.part.mp4")
     mux_cmd = [
         FFMPEG_EXE, "-y", "-nostdin",
         "-f", "concat", "-safe", "0", "-i", str(list_txt),
     ]
     if has_mixed_audio:
-        mux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy"])
+        mux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy", "-shortest"])
     else:
-        mux_cmd.extend(["-map", "0:v", "-c:v", "copy"])
-    mux_cmd.extend(["-movflags", "+faststart", str(final_render_target)])
-    mux_proc = cancellation.run(mux_cmd, cwd=str(temp_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-    if mux_proc.returncode != 0 or not final_render_target.exists():
-        raise RuntimeError(f"Lỗi ghép các chương xuất video: {(mux_proc.stderr or '')[-500:]}")
+        first_orig_s = max(0.0, chapters_spec[0]["orig_start_ms"] / 1000.0) if chapters_spec else 0.0
+        total_render_s = max(0.05, (chapters_spec[-1]["render_end_ms"] - chapters_spec[0]["render_start_ms"]) / 1000.0) if chapters_spec else 1.0
+        if first_orig_s > 0:
+            mux_cmd.extend(["-ss", f"{first_orig_s:.3f}"])
+        mux_cmd.extend(["-t", f"{total_render_s:.3f}", "-i", str(video_path), "-map", "0:v", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-shortest"])
+    mux_cmd.extend(["-movflags", "+faststart", str(stage_mux)])
+    try:
+        mux_proc = cancellation.run(mux_cmd, cwd=str(temp_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        if mux_proc.returncode != 0 or not stage_mux.exists():
+            raise RuntimeError(f"Lỗi ghép các chương xuất video: {(mux_proc.stderr or '')[-500:]}")
+        cancellation.check_cancelled()
+        final_render_target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage_mux, final_render_target)
+    finally:
+        stage_mux.unlink(missing_ok=True)
 
     return {
         "chapters_total": len(chapters_spec),
@@ -1645,18 +1676,8 @@ def export_project_video(
 ) -> Dict[str, Any]:
     """Assemble MP4 and always clean up temporary render artifacts."""
     cancel_token = cancellation.CHECK.set(cancel_check)
-    trash_temp = Path("F:/Trash/Temp")
-    temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}"
-    if trash_temp.exists() or Path("F:/Trash").exists():
-        try:
-            trash_temp.mkdir(parents=True, exist_ok=True)
-            cand = trash_temp / f"render_{project_dir.name}_{int(time.time()*1000)}"
-            cand.mkdir(parents=True, exist_ok=True)
-            temp_dir = cand
-        except OSError:
-            temp_dir.mkdir(parents=True, exist_ok=True)
-    else:
-        temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
+    temp_dir.mkdir(parents=True, exist_ok=True)
     existed_before = output_mp4.exists()
     try:
         return _export_project_video_impl(
@@ -1726,7 +1747,7 @@ def _export_project_video_impl(
     else:
         clip_end_s = full_dur_sec
 
-    total_dur_sec = max(1.0, clip_end_s - clip_start_s)
+    total_dur_sec = max(0.05, clip_end_s - clip_start_s)
     offset_ms = int(round(clip_start_s * 1000))
     limit_ms = int(round(clip_end_s * 1000))
 
@@ -1828,9 +1849,17 @@ def _export_project_video_impl(
     source_has_audio = _video_has_audio_stream(video_path)
     paced_orig_pcm = None
     audio_inputs = []
-    if source_has_audio:
+    use_silent_bed = (not source_has_audio) or (use_pacing_slowdown and orig_vol <= 0.01)
+    if not use_silent_bed:
         if use_pacing_slowdown and orig_vol > 0.01 and len(pacing_segments) > 25:
-            paced_orig_pcm = _build_paced_orig_audio_pcm(video_path, pacing_segments, total_dur_sec, temp_dir)
+            paced_orig_pcm = _build_paced_orig_audio_pcm(
+                video_path,
+                pacing_segments,
+                total_dur_sec,
+                temp_dir,
+                clip_start_s=clip_start_s,
+                clip_end_s=clip_end_s,
+            )
         if paced_orig_pcm and paced_orig_pcm.exists():
             audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(paced_orig_pcm)])
         else:
@@ -1840,13 +1869,13 @@ def _export_project_video_impl(
                 audio_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
             audio_inputs.extend(["-i", str(video_path)])
     else:
-        # Silent source video: synthesize silent base bed so TTS + BGM still mix cleanly
+        # Silent or muted-with-pacing base bed matching exact total_dur_sec so amix never truncates TTS/BGM
         audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
         orig_vol = 0.0
 
     filter_parts = []
     orig_chain = "[0:a]"
-    if use_pacing_slowdown and source_has_audio and orig_vol > 0.01 and not paced_orig_pcm:
+    if use_pacing_slowdown and not use_silent_bed and orig_vol > 0.01 and not paced_orig_pcm:
         filter_parts.append(_build_pacing_audio_filter(pacing_segments, "[0:a]", "[a_orig_paced]", base_orig_ms=offset_ms))
         orig_chain = "[a_orig_paced]"
     orig_filters = [f"volume={orig_vol:.3f}"]
@@ -1930,16 +1959,25 @@ def _export_project_video_impl(
         if progress_callback:
             progress_callback(45, 100, "⚡ Đang đóng gói luồng Video Gốc 100% (-c:v copy) siêu tốc...")
         srt_path = temp_dir / "softsub.srt"
-        utts = [
-            Utterance(
-                text=(c.get("translated_text") or c.get("source_text") or "").strip(),
-                start_time=max(0, int(c["start_ms"]) - offset_ms),
-                end_time=max(100, int(c["end_ms"]) - offset_ms),
-            )
-            for c in cues
-            if (c.get("translated_text") or c.get("source_text") or "").strip()
-        ]
-        SubtitleResult(utterances=utts).write_srt(srt_path)
+        disp_mode = sub_style.get("display_mode", "vi")
+        utts: List[Utterance] = []
+        if show_subs:
+            for c in cues:
+                zh = (c.get("source_text") or "").strip()
+                vi = (c.get("translated_text") or "").strip()
+                if disp_mode == "zh":
+                    txt = zh or vi
+                elif disp_mode == "bilingual":
+                    txt = f"{vi}\n{zh}" if (vi and zh) else (vi or zh)
+                else:
+                    txt = vi or zh
+                if txt:
+                    s_ms = max(0, int(c["start_ms"]) - offset_ms)
+                    e_ms = max(s_ms + 100, int(c["end_ms"]) - offset_ms)
+                    utts.append(Utterance(text=txt, start_time=s_ms, end_time=e_ms))
+            if utts:
+                SubtitleResult(utterances=utts).write_srt(srt_path)
+        stage_fast = output_mp4.with_name(f"{output_mp4.stem}.{uuid.uuid4().hex[:6]}.part.mp4")
         cmd = [FFMPEG_EXE, "-y"]
         if clip_start_s > 0:
             cmd.extend(["-ss", f"{clip_start_s:.2f}"])
@@ -1959,17 +1997,22 @@ def _export_project_video_impl(
             srt_in_idx = 2 if has_mixed_audio else 1
             cmd.extend(["-map", f"{srt_in_idx}:0", "-c:s", "mov_text", "-metadata:s:s:0", "language=vie"])
 
-        cmd.extend(["-c:v", "copy", "-movflags", "+faststart", str(output_mp4)])
-        _run_ffmpeg_with_progress(
-            cmd,
-            temp_dir,
-            total_dur_sec,
-            progress_callback,
-            stage_label="⚡ Đang xuất Siêu Tốc Chất Lượng Gốc (-c:v copy)",
-            base_pct=45,
-            span_pct=53,
-            cancel_check=cancel_check,
-        )
+        cmd.extend(["-c:v", "copy", "-movflags", "+faststart", str(stage_fast)])
+        try:
+            _run_ffmpeg_with_progress(
+                cmd,
+                temp_dir,
+                total_dur_sec,
+                progress_callback,
+                stage_label="⚡ Đang xuất Siêu Tốc Chất Lượng Gốc (-c:v copy)",
+                base_pct=45,
+                span_pct=53,
+                cancel_check=cancel_check,
+            )
+            cancellation.check_cancelled()
+            os.replace(stage_fast, output_mp4)
+        finally:
+            stage_fast.unlink(missing_ok=True)
         saved_custom_path = None
         cancellation.check_cancelled()
         if custom_output_path:
@@ -1999,6 +2042,10 @@ def _export_project_video_impl(
         final_render_target = dest
         saved_custom_path = str(dest)
 
+    src_fps_str = _probe_video_fps(video_path)
+    target_gop = max(24, int(round(float(src_fps_str) * 2)))
+    best_encoder = detect_best_encoder() if use_gpu else "libx264"
+
     vid_settings = project.get("video_settings") or audio_settings.get("video_settings") or {}
     video_signature = _compute_video_signature(
         video_path=video_path,
@@ -2013,6 +2060,7 @@ def _export_project_video_impl(
         show_subs=show_subs,
         sub_style=sub_style,
         render_cues=render_cues,
+        encoder=best_encoder,
     )
     if _try_audio_only_remux(
         project_dir=project_dir,
@@ -2025,6 +2073,7 @@ def _export_project_video_impl(
         total_dur_sec=total_dur_sec,
         progress_callback=progress_callback,
         cancel_check=cancel_check,
+        clip_start_s=clip_start_s,
     ):
         if progress_callback:
             progress_callback(100, 100, "⚡ Đã ghép xong âm thanh mới từ Video Cache!")
@@ -2036,10 +2085,6 @@ def _export_project_video_impl(
             "pacing_applied": use_pacing_slowdown,
             "video_cache_hit": True,
         }
-
-    src_fps_str = _probe_video_fps(video_path)
-    target_gop = max(24, int(round(float(src_fps_str) * 2)))
-    best_encoder = detect_best_encoder() if use_gpu else "libx264"
 
     # -------------------------------------------------------------------------
     # STEP 2A / 2B: PARALLEL CHAPTER RENDER + CHAPTER CACHE
@@ -2222,7 +2267,7 @@ def _export_project_video_impl(
         write_ass_subtitles_for_long_video(ass_file, render_cues, sub_style, vw, vh, offset_ms=eff_offset_ms)
         step_counter += 1
         next_v = f"[v_sub_{step_counter}]"
-        v_filters.append(f"{cur_v}ass=subtitles_render.ass{next_v}")
+        v_filters.append(f"{cur_v}{_ass_filter_arg('subtitles_render.ass')}{next_v}")
         cur_v = next_v
 
     # Ensure even dimensions for libx264 (yuv420p) when filters are active
@@ -2249,77 +2294,85 @@ def _export_project_video_impl(
     else:
         cmd.extend(["-map", "0:a?", "-c:a", "aac"])
 
-    # If no visual filters are active at all, we can even copy video stream 100% losslessly!
-    if not v_filters:
-        cmd.extend(["-t", f"{total_dur_sec:.3f}", "-c:v", "copy", "-movflags", "+faststart", str(final_render_target)])
-        _run_ffmpeg_with_progress(
-            cmd,
-            temp_dir,
-            total_dur_sec,
-            progress_callback,
-            stage_label="⚡ Đang xuất Video Luồng Gốc (-c:v copy)",
-            base_pct=22,
-            span_pct=76,
-            cancel_check=cancel_check,
-        )
-    else:
-        src_kbps = _probe_video_bitrate_kbps(video_path)
-        is_hd1080 = max(vw, vh) >= 1080
-        base_target = 6500 if is_hd1080 else 3800
-        target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
-        maxrate_kbps = int(target_kbps * 1.35)
-        crf_val = "19" if quality_mode == "original_crf16" else "21"
-        active_encoder = best_encoder
-        if active_encoder != "libx264":
-            hw_args, hw_label = build_video_encoder_args(active_encoder, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
-            gpu_cmd = list(cmd) + [
-                "-t",
-                f"{total_dur_sec:.3f}",
-                *hw_args,
-                "-movflags",
-                "+faststart",
-                str(final_render_target),
-            ]
-            try:
-                _run_ffmpeg_with_progress(
-                    gpu_cmd,
-                    temp_dir,
-                    total_dur_sec,
-                    progress_callback,
-                    stage_label=hw_label,
-                    base_pct=22,
-                    span_pct=76,
-                    cancel_check=cancel_check,
-                )
-            except cancellation.TaskCancelled:
-                raise
-            except Exception:
-                if cancel_check and cancel_check():
-                    raise
-                active_encoder = "libx264"
-
-        if active_encoder == "libx264":
-            cpu_args, cpu_label = build_video_encoder_args("libx264", target_kbps, maxrate_kbps, crf_val, gop=target_gop)
-            cpu_cmd = list(cmd) + [
-                "-t",
-                f"{total_dur_sec:.3f}",
-                *cpu_args,
-                "-movflags",
-                "+faststart",
-                str(final_render_target),
-            ]
+    # Atomic staging path on the same filesystem so cancelling mid-render never corrupts an existing destination MP4
+    stage_target = final_render_target.with_name(f"{final_render_target.stem}.{uuid.uuid4().hex[:6]}.part.mp4")
+    try:
+        # If no visual filters are active at all, we can even copy video stream 100% losslessly!
+        if not v_filters:
+            cmd.extend(["-t", f"{total_dur_sec:.3f}", "-c:v", "copy", "-movflags", "+faststart", str(stage_target)])
             _run_ffmpeg_with_progress(
-                cpu_cmd,
+                cmd,
                 temp_dir,
                 total_dur_sec,
                 progress_callback,
-                stage_label=cpu_label,
+                stage_label="⚡ Đang xuất Video Luồng Gốc (-c:v copy)",
                 base_pct=22,
                 span_pct=76,
                 cancel_check=cancel_check,
             )
+        else:
+            src_kbps = _probe_video_bitrate_kbps(video_path)
+            is_hd1080 = max(vw, vh) >= 1080
+            base_target = 6500 if is_hd1080 else 3800
+            target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
+            maxrate_kbps = int(target_kbps * 1.35)
+            crf_val = "19" if quality_mode == "original_crf16" else "21"
+            active_encoder = best_encoder
+            if active_encoder != "libx264":
+                hw_args, hw_label = build_video_encoder_args(active_encoder, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+                gpu_cmd = list(cmd) + [
+                    "-t",
+                    f"{total_dur_sec:.3f}",
+                    *hw_args,
+                    "-movflags",
+                    "+faststart",
+                    str(stage_target),
+                ]
+                try:
+                    _run_ffmpeg_with_progress(
+                        gpu_cmd,
+                        temp_dir,
+                        total_dur_sec,
+                        progress_callback,
+                        stage_label=hw_label,
+                        base_pct=22,
+                        span_pct=76,
+                        cancel_check=cancel_check,
+                    )
+                except cancellation.TaskCancelled:
+                    raise
+                except Exception:
+                    if cancel_check and cancel_check():
+                        raise
+                    stage_target.unlink(missing_ok=True)
+                    active_encoder = "libx264"
 
-    cancellation.check_cancelled()
+            if active_encoder == "libx264":
+                cpu_args, cpu_label = build_video_encoder_args("libx264", target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+                cpu_cmd = list(cmd) + [
+                    "-t",
+                    f"{total_dur_sec:.3f}",
+                    *cpu_args,
+                    "-movflags",
+                    "+faststart",
+                    str(stage_target),
+                ]
+                _run_ffmpeg_with_progress(
+                    cpu_cmd,
+                    temp_dir,
+                    total_dur_sec,
+                    progress_callback,
+                    stage_label=cpu_label,
+                    base_pct=22,
+                    span_pct=76,
+                    cancel_check=cancel_check,
+                )
+
+        cancellation.check_cancelled()
+        final_render_target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(stage_target, final_render_target)
+    finally:
+        stage_target.unlink(missing_ok=True)
     _save_video_cache_meta(project_dir, video_signature, final_render_target)
     if progress_callback:
         progress_callback(100, 100, "✅ Đã xuất xong video hoàn chỉnh!")

@@ -28,11 +28,16 @@
       this._bindings = new Map();
       this._buildDOM();
       this._unsub = this.store.subscribe(() => this.syncFromStore());
+      this._unsubLang = window.CineI18n?.onChange(() => {
+        this._buildDOM();
+        this.syncFromStore();
+      });
       this.syncFromStore();
     }
 
     destroy() {
       if (this._unsub) this._unsub();
+      if (this._unsubLang) this._unsubLang();
     }
 
     _buildDOM() {
@@ -49,16 +54,17 @@
       const scopeTabs = document.createElement("div");
       scopeTabs.className = "sub-scope-tabs";
 
+      const T = (k) => (window.t ? window.t(k) : k);
       this._btnScopeGlobal = document.createElement("button");
       this._btnScopeGlobal.type = "button";
       this._btnScopeGlobal.className = "sub-scope-btn";
-      this._btnScopeGlobal.textContent = "Toàn bộ";
+      this._btnScopeGlobal.textContent = T("sp.all");
       this._btnScopeGlobal.addEventListener("click", () => this.store.setEditScope("global"));
 
       this._btnScopeCue = document.createElement("button");
       this._btnScopeCue.type = "button";
       this._btnScopeCue.className = "sub-scope-btn";
-      this._btnScopeCue.textContent = "Câu đang chọn";
+      this._btnScopeCue.textContent = T("sp.current");
       this._btnScopeCue.addEventListener("click", () => this.store.setEditScope("cue"));
 
       scopeTabs.append(this._btnScopeGlobal, this._btnScopeCue);
@@ -79,8 +85,7 @@
       this._btnApplyAll = document.createElement("button");
       this._btnApplyAll.type = "button";
       this._btnApplyAll.className = "sub-apply-all-btn";
-      this._btnApplyAll.textContent = "Áp dụng tất cả";
-      this._btnApplyAll.title = "Áp dụng kiểu phụ đề hiện tại cho toàn bộ các câu";
+      this._btnApplyAll.textContent = T("sp.applyAll");
       this._btnApplyAll.addEventListener("click", () => this.store.applyToAll());
 
       rightScopeActions.append(this._btnClearOverride, this._btnApplyAll);
@@ -93,16 +98,16 @@
       const displayHeader = document.createElement("div");
       displayHeader.className = "sub-acc-header";
       displayHeader.style.cursor = "default";
-      displayHeader.innerHTML = `<span>Chế độ hiển thị</span>`;
+      displayHeader.innerHTML = `<span>${T("sp.display")}</span>`;
       const displayBody = document.createElement("div");
       displayBody.className = "sub-acc-body";
 
       displayBody.appendChild(
-        this._makeSelectRow("displayMode", "Hiển thị", [
-          { value: "vi", label: "Tiếng Việt" },
-          { value: "bilingual", label: "Song ngữ (Việt + Trung)" },
-          { value: "zh", label: "Tiếng Trung" },
-          { value: "hidden", label: "Ẩn phụ đề" },
+        this._makeSelectRow("displayMode", T("sp.mode"), [
+          { value: "vi", label: T("st.langVi") },
+          { value: "bilingual", label: T("st.langBi") },
+          { value: "zh", label: T("st.langZh") },
+          { value: "hidden", label: T("sp.hidden") },
         ])
       );
       displayGroup.append(displayHeader, displayBody);
@@ -110,52 +115,52 @@
 
       // 3. Collapsible Group: Text
       root.appendChild(
-        this._makeAccordion("text", "Chữ & kiểu chữ", [
-          this._makeSelectRow("fontFamily", "Font chữ", FONT_OPTIONS),
-          this._makeSliderRow("fontSize", "Cỡ chữ (%)", 1.5, 12.0, 0.1),
+        this._makeAccordion("text", T("sp.text"), [
+          this._makeSelectRow("fontFamily", T("sp.font"), FONT_OPTIONS),
+          this._makeSliderRow("fontSize", T("sp.size"), 1.5, 12.0, 0.1),
           this._makeFormatButtonsRow(),
           this._makeAlignRow(),
-          this._makeColorRow("color", "Màu chữ"),
-          this._makeColorRow("secondaryColor", "Màu phụ"),
-          this._makeSliderRow("opacity", "Độ mờ (%)", 0, 100, 1),
-          this._makeSliderRow("letterSpacing", "Giãn chữ", -2, 12, 0.5),
-          this._makeSliderRow("lineHeight", "Giãn dòng", 0.9, 2.0, 0.05),
+          this._makeColorRow("color", T("sp.color")),
+          this._makeColorRow("secondaryColor", T("sp.secondaryColor")),
+          this._makeSliderRow("opacity", T("sp.opacity"), 0, 100, 1),
+          this._makeSliderRow("letterSpacing", T("sp.letterSpacing"), -2, 12, 0.5),
+          this._makeSliderRow("lineHeight", T("sp.lineHeight"), 0.9, 2.0, 0.05),
         ])
       );
 
       // 4. Collapsible Group: Stroke & Shadow
       root.appendChild(
-        this._makeAccordion("strokeShadow", "Viền & đổ bóng", [
-          this._makeToggleRow("strokeEnabled", "Bật viền chữ"),
-          this._makeColorRow("strokeColor", "Màu viền"),
-          this._makeSliderRow("strokeWidth", "Độ dày viền", 0, 16, 0.5),
-          this._makeToggleRow("shadowEnabled", "Bật đổ bóng"),
-          this._makeColorRow("shadowColor", "Màu bóng"),
-          this._makeSliderRow("shadowOpacity", "Mờ bóng (%)", 0, 100, 1),
-          this._makeSliderRow("shadowBlur", "Độ nhòe", 0, 24, 1),
-          this._makeSliderRow("shadowOffsetX", "Lệch X", -16, 16, 1),
-          this._makeSliderRow("shadowOffsetY", "Lệch Y", -16, 16, 1),
+        this._makeAccordion("strokeShadow", T("sp.strokeShadow"), [
+          this._makeToggleRow("strokeEnabled", T("sp.stroke")),
+          this._makeColorRow("strokeColor", T("sp.strokeColor")),
+          this._makeSliderRow("strokeWidth", T("sp.strokeWidth"), 0, 16, 0.5),
+          this._makeToggleRow("shadowEnabled", T("sp.shadow")),
+          this._makeColorRow("shadowColor", T("sp.shadowColor")),
+          this._makeSliderRow("shadowOpacity", T("sp.opacity"), 0, 100, 1),
+          this._makeSliderRow("shadowBlur", T("sp.shadowBlur"), 0, 24, 1),
+          this._makeSliderRow("shadowOffsetX", T("sp.offsetX"), -16, 16, 1),
+          this._makeSliderRow("shadowOffsetY", T("sp.offsetY"), -16, 16, 1),
         ])
       );
 
       // 5. Collapsible Group: Background
       root.appendChild(
-        this._makeAccordion("background", "Hộp nền phụ đề", [
-          this._makeToggleRow("bgEnabled", "Bật hộp nền"),
-          this._makeColorRow("bgColor", "Màu nền"),
-          this._makeSliderRow("bgOpacity", "Độ mờ nền (%)", 0, 100, 1),
-          this._makeSliderRow("bgPaddingX", "Đệm ngang", 0, 48, 1),
-          this._makeSliderRow("bgPaddingY", "Đệm dọc", 0, 32, 1),
-          this._makeSliderRow("bgBorderRadius", "Bo góc (px)", 0, 32, 1),
+        this._makeAccordion("background", T("sp.background"), [
+          this._makeToggleRow("bgEnabled", T("sp.bgEnable")),
+          this._makeColorRow("bgColor", T("sp.color")),
+          this._makeSliderRow("bgOpacity", T("sp.opacity"), 0, 100, 1),
+          this._makeSliderRow("bgPaddingX", T("sp.padX"), 0, 48, 1),
+          this._makeSliderRow("bgPaddingY", T("sp.padY"), 0, 32, 1),
+          this._makeSliderRow("bgBorderRadius", T("sp.radius"), 0, 32, 1),
         ])
       );
 
       // 6. Collapsible Group: Transform
       root.appendChild(
-        this._makeAccordion("transform", "Vị trí & tỷ lệ", [
-          this._makeSliderRow("posX", "Vị trí X (%)", 0, 100, 0.5),
-          this._makeSliderRow("posY", "Vị trí Y (%)", 0, 100, 0.5),
-          this._makeSliderRow("scale", "Tỷ lệ", 0.5, 2.0, 0.05),
+        this._makeAccordion("transform", T("sp.position"), [
+          this._makeSliderRow("posX", "X (%)", 0, 100, 0.5),
+          this._makeSliderRow("posY", "Y (%)", 0, 100, 0.5),
+          this._makeSliderRow("scale", T("sp.scale"), 0.5, 2.0, 0.05),
         ])
       );
 

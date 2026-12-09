@@ -1,22 +1,56 @@
 <!doctype html>
-<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>CineWeave Studio</title><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/tabs.css"></head>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CineWeave Studio</title><link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/tabs.css"><script src="/i18n.js"></script></head>
 <body>
-<header>
-  <strong class="shell-brand"><span class="shell-logo" aria-hidden="true">CW</span><span>CineWeave</span></strong>
-  <div id="tabBar" role="tablist" aria-label="Không gian làm việc"></div>
-  <button type="button" id="addTab" aria-label="Thêm không gian làm việc mới" title="Thêm workspace (Ctrl+T)">+</button>
+<div class="win-resize-layer" aria-hidden="true">
+  <div class="win-edge edge-n" data-resize="n"></div>
+  <div class="win-edge edge-s" data-resize="s"></div>
+  <div class="win-edge edge-w" data-resize="w"></div>
+  <div class="win-edge edge-e" data-resize="e"></div>
+  <div class="win-edge edge-nw" data-resize="nw"></div>
+  <div class="win-edge edge-ne" data-resize="ne"></div>
+  <div class="win-edge edge-sw" data-resize="sw"></div>
+  <div class="win-edge edge-se" data-resize="se"></div>
+</div>
+<header id="titlebar">
+  <div class="shell-brand" id="titlebarBrand">
+    <span class="shell-logo" aria-hidden="true">CW</span>
+    <span class="shell-name">CineWeave</span>
+  </div>
+  <div id="tabBar" role="tablist" aria-label="Tab làm việc"></div>
+  <button type="button" id="addTab" data-i18n-title="shell.addTab" data-i18n-aria="shell.addTab" aria-label="New tab (Ctrl+T)" title="New tab (Ctrl+T)">
+    <svg class="cw-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <div class="titlebar-drag" id="titlebarDrag" aria-hidden="true"></div>
+  <div class="win-controls" id="winControls" hidden>
+    <button type="button" class="win-btn" id="btnWinMin" data-i18n-title="shell.winMin" data-i18n-aria="shell.winMin" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8"/></svg>
+    </button>
+    <button type="button" class="win-btn" id="btnWinMax" data-i18n-title="shell.winMax" data-i18n-aria="shell.winMax" aria-label="Maximize" title="Maximize">
+      <svg class="ico-max" viewBox="0 0 12 12" aria-hidden="true"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>
+      <svg class="ico-restore" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="3.5" width="6.5" height="6.5" rx="0.8"/><path d="M4 3.5V2.5a.8.8 0 0 1 .8-.8h4.7a.8.8 0 0 1 .8.8v4.7a.8.8 0 0 1-.8.8H8.5"/></svg>
+    </button>
+    <button type="button" class="win-btn win-btn-close" id="btnWinClose" data-i18n-title="shell.winClose" data-i18n-aria="shell.winClose" aria-label="Close" title="Close">
+      <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+    </button>
+  </div>
 </header>
-<nav id="viewBar" aria-label="Công đoạn"></nav>
+<nav id="viewBar" aria-label="Workflow">
+  <div id="viewStages" class="view-stages"></div>
+  <div class="lang-switch" role="group" data-i18n-title="shell.langTitle" title="Interface language">
+    <button type="button" class="lang-btn" data-lang="en">EN</button>
+    <button type="button" class="lang-btn" data-lang="vi">VI</button>
+  </div>
+</nav>
 <div id="tabError" role="alert" hidden></div>
 <main id="panes"></main>
 <dialog id="externalLink">
-  <h2>Liên kết bên ngoài</h2>
-  <p>Sao chép liên kết để mở trong trình duyệt của bạn. CineWeave giữ một cửa sổ duy nhất.</p>
-  <input id="externalUrl" aria-label="Địa chỉ liên kết bên ngoài" readonly>
+  <h2 data-i18n="shell.extTitle">External link</h2>
+  <p data-i18n="shell.extDesc">Copy the link to open it in your browser.</p>
+  <input id="externalUrl" aria-label="External link URL" readonly>
   <div class="dialog-actions">
-    <button type="button" id="copyUrl" class="primary">Sao chép</button>
-    <button type="button" id="closeExternal">Đóng</button>
+    <button type="button" id="copyUrl" class="primary" data-i18n="shell.copy">Copy</button>
+    <button type="button" id="closeExternal" data-i18n="shell.close">Close</button>
   </div>
 </dialog>
 <script src="/tab_store.js"></script><script src="/tabs.js"></script>

@@ -2041,6 +2041,136 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
 }
 .tl-context-menu .tl-menu-separator {
   height: 1px;
-  background: var(--cw-border-subtle, #303030);
+  background: var(--cw-border-subtle, #2A2A30);
   margin: 4px 0;
 }
+
+/* ============================================================================
+   UI/UX PRO MAX STUDIO POLISH (v3.3)
+   ============================================================================ */
+
+/* Hide duplicated brand badge & stage switch menu when embedded inside Frameless Tab Shell */
+html.workspace-embedded .brand-badge,
+html.workspace-embedded .more-section-stages {
+  display: none;
+}
+html.workspace-embedded .topbar {
+  height: 40px;
+  background: var(--cw-bg-surface, #18181B);
+}
+
+/* Unified button & control radii (including primary Export CTA) */
+.btn,
+.seg-btn,
+.seg-primary,
+.export-cta-group,
+.step-btn,
+.ws-pill,
+.knowledge-gate-cta {
+  border-radius: var(--cw-radius-md, 6px) !important;
+  transition: background-color 0.15s var(--cw-ease, ease), border-color 0.15s var(--cw-ease, ease), color 0.15s ease;
+}
+
+.cue-empty-state {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cw-text-muted, #8E8E98);
+  border: 1px dashed var(--cw-border-subtle, #2A2A30);
+  border-radius: var(--cw-radius-md, 6px);
+  margin-top: 6px;
+}
+
+/* Keep single accent dominance: tone secondary emerald actions to crisp subtle surface */
+.btn-emerald {
+  background: var(--cw-bg-elevated, #26262B) !important;
+  border-color: rgba(45, 157, 120, 0.45) !important;
+  color: #9EE6CD !important;
+}
+.btn-emerald:hover:not(:disabled) {
+  background: rgba(45, 157, 120, 0.18) !important;
+  border-color: var(--cw-success, #2D9D78) !important;
+  color: #FFFFFF !important;
+}
+
+/* Collapsible translation config header (frees ~40% vertical cue list space) */
+.sub-config-details {
+  border: 1px solid var(--cw-border-subtle, #2A2A30);
+  border-radius: var(--cw-radius-md, 6px);
+  background: var(--cw-bg-inset, #131316);
+}
+.sub-config-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cw-text-primary, #EDEDEF);
+  cursor: pointer;
+  list-style: none;
+}
+.sub-config-summary::-webkit-details-marker {
+  display: none;
+}
+.sub-config-summary::after {
+  content: "▾";
+  color: var(--cw-text-muted, #8E8E98);
+  font-size: 11px;
+  transition: transform 0.15s var(--cw-ease, ease);
+}
+.sub-config-details:not([open]) .sub-config-summary::after {
+  transform: rotate(-90deg);
+}
+.sub-config-body {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px 9px;
+  border-top: 1px solid var(--cw-border-subtle, #2A2A30);
+}
+
+/* Cleaner cue cards with crisp hover & active state */
+.cue-item {
+  border-radius: var(--cw-radius-md, 6px);
+  border: 1px solid var(--cw-border-subtle, #2A2A30);
+  background: var(--cw-bg-inset, #131316);
+  transition: border-color 0.14s var(--cw-ease, ease), background-color 0.14s var(--cw-ease, ease);
+}
+.cue-item:hover {
+  border-color: var(--cw-border-default, #383840);
+}
+.cue-item.active {
+  border-color: var(--cw-accent-primary-hover, #2680EB);
+  background: rgba(20, 115, 230, 0.08);
+}
+
+/* Refined studio range sliders (4px track, 12px thumb) */
+input[type="range"].range-slider {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--cw-bg-elevated, #26262B);
+  accent-color: var(--cw-accent-primary-hover, #2680EB);
+  cursor: pointer;
+}
+
+/* Tabular numbers on dynamic numeric readouts */
+.timecode-badge,
+.task-progress-pct,
+.pager-info,
+.cue-badge,
+.slider-row b {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp NLE timeline clips with 3px left track accent */
+.timeline-clip {
+  border-radius: var(--cw-radius-sm, 4px);
+  border-left-width: 3px;
+}
+.timeline-clip.selected {
+  box-shadow: 0 0 0 1px var(--cw-border-selected, #EDEDEF);
+}
+

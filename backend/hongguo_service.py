@@ -491,12 +491,17 @@ class HongguoService:
         self._install_id = _new_device_id()
 
     @property
+    def _cookie_dir(self) -> Path:
+        from backend import tab_context
+        return tab_context.storage_dir(DATA_DIR / "cookies")
+
+    @property
     def cookie_file(self) -> Path:
-        return DATA_DIR / "cookies" / "hongguo.txt"
+        return self._cookie_dir / "hongguo.txt"
 
     def _load_user_auth(self) -> Dict[str, str]:
         """
-        Load optional user auth/config from data/cookies/hongguo.txt or hongguo.json.
+        Load optional user auth/config from data/cookies/hongguo.txt or hongguo.json (tab-isolated).
         Supports:
           - JSON: {"cookie": "...", "device_id": "...", "iid": "...", "proxy": "..."}
           - Key=Value lines: cookie=..., device_id=..., iid=..., proxy=..., user_agent=...
@@ -504,7 +509,7 @@ class HongguoService:
           - Raw Cookie header string: sessionid=...; ttwid=...
         """
         out = {"cookie": "", "device_id": "", "iid": "", "proxy": "", "user_agent": ""}
-        cookie_dir = DATA_DIR / "cookies"
+        cookie_dir = self._cookie_dir
         json_path = cookie_dir / "hongguo.json"
         txt_path = cookie_dir / "hongguo.txt"
 

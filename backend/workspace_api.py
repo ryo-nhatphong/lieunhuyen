@@ -194,8 +194,16 @@ def run_download(jid, payload):
             store.update_task(jid, source_project_ids=ordered)
             run_merge(jid, ordered)
             results = store.get_task(jid)['project_ids']
-    store.update_task(jid, status='completed' if not errors else 'partial', percent=100,
-                      project_ids=results, warnings=errors, detail='Tải hoàn tất' if not errors else 'Có mục cần kiểm tra')
+    all_done = all(url in completed for url in urls) and not errors
+    store.update_task(
+        jid,
+        status='completed' if all_done else 'partial',
+        percent=100 if all_done else round(len(completed) * 100 / max(1, len(urls))),
+        project_ids=results,
+        warnings=errors,
+        retry_url=None,
+        detail='Tải hoàn tất' if all_done else 'Có mục cần kiểm tra',
+    )
 
 
 def merge_source(pid):
@@ -256,18 +264,22 @@ def run_merge(jid, project_ids, name=''):
                       source_project_ids=project_ids, detail=f'Đã gộp {len(paths)} video; giữ nguyên các video nguồn.')
 
 def resolve_video(pid, export_id):
-    folder = store.project_dir(pid)
+    folder = store.project_dir(pid).resolve()
     project = store.read_json(folder / 'project.json')
     if export_id == 'source':
-        path = folder / project.get('video_file', '__missing__')
+        path = (folder / project.get('video_file', '__missing__')).resolve()
+        if not path.is_relative_to(folder):
+            raise HTTPException(403, 'Đường dẫn video không hợp lệ.')
     else:
         record = next((e for e in project.get('exports', []) if e['id'] == export_id), None)
         if not record:
             raise HTTPException(400, 'Chọn video đã render hoặc file nguồn.')
-        path = Path(record.get('saved_path', ''))
+        path = Path(record.get('saved_path', '')).resolve()
+        if path.suffix.lower() not in ('.mp4', '.mkv', '.mov', '.webm'):
+            raise HTTPException(400, 'Định dạng video không hợp lệ.')
     if not path.is_file() or path.stat().st_size == 0:
         raise HTTPException(400, 'Video không tồn tại hoặc đang trống.')
-    return path.resolve()
+    return path
 
 def public_job(j):
     out = {k: v for k, v in j.items() if k != 'payload'}
@@ -346,7 +358,7 @@ def download(payload: DownloadInput):
     from backend.media_downloader import normalize_input_url, parse_input_urls
     if not values['urls'] and values['raw_input']:
         values['urls'] = parse_input_urls(values['raw_input'])
-    values['urls'] = list(dict.fromkeys(normalize_input_url(u.strip()) for u in payload.urls if u.strip()))
+    values['urls'] = list(dict.fromkeys(normalize_input_url(u.strip()) for u in values['urls'] if u.strip()))
     if not values['urls'] or any(urlparse(u).scheme not in ('http', 'https') for u in values['urls']):
         raise HTTPException(400, 'Link tải không hợp lệ')
     from backend.bilibili_service import bili_svc
@@ -395,12 +407,14 @@ def jobs():
 
 @router.post('/jobs/{jid}/cancel')
 def cancel(jid: str):
-    j = store.get_task(jid)
-    if j.get('tab_id') != tab_context.current_id():
-        raise HTTPException(404, 'Tác vụ không thuộc tab này')
-    if j['status'] not in ('queued', 'running'):
-        raise HTTPException(409, 'Tác vụ không đang chạy')
-    store.update_task(jid, cancel=True)
+    with store.LOCK:
+        j = store.get_task(jid)
+        if j.get('tab_id') != tab_context.current_id():
+            raise HTTPException(404, 'Tác vụ không thuộc tab này')
+        if j['status'] not in ('queued', 'running'):
+            raise HTTPException(409, 'Tác vụ không đang chạy')
+        extra = {'status': 'cancelled'} if j['status'] == 'queued' else {}
+        store.update_task(jid, cancel=True, **extra)
     if j['kind'] == 'download' and j['status'] == 'running':
         main_module().cancel_project_job('global_import')
     return {'ok': True, 'detail': 'Sẽ dừng sau phần dữ liệu đang xử lý.'}
@@ -545,7 +559,8 @@ def translate(payload: TranslateInput):
         cached = store.read_json(cache_file, {}).get(cache_key)
     if cached:
         return {**cached, 'cached': True}
-    if any(j.get('active') and j.get('task_type') in ('translate', 'render', 'tts') for j in main_module().PROJECT_JOBS.values()):
+    active_jobs = list(main_module().PROJECT_JOBS.values()) + tab_context.all_active_jobs()
+    if any(j.get('active') and j.get('task_type') in ('translate', 'render', 'tts') for j in active_jobs):
         raise HTTPException(409, 'Tab 2 đang xử lý. Thử lại sau để ưu tiên tài nguyên cho video.')
     if not AI_LOCK.acquire(blocking=False):
         raise HTTPException(409, 'Đang có tác vụ AI khác ở Tab 3')
@@ -725,7 +740,12 @@ def publish(payload: PublishInput):
             raise HTTPException(400, 'Chưa kết nối tài khoản đích')
         destination = publishing.read_secret('facebook').get('page_id') if payload.platform == 'facebook' else hashlib.sha256(publishing.read_secret('youtube_token').get('refresh_token', '').encode()).hexdigest()
         fingerprint = hashlib.sha256(f'{path}|{path.stat().st_size}|{path.stat().st_mtime_ns}|{payload.platform}|{destination}'.encode()).hexdigest()
-        if not payload.allow_duplicate and any(j['kind'] == 'publish' and j['payload'].get('fingerprint') == fingerprint for j in store.task_list()):
+        if not payload.allow_duplicate and any(
+            j.get('tab_id') == tab_context.current_id()
+            and j['kind'] == 'publish'
+            and j['payload'].get('fingerprint') == fingerprint
+            for j in store.task_list()
+        ):
             raise HTTPException(409, 'Video đã có lượt upload. Tiếp tục lượt cũ trong lịch sử hoặc xác nhận cho phép đăng lại.')
         values = payload.model_dump()
         values.update(meta=meta, path=str(path), size=path.stat().st_size, mtime=path.stat().st_mtime_ns,
