@@ -157,7 +157,7 @@ def run_download(jid, payload):
                 main.save_project(pid, project)
                 projects = [project]
             else:
-                token = store.DOWNLOAD_CONTEXT.set((jid, payload.get('merge_episodes', False)))
+                token = store.DOWNLOAD_CONTEXT.set((jid, payload.get('merge_episodes', False), index, len(urls)))
                 try:
                     result = main.import_media_batch(main.UnifiedMediaImportPayload(
                         urls=[url], quality=payload['quality'], fetch_subs=payload['fetch_subs']))

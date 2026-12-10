@@ -13,7 +13,8 @@ import subprocess
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECTS_CACHE = os.path.join(APP_DIR, "data", "projects")
 VOICE_CACHE = os.path.join(APP_DIR, "data", "voice_previews")
-TRASH_DIR = r"E:\Trash\AI_Local_Cleanup\1_Quarantine_Candidates"
+import tempfile
+TRASH_DIR = r"E:\Trash\AI_Local_Cleanup\1_Quarantine_Candidates" if os.path.exists("E:\\") else os.path.join(tempfile.gettempdir(), "CineWeave_Cleanup")
 
 # ANSI Colors
 GREEN = "\033[32m"

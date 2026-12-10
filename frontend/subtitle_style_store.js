@@ -202,7 +202,7 @@
   ];
 
   const FONT_OPTIONS = [
-    { value: "Segoe UI", label: "Segoe UI (Chuẩn Việt)" },
+    { value: "Segoe UI", label: "Segoe UI" },
     { value: "Arial", label: "Arial" },
     { value: "Tahoma", label: "Tahoma" },
     { value: "Verdana", label: "Verdana" },

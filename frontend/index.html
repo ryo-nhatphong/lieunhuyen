@@ -374,11 +374,11 @@
           <div class="video-container" id="videoStageContainer">
             <video id="mainVideo" playsinline preload="auto"></video>
             <div class="video-overlay-layer" id="videoOverlayLayer">
-              <div class="blur-box-overlay" id="liveBlurOverlay" title="Kéo để di chuyển vùng làm mờ phụ đề gốc · Kéo góc phải dưới để đổi kích thước">
-                <span class="blur-box-label">Vùng mờ</span>
+              <div class="blur-box-overlay" id="liveBlurOverlay" data-i18n-title="st.blurRegionTitle" title="Drag to move original subtitle blur box · Drag bottom-right corner to resize">
+                <span class="blur-box-label" data-i18n="st.blurRegion">Blur box</span>
                 <div class="blur-resize-handle" id="blurResizeHandle"></div>
               </div>
-              <canvas class="subtitle-preview-canvas" id="subtitlePreviewCanvas" title="Kéo trực tiếp để đổi vị trí phụ đề"></canvas>
+              <canvas class="subtitle-preview-canvas" id="subtitlePreviewCanvas" data-i18n-title="st.subCanvasTitle" title="Drag directly to reposition subtitles"></canvas>
             </div>
           </div>
         </div>
@@ -439,9 +439,13 @@
               <span data-i18n="st.posSize">Position &amp; size</span>
               <div class="inline-action-row">
                 <button type="button" class="btn btn-sm btn-primary" id="btnAutoDetectHardsub" data-i18n="st.autoFind">Auto detect</button>
-                <button type="button" class="btn btn-sm" id="btnAlignBlurToSub" data-i18n="st.alignSub">Match sub</button>
+                <button type="button" class="btn btn-sm" id="btnAlignBlurToSub" data-i18n="st.alignSub">Sub → Blur</button>
               </div>
             </div>
+            <label class="chip-toggle" style="margin-bottom:6px;">
+              <input type="checkbox" id="chkSubFollowBlur" checked />
+              <span data-i18n="st.subFollowBlur">Subtitle follows blur</span>
+            </label>
             <div class="slider-row">
               <span class="field-label">X: <b id="lblBlurX">7</b>%</span>
               <input type="range" id="blurXRange" class="range-slider" min="0" max="90" step="0.5" value="7" />
@@ -660,43 +664,45 @@
     </div>
   </section>
 
-  <!-- FLOATING REAL-TIME TASK PROGRESS BAR -->
-  <div class="task-progress-bar-wrap" id="taskProgressWrap">
-    <div class="task-progress-header">
-      <div class="task-progress-title">
-        <span class="spinner" id="taskProgressSpinner"></span>
-        <span id="taskProgressTitleText">Đang xử lý...</span>
+  <!-- FLOATING REAL-TIME MULTI-TASK PROGRESS STACK -->
+  <div class="task-progress-stack" id="taskProgressStack">
+    <div class="task-progress-bar-wrap" id="taskProgressWrap">
+      <div class="task-progress-header">
+        <div class="task-progress-title">
+          <span class="spinner" id="taskProgressSpinner"></span>
+          <span id="taskProgressTitleText" data-i18n="ws.processing">Processing...</span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="task-progress-pct tabular-nums" id="taskProgressPctText">0%</span>
+          <button class="btn btn-sm btn-danger" id="btnCancelActiveJob" data-i18n="st.stopAndSave">Stop &amp; save</button>
+        </div>
       </div>
-      <div style="display:flex; align-items:center; gap:8px;">
-        <span class="task-progress-pct tabular-nums" id="taskProgressPctText">0%</span>
-        <button class="btn btn-sm btn-danger" id="btnCancelActiveJob">Dừng &amp; lưu</button>
+      <div class="task-progress-track">
+        <div class="task-progress-fill" id="taskProgressFill" style="width: 0%;"></div>
       </div>
-    </div>
-    <div class="task-progress-track">
-      <div class="task-progress-fill" id="taskProgressFill" style="width: 0%;"></div>
-    </div>
-    <div class="task-progress-sub">
-      <span id="taskProgressStepText">Đang khởi tạo...</span>
-      <span id="taskProgressEtaText"></span>
+      <div class="task-progress-sub">
+        <span id="taskProgressStepText" data-i18n="st.initializing">Initializing...</span>
+        <span id="taskProgressEtaText"></span>
+      </div>
     </div>
   </div>
 
   <!-- QUOTA EXHAUSTED COUNTDOWN CARD -->
   <div class="quota-countdown-card" id="quotaCountdownCard" role="alert">
     <div class="quota-card-head">
-      <b class="quota-card-title">Tạm dừng — Hết hạn mức API</b>
-      <button type="button" class="btn btn-sm" id="btnCloseQuotaCard" aria-label="Đóng thông báo">✕</button>
+      <b class="quota-card-title" data-i18n="st.quotaTitle">Paused — API quota limit reached</b>
+      <button type="button" class="btn btn-sm" id="btnCloseQuotaCard" data-i18n-aria="shell.close" aria-label="Close">✕</button>
     </div>
-    <div class="quota-card-msg" id="quotaCountdownMsg">
-      Đã lưu tiến độ. Tự dịch tiếp sau khi đếm ngược.
+    <div class="quota-card-msg" id="quotaCountdownMsg" data-i18n="st.quotaDesc">
+      Progress saved. Auto-resuming after countdown.
     </div>
     <div class="quota-timer-display" id="quotaTimerDisplay">00:45</div>
     <label class="quota-card-check">
       <input type="checkbox" id="chkQuotaAutoResume" checked />
-      <span>Tự dịch tiếp khi hết đếm ngược</span>
+      <span data-i18n="st.quotaAutoResume">Auto-resume when countdown ends</span>
     </label>
     <div class="inline-action-row">
-      <button type="button" class="btn btn-sm btn-primary" id="btnQuotaResumeNow" style="flex:1; justify-content:center;">Thử lại ngay</button>
+      <button type="button" class="btn btn-sm btn-primary" id="btnQuotaResumeNow" style="flex:1; justify-content:center;" data-i18n="st.quotaRetryNow">Retry now</button>
     </div>
   </div>
 
@@ -758,24 +764,24 @@
   <div class="modal-backdrop" id="bilibiliModal" role="dialog" aria-modal="true" aria-labelledby="biliModalTitle">
     <div class="modal-dialog" style="width: min(470px, 94vw); max-height: 88vh; overflow-y: auto;">
       <div class="modal-header">
-        <h3 id="biliModalTitle">Tải video từ link</h3>
-        <button type="button" class="btn btn-sm" id="btnCloseBiliModal" aria-label="Đóng">✕</button>
+        <h3 id="biliModalTitle" data-i18n="mod.dlTitle">Download from URL</h3>
+        <button type="button" class="btn btn-sm" id="btnCloseBiliModal" data-i18n-aria="shell.close" aria-label="Close">✕</button>
       </div>
       <div class="modal-body" style="gap: 10px;">
         <div>
           <div class="cluster-header" style="margin-bottom:5px;">
-            <label class="modal-field-title" for="biliInputUrl" style="margin:0;">Link video / Playlist</label>
-            <button class="btn btn-sm" id="btnProbeMediaUrls" type="button" title="Quét danh sách video từ link">Quét link</button>
+            <label class="modal-field-title" for="biliInputUrl" style="margin:0;" data-i18n="mod.dlLinks">Video / Playlist links</label>
+            <button class="btn btn-sm" id="btnProbeMediaUrls" type="button" data-i18n="st.probeLink" data-i18n-title="st.probeLinkTitle" title="Scan video list from link">Scan links</button>
           </div>
-          <textarea id="biliInputUrl" rows="3" style="width:100%; padding:7px 10px; font-size:12px;" placeholder="Mỗi dòng 1 link (YouTube, Bilibili, Douyin, TikTok, Hồng Quả...)"></textarea>
+          <textarea id="biliInputUrl" rows="3" style="width:100%; padding:7px 10px; font-size:12px;" data-i18n-placeholder="mod.dlPlaceholder" placeholder="One link per line (YouTube, Bilibili, Douyin, TikTok...)"></textarea>
         </div>
 
         <div id="dlProbeResultsBox" class="cluster-box modal-subcluster" style="display:none; max-height:150px; overflow-y:auto;">
           <div class="cluster-header" style="margin-bottom:6px;">
             <span id="dlProbeSummaryText" class="cue-badge">0 video</span>
             <div class="inline-action-row">
-              <button class="btn btn-sm" id="btnProbeSelectAll" type="button">Chọn hết</button>
-              <button class="btn btn-sm" id="btnProbeSelectNone" type="button">Bỏ chọn</button>
+              <button class="btn btn-sm" id="btnProbeSelectAll" type="button" data-i18n="mod.selectAll">Select all</button>
+              <button class="btn btn-sm" id="btnProbeSelectNone" type="button" data-i18n="mod.selectNone">Clear</button>
             </div>
           </div>
           <div id="dlProbeList" style="display:flex; flex-direction:column; gap:4px;"></div>
@@ -783,7 +789,7 @@
 
         <div style="display:flex; align-items:end; gap:10px;">
           <div class="compact-field" style="flex:1;">
-            <label for="biliQnSelect">Độ phân giải</label>
+            <label for="biliQnSelect" data-i18n="mod.resolution">Resolution</label>
             <select id="biliQnSelect">
               <option value="best">4K 30fps</option>
               <option value="1080" selected>1080p 30fps</option>
@@ -792,9 +798,9 @@
               <option value="360">360p 30fps</option>
             </select>
           </div>
-          <label class="chip-toggle" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;" title="Ghép tất cả tập đã chọn thành 1 video dài duy nhất">
+          <label class="chip-toggle" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;" data-i18n-title="dl.mergeEpisodes" title="Merge into 1 video">
             <input type="checkbox" id="chkDlMergeEpisodes" />
-            <span>Gộp 1 video</span>
+            <span data-i18n="mod.mergeOne">Merge 1 video</span>
           </label>
           <label class="chip-toggle" style="justify-content:center; height:32px; padding:0 12px; flex-shrink:0;">
             <input type="checkbox" id="chkDlFetchSubs" />
@@ -804,39 +810,39 @@
 
         <details id="hgAuthDetails" class="modal-details">
           <summary class="modal-details-summary">
-            <span>Cookie Hồng Quả</span>
-            <span id="hgAuthStatusBadge" class="muted-note">Chưa cấu hình</span>
+            <span data-i18n="mod.hgCookie">Hongguo Cookie</span>
+            <span id="hgAuthStatusBadge" class="muted-note" data-i18n="mod.notConfigured">Not configured</span>
           </summary>
           <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
-            <textarea id="hgCookieInput" rows="2" aria-label="Cookie Hồng Quả" style="width:100%; padding:6px 8px; font-size:11px;" placeholder="Dán Cookie (sessionid=...; ttwid=... hoặc cookies.txt Netscape)"></textarea>
+            <textarea id="hgCookieInput" rows="2" data-i18n-aria="mod.hgCookie" aria-label="Hongguo Cookie" style="width:100%; padding:6px 8px; font-size:11px;" data-i18n-placeholder="st.hgCookiePlaceholder" placeholder="Paste Hongguo Cookie (optional)"></textarea>
             <div class="inline-action-row">
-              <input id="hgDeviceIdInput" type="text" aria-label="device_id" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="device_id (tùy chọn)" />
-              <input id="hgIidInput" type="text" aria-label="iid" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="iid (tùy chọn)" />
+              <input id="hgDeviceIdInput" type="text" aria-label="device_id" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgDevPlaceholder" placeholder="device_id (optional)" />
+              <input id="hgIidInput" type="text" aria-label="iid" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgIidPlaceholder" placeholder="iid (optional)" />
             </div>
             <div class="inline-action-row">
-              <input id="hgProxyInput" type="text" aria-label="Proxy" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="Proxy tùy chọn (vd http://127.0.0.1:7890)" />
-              <button class="btn btn-sm btn-primary" id="btnSaveHgAuth" type="button">Lưu</button>
+              <input id="hgProxyInput" type="text" aria-label="Proxy" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="Proxy (e.g. http://127.0.0.1:7890)" />
+              <button class="btn btn-sm btn-primary" id="btnSaveHgAuth" type="button" data-i18n="st.hgSave">Save</button>
             </div>
           </div>
         </details>
 
         <div id="dlModalProgressWrap" class="modal-progress-box" style="display:none;">
           <div class="task-progress-header">
-            <div class="task-progress-title" id="dlModalProgressTitle">Đang tải video...</div>
+            <div class="task-progress-title" id="dlModalProgressTitle" data-i18n="st.dlVideoTitle">Downloading video...</div>
             <div class="task-progress-pct" id="dlModalProgressPct">0%</div>
           </div>
           <div class="task-progress-track">
             <div class="task-progress-fill" id="dlModalProgressFill" style="width:0%;"></div>
           </div>
           <div class="task-progress-sub">
-            <span id="dlModalProgressStep" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:75%;">Đang khởi tạo tiến trình...</span>
+            <span id="dlModalProgressStep" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:75%;" data-i18n="st.initializing">Initializing...</span>
             <span id="dlModalProgressEta" style="flex-shrink:0;"></span>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn" id="btnCancelBiliModal">Hủy</button>
-        <button type="button" class="btn btn-primary" id="btnConfirmImportBili" style="padding:7px 16px;">Tải về</button>
+        <button type="button" class="btn" id="btnCancelBiliModal" data-i18n="mod.cancel">Cancel</button>
+        <button type="button" class="btn btn-primary" id="btnConfirmImportBili" style="padding:7px 16px;" data-i18n="mod.downloadBtn">Download</button>
       </div>
     </div>
   </div>

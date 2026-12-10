@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.3`
-> **Cập nhật lần cuối:** 2026-12-09
-> **Trạng thái:** Hoàn tất bản v3.3 (vá toàn diện 50+ lỗi/xung đột backend-frontend, cửa sổ Frameless Windows 11 gộp thanh Tab, tối giản UI/UX + đa ngôn ngữ EN mặc định / VI).
+> **Phiên bản hiện tại:** `v3.3.1`
+> **Cập nhật lần cuối:** 2026-12-11
+> **Trạng thái:** Hoàn tất bản v3.3.1 (thanh tiến độ đa nhiệm & Queue thực, lưu phiên tab chống mất dự án, đồng bộ phụ đề ASS/Blur, Dark Mode bảng chọn màu Qt, sạch EN/VI và vá bộ cài Windows).
 
 ---
 
@@ -29,6 +29,12 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.3.1 (2026-12-11):**
+  - **Hệ thống thanh tiến độ đầy đủ & đa nhiệm (`workspace.*`, `app.js`, `index.html`, `styles.css`, `main.py`, `workspace_api.py`):** Sửa lỗi CSS `.job` bị `display: none` ẩn hàng đợi Queue, nối `%` tải thực tế từ `import_media_batch` sang Workspace, thêm thanh tiến độ cho Upload local, Probe link, OCR, Dịch bài đăng, Kho Tri Thức (`gate`), BGM, Gộp nhân vật và TTS lẻ; nâng cấp sang **xếp chồng nhiều thanh tiến độ cùng lúc (`#taskProgressStack` + `/api/jobs/active`)** và tự gắn lại khi chuyển tab/dự án.
+  - **Bền vững phiên Tab & Dự án (`tab_context.py`, `tabs.js`, `desktop_app.py`):** Thêm `GET/PUT /api/tabs/session` lưu phiên tab xuống `data/workspace/tabs_session.json` + tự quét khôi phục tab cũ và cố định `QWebEngineProfile` storage để tắt mở lại app không bị mất/ẩn dự án.
+  - **Đồng bộ Phụ đề & Vùng mờ (`render_service.py`, `app.js`, `index.html`, `desktop_app.py`):** Bật Dark Mode tương phản rõ cho hộp thoại `QColorDialog` chọn màu; đảo chiều kéo **phụ đề tự bám theo vùng mờ (`Sub → Blur`)**; đồng bộ `shadowOffsetX/Y` (`\xshad`/`\yshad`), `shadowBlur`, ngắt dòng theo `Tracking` (`letterSpacing`), giãn dòng `Leading` (`lineHeight`) và fallback `zh → vi` khi xuất ASS.
+  - **Chuẩn hóa song ngữ EN/VI & Sửa lỗi bộ cài (`i18n.js`, `workspace.js`, `tabs.*`, `index.html`, `subtitle_style_panel.js`, `film_names.js`, `Cai_Dat_Tat_Ca.bat`, `main.py`, `release_version.py`):** Loại bỏ toàn bộ chuỗi tiếng Việt bị lẫn ở chế độ EN trên Workspace/Tabs/Panel phụ đề/Modal tải; sửa lỗi quên escape `-^>` trong `Cai_Dat_Tat_Ca.bat`, gộp route `/api/health` bị trùng và fallback `TRASH_DIR`.
 
 - **Phiên bản v3.3 — Cập nhật 2026-12-09 (Ổn định hệ thống & Giao diện mới):**
   - **Vá toàn diện 6 trụ cột kỹ thuật (`backend/`, `frontend/`, `desktop_app.py`, `tests/test_regression_v33.py`):** Khóa nguyên tử `project.json` + chặn Path Traversal/XSS, quản lý vòng đời job `run_project_job()`, hỗ trợ `Range 206` cho QtWebEngine & đồng bộ TTS/BGM/Pacing, cách ly hoàn toàn cookie/tab đa phiên, xuất MP4 nguyên tử (`.part.mp4` → `os.replace`) và pass 76/76 `unittest`.

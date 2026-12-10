@@ -1684,18 +1684,29 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
 /* ============================================================================
    OVERLAYS, PROGRESS BAR, QUOTA CARD & MODALS
    ============================================================================ */
-.task-progress-bar-wrap {
+.task-progress-stack {
   position: fixed;
-  bottom: 240px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(560px, 92vw);
+  right: 16px;
+  bottom: 16px;
+  width: min(420px, 92vw);
+  max-height: 68vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  z-index: 250;
+  pointer-events: none;
+}
+
+.task-progress-bar-wrap {
+  position: static;
+  width: 100%;
   background: var(--cw-bg-header, #232323);
   border: 1px solid var(--cw-accent-primary-hover, #2680EB);
   border-radius: var(--cw-radius-lg, 6px);
   padding: 10px 14px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.85);
-  z-index: 150;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.78);
+  pointer-events: auto;
   display: none;
   flex-direction: column;
   gap: 7px;

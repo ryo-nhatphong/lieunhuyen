@@ -6,19 +6,21 @@ const stageLabel = mode => (window.t ? window.t('stage.' + mode) : mode);
 const byId = id => document.getElementById(id);
 let serial = 0;
 function persist(){
- localStorage.setItem('cw-workspace-tabs',JSON.stringify({activeTabId:workspaces.activeTabId,tabs:Object.values(workspaces.tabs).map(t=>({tabId:t.tabId,title:t.title,project:t.project,mode:t.views.get(t.activeView)?.mode || 'download'}))}));
+ const payload={activeTabId:workspaces.activeTabId,tabs:Object.values(workspaces.tabs).map(t=>({tabId:t.tabId,title:t.title,project:t.project,mode:t.views.get(t.activeView)?.mode || 'download'}))};
+ localStorage.setItem('cw-workspace-tabs',JSON.stringify(payload));
+ fetch('/api/tabs/session',{method:'PUT',headers:{'Content-Type':'application/json','X-Cineweave':'workspace'},body:JSON.stringify(payload)}).catch(()=>{});
 }
 function report(error){byId('tabError').hidden=false;byId('tabError').textContent=error.message || String(error);}
 async function lifecycle(id, method){
  const r=await fetch('/api/tabs/'+id,{method,headers:{'X-Cineweave':'workspace'}});
- if(!r.ok)throw Error((await r.json()).detail || 'Không thể cập nhật tab');
+ if(!r.ok)throw Error((await r.json()).detail || (window.t ? window.t('tabs.updateErr') : 'Could not update tab'));
 }
 function renderTabs(){
  byId('tabBar').replaceChildren();
  for(const tab of Object.values(workspaces.tabs)){
   const row=document.createElement('div');row.className='workspace-tab';row.setAttribute('role','tab');row.setAttribute('aria-selected',String(tab.tabId===workspaces.activeTabId));row.dataset.tabId=tab.tabId;
   const title=document.createElement('button');title.className='label';title.textContent=tab.title;title.title=tab.title;title.disabled=tab.closing;title.onclick=()=>activate(tab.tabId);
-  const close=document.createElement('button');close.className='close';close.textContent='×';close.setAttribute('aria-label','Đóng '+tab.title);close.disabled=tab.closing;close.onclick=()=>closeTab(tab.tabId).catch(report);
+  const close=document.createElement('button');close.className='close';close.textContent='×';close.setAttribute('aria-label',(window.t ? window.t('shell.closeTab') : 'Close')+' '+tab.title);close.disabled=tab.closing;close.onclick=()=>closeTab(tab.tabId).catch(report);
   row.append(title,close);byId('tabBar').append(row);
  }
  for(const tab of Object.values(workspaces.tabs))for(const [key,pane] of tab.views) pane.frame.hidden=tab.tabId!==workspaces.activeTabId || key!==tab.activeView;
@@ -121,6 +123,15 @@ document.addEventListener('keydown',e=>{if(e.ctrlKey && e.key==='t'){e.preventDe
 const initial=new URLSearchParams(location.search);
 (async()=>{
  let saved;try{saved=JSON.parse(localStorage.getItem('cw-workspace-tabs') || 'null');}catch{}
+ if(!saved?.tabs?.length){
+  try{
+   const r=await fetch('/api/tabs/session');
+   if(r.ok){
+    const remote=await r.json();
+    if(remote?.tabs?.length)saved=remote;
+   }
+  }catch{}
+ }
  for(const entry of saved?.tabs || []){
   try{await createTab(entry.mode,entry.project,entry);}catch(error){report(error);}
  }

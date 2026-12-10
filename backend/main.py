@@ -283,11 +283,6 @@ def mutate_project(project_id: str, mutator: Callable[[Dict[str, Any]], None]) -
         return save_project(project_id, proj)
 
 
-@app.get("/api/health")
-def health_check() -> Dict[str, Any]:
-    return {"ok": True, "app": "cineweave"}
-
-
 class SettingsPayload(BaseModel):
     gemini_api_keys: List[str] = []
     default_model: str = "gemini-3.5-flash"
@@ -416,9 +411,11 @@ def health_check() -> Dict[str, Any]:
     tm_stats = knowledge_tm.get_stats()
     tm_entries = int(tm_stats.get("total_entries") or 0)
     return {
+        "ok": True,
         "status": "ok",
-        "app": "CineWeave Studio",
-        "version": "3.3",
+        "app": "cineweave",
+        "display_name": "CineWeave Studio",
+        "version": "3.3.1",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -1192,6 +1189,7 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
 
     progress_lock = threading.Lock()
     item_progress: Dict[int, int] = {i: 0 for i in range(total)}
+    ws_last_state = {"pct": -1.0, "detail": "", "ts": 0.0}
 
     def _report_item(item_idx: int, cur_pct: int, tot_pct: int, detail: str) -> None:
         with progress_lock:
@@ -1203,6 +1201,31 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
                 100 * total,
                 f"[Tập {item_idx + 1}/{total}] {detail}",
             )
+            if context:
+                ws_jid = context[0]
+                merge_mode = bool(context[1]) if len(context) > 1 else False
+                url_idx = int(context[2]) if len(context) > 2 else 0
+                total_urls = max(1, int(context[3])) if len(context) > 3 else 1
+                frac = max(0.0, min(1.0, overall / max(1, 100 * total)))
+                max_dl_pct = 88.0 if merge_mode else 99.0
+                ws_pct = round(((url_idx + frac) / total_urls) * max_dl_pct, 1)
+                ws_detail = (
+                    f"[{url_idx + 1}/{total_urls}] {detail}"
+                    if total_urls > 1
+                    else (f"[Tập {item_idx + 1}/{total}] {detail}" if total > 1 else str(detail or ""))
+                )
+                now = time.time()
+                if (
+                    abs(ws_pct - ws_last_state["pct"]) >= 0.5
+                    or (ws_detail != ws_last_state["detail"] and now - ws_last_state["ts"] >= 0.35)
+                ):
+                    ws_last_state["pct"] = ws_pct
+                    ws_last_state["detail"] = ws_detail
+                    ws_last_state["ts"] = now
+                    try:
+                        workspace_store.update_task(ws_jid, percent=ws_pct, detail=ws_detail)
+                    except Exception:
+                        pass
 
     def _process_one(item_idx: int, url: str) -> Dict[str, Any]:
         if _is_job_cancelled(job_id):
@@ -1684,6 +1707,55 @@ def get_project_progress(project_id: str) -> Dict[str, Any]:
         if not job:
             return {"active": False, "percent": 0.0, "detail": ""}
         return dict(job)
+
+
+@app.get("/api/jobs/active")
+def get_all_active_jobs() -> Dict[str, Any]:
+    """Return all currently active project jobs + workspace queue jobs for multi-progress display."""
+    cur_tab = tab_context.current_id()
+    items: List[Dict[str, Any]] = []
+    with tab_context.LOCK:
+        for pid, job in PROJECT_JOBS.items():
+            if not job or not job.get("active"):
+                continue
+            j_tab = job.get("tab_id")
+            if j_tab and cur_tab and j_tab != cur_tab and not str(pid).startswith("global_"):
+                continue
+            items.append({
+                "key": f"proj:{pid}",
+                "source": "project",
+                "id": pid,
+                "title": job.get("title") or "Processing...",
+                "percent": float(job.get("percent") or 0.0),
+                "detail": job.get("detail") or job.get("step") or "",
+                "eta_sec": job.get("eta_sec") or 0,
+                "status": job.get("status") or "running",
+                "active": True,
+                "cancellable": not str(pid).startswith("global_knowledge"),
+            })
+    try:
+        for t in workspace_store.task_list():
+            if t.get("status") not in ("queued", "running"):
+                continue
+            if cur_tab and t.get("tab_id") and t.get("tab_id") != cur_tab:
+                continue
+            kind = t.get("kind") or "download"
+            label = "Download video" if kind == "download" else ("Merge video" if kind == "merge" else f"Publish ({t.get('payload', {}).get('platform', '')})")
+            items.append({
+                "key": f"ws:{t['id']}",
+                "source": "workspace",
+                "id": t["id"],
+                "title": label,
+                "percent": float(t.get("percent") or 0.0),
+                "detail": t.get("detail") or "",
+                "eta_sec": 0,
+                "status": t.get("status") or "running",
+                "active": True,
+                "cancellable": True,
+            })
+    except Exception:
+        pass
+    return {"jobs": items}
 
 
 @app.post("/api/projects/{project_id}/cancel-job")
@@ -2652,52 +2724,64 @@ def merge_same_speaker_cues_endpoint(project_id: str) -> Dict[str, Any]:
     Eliminates speech clipping and inter-cue collisions.
     """
     proj = load_project(project_id)
-    cues = proj.get("cues") or []
-    merged_count = 0
-    i = 0
-    while i < len(cues) - 1:
-        c1, c2 = cues[i], cues[i + 1]
-        spk1 = (c1.get("speaker") or "").strip()
-        spk2 = (c2.get("speaker") or "").strip()
-        gap = c2["start_ms"] - c1["end_ms"]
-        total_dur = c2["end_ms"] - c1["start_ms"]
-        
-        # Merge if same speaker and small gap and total length is manageable
-        if spk1 and spk1 == spk2 and gap <= 250 and total_dur <= 5500:
-            c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
-            j_zh = "" if any("\u4e00" <= ch <= "\u9fff" for ch in (c1.get("source_text","") + c2.get("source_text",""))) else " "
-            c1["source_text"] = f"{c1.get('source_text','').strip()}{j_zh}{c2.get('source_text','').strip()}".strip()
-            c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
-            for orphan_rel in (c1.get("tts_file"), c2.get("tts_file")):
-                if orphan_rel:
-                    try:
-                        orphan_p = _safe_resolve_under(PROJECTS_DIR / project_id, orphan_rel)
-                        if orphan_p.is_file():
-                            orphan_p.unlink()
-                    except Exception:
-                        pass
-            c1["tts_file"] = None
-            c1["tts_audio_url"] = None
-            c1["tts_duration_ms"] = 0
-            c1["tts_baked_duration_ms"] = 0
-            c1["tts_speed"] = 1.0
-            c1["tts_baked_speed"] = 1.0
-            c1["tts_playback_rate"] = 1.0
-            cues.pop(i + 1)
-            merged_count += 1
-        else:
-            i += 1
-            
-    for idx, c in enumerate(cues, 1):
-        c["index"] = idx
+    _start_job(project_id, "merge_speakers", "🔗 Đang gộp câu cùng nhân vật...", 100)
+    try:
+        cues = proj.get("cues") or []
+        total_initial = max(1, len(cues))
+        _update_job(project_id, 20, 100, f"Đang rà soát {len(cues)} câu thoại...")
+        merged_count = 0
+        i = 0
+        while i < len(cues) - 1:
+            c1, c2 = cues[i], cues[i + 1]
+            spk1 = (c1.get("speaker") or "").strip()
+            spk2 = (c2.get("speaker") or "").strip()
+            gap = c2["start_ms"] - c1["end_ms"]
+            total_dur = c2["end_ms"] - c1["start_ms"]
 
-    def _apply_merge(fresh: Dict[str, Any]) -> None:
-        fresh["cues"] = cues
-        if merged_count > 0:
-            _invalidate_pacing_plan(fresh)
+            # Merge if same speaker and small gap and total length is manageable
+            if spk1 and spk1 == spk2 and gap <= 250 and total_dur <= 5500:
+                c1["end_ms"] = max(c1["end_ms"], c2["end_ms"])
+                j_zh = "" if any("\u4e00" <= ch <= "\u9fff" for ch in (c1.get("source_text","") + c2.get("source_text",""))) else " "
+                c1["source_text"] = f"{c1.get('source_text','').strip()}{j_zh}{c2.get('source_text','').strip()}".strip()
+                c1["translated_text"] = f"{c1.get('translated_text','').strip()} {c2.get('translated_text','').strip()}".strip()
+                for orphan_rel in (c1.get("tts_file"), c2.get("tts_file")):
+                    if orphan_rel:
+                        try:
+                            orphan_p = _safe_resolve_under(PROJECTS_DIR / project_id, orphan_rel)
+                            if orphan_p.is_file():
+                                orphan_p.unlink()
+                        except Exception:
+                            pass
+                c1["tts_file"] = None
+                c1["tts_audio_url"] = None
+                c1["tts_duration_ms"] = 0
+                c1["tts_baked_duration_ms"] = 0
+                c1["tts_speed"] = 1.0
+                c1["tts_baked_speed"] = 1.0
+                c1["tts_playback_rate"] = 1.0
+                cues.pop(i + 1)
+                merged_count += 1
+            else:
+                i += 1
+            if i % 50 == 0:
+                pct = min(85, 20 + int((i / total_initial) * 65))
+                _update_job(project_id, pct, 100, f"Đang gộp câu thoại ({merged_count} cặp đã gộp)...")
 
-    proj = mutate_project(project_id, _apply_merge)
-    return {"project": proj, "merged_count": merged_count}
+        for idx, c in enumerate(cues, 1):
+            c["index"] = idx
+
+        def _apply_merge(fresh: Dict[str, Any]) -> None:
+            fresh["cues"] = cues
+            if merged_count > 0:
+                _invalidate_pacing_plan(fresh)
+
+        proj = mutate_project(project_id, _apply_merge)
+        _update_job(project_id, 100, 100, f"Đã gộp xong {merged_count} cặp câu.")
+        _finish_job(project_id)
+        return {"project": proj, "merged_count": merged_count}
+    except Exception as exc:
+        _finish_job(project_id, error=str(exc))
+        raise
 
 
 @app.post("/api/projects/{project_id}/detect-hardsub")

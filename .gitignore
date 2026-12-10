@@ -38,6 +38,9 @@ data/thumbnails/
 data/maintenance/
 data/publishing/
 data/workspace/
+data/webengine_profile/
+data/panel_config.json
+data/api_keys.vault
 *.mp3
 *.mp4
 *.webm

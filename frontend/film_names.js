@@ -1,11 +1,13 @@
 /* Name review uses the current workspace's project and the shared film dictionary. */
 document.addEventListener('DOMContentLoaded', () => {
   const panel = el('filmNamePanel');
+  const T = (k) => (window.t ? window.t(k) : k);
+  const TF = (k, vars = {}) => Object.entries(vars).reduce((s, [a, b]) => s.replaceAll('{' + a + '}', String(b)), T(k));
   async function request(pid, route, body) {
     const options = body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {};
     const response = await fetch('/api/projects/' + encodeURIComponent(pid) + '/' + route, options);
     const data = await response.json();
-    if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : 'Kiểm tra tên, mã phim và câu dịch.');
+    if (!response.ok) throw Error(typeof data.detail === 'string' ? data.detail : T('fn.errCheck'));
     return data;
   }
   function control(label, action) {
@@ -35,20 +37,20 @@ document.addEventListener('DOMContentLoaded', () => {
       return line;
     }
     function suggest(z, v) { el('filmZh').value = z; el('filmVi').value = v; }
-    for (const r of data.rules) row(r.zh+' → '+r.vi+' · '+(r.locked?'Đã khóa':'Tự học'));
+    for (const r of data.rules) row(r.zh+' → '+r.vi+' · '+(r.locked?T('fn.locked'):T('fn.autoLearned')));
     for (const r of data.evidence) {
-      const line = row(r.zh+' → '+r.vi+' · '+r.count+' câu');
+      const line = row(r.zh+' → '+r.vi+' · '+TF('fn.cuesCount',{n:r.count}));
       line.title = r.sample;
-      line.append(control('Chọn tên', () => suggest(r.zh,r.vi)));
+      line.append(control(T('fn.pickName'), () => suggest(r.zh,r.vi)));
     }
-    for (const r of data.history) row(r.vi+' · '+r.count+' câu trong kho').append(control('Chọn', () => suggest(zh,r.vi)));
-    if (search && !data.history.length) row('Chưa có tên Việt trong kho.');
-    row('Cần duyệt: '+data.affected.length);
+    for (const r of data.history) row(r.vi+' · '+TF('fn.historyCount',{n:r.count})).append(control(T('fn.pick'), () => suggest(zh,r.vi)));
+    if (search && !data.history.length) row(T('fn.noHistory'));
+    row(TF('fn.needReview',{n:data.affected.length}));
     for (const c of data.affected) {
-      const line = row(c.title+' · câu '+c.index+' · '+c.source+' · Chuẩn: '+c.expected.join(', '));
+      const line = row(c.title+' · '+T('fn.cueLabel')+' '+c.index+' · '+c.source+' · '+T('fn.expected')+' '+c.expected.join(', '));
       const input = document.createElement('textarea');
       input.value = c.text;
-      line.append(input,control('Duyệt', async () => {
+      line.append(input,control(T('fn.approve'), async () => {
         const saved = await request(c.project_id,'name-review',{cue_id:c.cue_id,previous:c.text,text:input.value});
         if(state.project.id===saved.id){state.project=saved;renderAllViews();}
         await refresh();

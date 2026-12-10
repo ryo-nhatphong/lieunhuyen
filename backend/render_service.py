@@ -241,7 +241,11 @@ def _escape_ass_text(text: str) -> str:
 
 
 def _wrap_ass_lines(
-    text: str, font_family: str, px_size: int, max_width_px: float
+    text: str,
+    font_family: str,
+    px_size: int,
+    max_width_px: float,
+    letter_spacing: float = 0.0,
 ) -> List[str]:
     """Wrap long subtitle lines (including unspaced CJK) using real Pillow font metrics."""
     pil_font = resolve_font(font_family, px_size)
@@ -249,11 +253,14 @@ def _wrap_ass_lines(
     def _measure(s: str) -> float:
         try:
             bbox = pil_font.getbbox(s)
-            return float(bbox[2] - bbox[0])
+            w = float(bbox[2] - bbox[0])
         except cancellation.TaskCancelled:
             raise
         except Exception:
-            return float(len(s)) * px_size * 0.56
+            w = float(len(s)) * px_size * 0.56
+        if letter_spacing and len(s) > 1:
+            w += letter_spacing * (len(s) - 1)
+        return w
 
     out_lines: List[str] = []
     for raw_line in (text or "").splitlines():
@@ -401,6 +408,8 @@ def write_ass_subtitles_for_long_video(
             "shadowColor": "shadow_color",
             "shadowOpacity": "shadow_opacity",
             "shadowBlur": "shadow_blur",
+            "shadowOffsetX": "shadow_offset_x",
+            "shadowOffsetY": "shadow_offset_y",
             "posX": "pos_x_pct",
             "posY": "pos_y_pct",
         }
@@ -475,7 +484,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         elif display_mode == "bilingual":
             main_t, sec_t = (vi_txt or zh_txt), (zh_txt if vi_txt else "")
         else:
-            main_t, sec_t = zh_txt, ""
+            main_t, sec_t = (zh_txt or vi_txt), ""
 
         if not main_t:
             continue
@@ -508,11 +517,14 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             else 0.0
         )
         sec_stroke_w = stroke_w * 0.78
-        shad_d = (
-            max(0.0, float(st.get("shadow_blur", 4)) * 0.35 * scale_factor)
-            if st.get("shadow_enabled", True)
-            else 0.0
-        )
+        shadow_enabled = bool(st.get("shadow_enabled", True))
+        if shadow_enabled:
+            shad_x = float(st.get("shadow_offset_x", 2.0)) * scale_factor * cue_scale
+            shad_y = float(st.get("shadow_offset_y", 2.0)) * scale_factor * cue_scale
+            shad_blur = max(0.0, min(3.0, float(st.get("shadow_blur", 4.0)) * 0.15 * scale_factor))
+            shad_tags = f"\\xshad{shad_x:.1f}\\yshad{shad_y:.1f}" + (f"\\blur{shad_blur:.1f}" if shad_blur > 0.1 else "")
+        else:
+            shad_tags = "\\xshad0\\yshad0\\shad0"
 
         align_mode = st.get("text_align", "center")
         an_code = 4 if align_mode == "left" else (6 if align_mode == "right" else 5)
@@ -523,8 +535,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         end_str = ms_to_ass_time(e_ms)
 
         max_text_w = max(120.0, vw * 0.88)
-        main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w)
-        sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w) if sec_t else []
+        main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w, spacing)
+        sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w, spacing) if sec_t else []
 
         # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing
         bg_enabled = bool(st.get("bg_enabled", True))
@@ -554,26 +566,35 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 f"{{\\an7\\pos({box_left:.1f},{box_top:.1f})\\1c{bg_bgr}\\1a{bg_alpha}\\bord0\\shad0\\p1}}{path_cmd}{{\\p0}}"
             )
 
-        # Layer 1: Styled Subtitle Text
-        tags = (
-            f"\\an{an_code}\\pos({pos_x},{pos_y})"
-            f"\\fn{font_family}\\fs{px_size}\\b{bold_tag}\\i{italic_tag}\\u{under_tag}"
-            f"\\fsp{spacing:.1f}\\1c{prim_bgr}\\1a{prim_a}\\3c{out_bgr}\\3a{out_a}\\4c{shad_bgr}\\4a{shad_a}"
-            f"\\bord{stroke_w:.1f}\\shad{shad_d:.1f}"
+        # Layer 1: Styled Subtitle Text (per-line positioned to honor exact line_height/Leading)
+        line_step = px_size * line_h
+        sec_line_step = sec_px_size * line_h
+        total_block_h = len(main_lines) * line_step + (
+            len(sec_lines) * sec_line_step + px_size * 0.15 if sec_lines else 0.0
         )
-        main_ass = "\\N".join(_escape_ass_text(ln) for ln in main_lines)
-        if sec_lines:
-            sec_ass = "\\N".join(_escape_ass_text(ln) for ln in sec_lines)
-            dialogue_txt = (
-                f"{{{tags}}}{main_ass}\\N"
-                f"{{\\fs{sec_px_size}\\bord{sec_stroke_w:.1f}\\1c{sec_bgr}\\1a{prim_a}}}{sec_ass}"
+        cur_y = float(pos_y) - total_block_h / 2.0 + line_step / 2.0
+        base_tags_tpl = (
+            f"\\an{an_code}"
+            f"\\fn{font_family}\\b{bold_tag}\\i{italic_tag}\\u{under_tag}"
+            f"\\fsp{spacing:.1f}\\3c{out_bgr}\\3a{out_a}\\4c{shad_bgr}\\4a{shad_a}"
+            f"{shad_tags}"
+        )
+        for ln in main_lines:
+            ly = int(round(cur_y))
+            tags = f"{base_tags_tpl}\\pos({pos_x},{ly})\\fs{px_size}\\bord{stroke_w:.1f}\\1c{prim_bgr}\\1a{prim_a}"
+            events.append(
+                f"Dialogue: 1,{start_str},{end_str},Default,,0,0,0,,{{{tags}}}{_escape_ass_text(ln)}"
             )
-        else:
-            dialogue_txt = f"{{{tags}}}{main_ass}"
-
-        events.append(
-            f"Dialogue: 1,{start_str},{end_str},Default,,0,0,0,,{dialogue_txt}"
-        )
+            cur_y += line_step
+        if sec_lines:
+            cur_y = cur_y - line_step / 2.0 + px_size * 0.15 + sec_line_step / 2.0
+            for ln in sec_lines:
+                ly = int(round(cur_y))
+                tags = f"{base_tags_tpl}\\pos({pos_x},{ly})\\fs{sec_px_size}\\bord{sec_stroke_w:.1f}\\1c{sec_bgr}\\1a{prim_a}"
+                events.append(
+                    f"Dialogue: 1,{start_str},{end_str},Default,,0,0,0,,{{{tags}}}{_escape_ass_text(ln)}"
+                )
+                cur_y += sec_line_step
 
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8-sig")
     return ass_path

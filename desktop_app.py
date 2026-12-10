@@ -90,6 +90,53 @@ def launch_qt_desktop(on_ready=None) -> int:
 
     qt_app = QApplication(sys.argv)
     qt_app.setApplicationName("CineWeave Studio")
+    qt_app.setStyle("Fusion")
+    qt_app.setStyleSheet("""
+        QDialog, QColorDialog, QMessageBox {
+            background-color: #1B1B1F;
+            color: #EAEAEF;
+        }
+        QDialog QLabel, QColorDialog QLabel, QMessageBox QLabel {
+            color: #EAEAEF;
+            background: transparent;
+        }
+        QDialog QPushButton, QColorDialog QPushButton, QMessageBox QPushButton {
+            background-color: #2B2B32;
+            color: #F2F2F5;
+            border: 1px solid #454550;
+            border-radius: 4px;
+            padding: 5px 12px;
+            min-height: 22px;
+        }
+        QDialog QPushButton:hover, QColorDialog QPushButton:hover, QMessageBox QPushButton:hover {
+            background-color: #383842;
+            border-color: #5C5C6B;
+        }
+        QDialog QPushButton:pressed, QColorDialog QPushButton:pressed, QMessageBox QPushButton:pressed {
+            background-color: #1473E6;
+            border-color: #2680EB;
+            color: #FFFFFF;
+        }
+        QDialog QLineEdit, QColorDialog QLineEdit,
+        QDialog QSpinBox, QColorDialog QSpinBox {
+            background-color: #111115;
+            color: #F2F2F5;
+            border: 1px solid #454550;
+            border-radius: 3px;
+            padding: 2px 5px;
+            selection-background-color: #1473E6;
+            selection-color: #FFFFFF;
+        }
+        QMenu {
+            background-color: #1E1E22;
+            color: #EAEAEF;
+            border: 1px solid #3C3C46;
+        }
+        QMenu::item:selected {
+            background-color: #1473E6;
+            color: #FFFFFF;
+        }
+    """)
     if ICON_PATH.exists():
         qt_app.setWindowIcon(QIcon(str(ICON_PATH)))
 
@@ -133,7 +180,7 @@ def launch_qt_desktop(on_ready=None) -> int:
     win.setWindowTitle("CineWeave Studio")
     win.resize(1480, 910)
     win.setMinimumSize(1040, 660)
-    win.setStyleSheet("background-color: #0E0E10;")
+    win.setStyleSheet("QMainWindow { background-color: #0E0E10; }")
 
     windows = [win]
 
@@ -250,7 +297,12 @@ def launch_qt_desktop(on_ready=None) -> int:
         else:
             download.cancel()
 
-    QWebEngineProfile.defaultProfile().downloadRequested.connect(on_download_requested)
+    profile = QWebEngineProfile.defaultProfile()
+    profile_dir = BASE_DIR / "data" / "webengine_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    profile.setPersistentStoragePath(str(profile_dir / "storage"))
+    profile.setCachePath(str(profile_dir / "cache"))
+    profile.downloadRequested.connect(on_download_requested)
 
     view.setUrl(QUrl(APP_URL + '/tabs.html?view=' + selected))
     sockets = []

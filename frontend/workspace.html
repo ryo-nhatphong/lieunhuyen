@@ -5,6 +5,7 @@
 <body><header><a class="brand" href="/workspace.html"><span class="brand-mark" aria-hidden="true">CW</span> <span>CineWeave</span></a><nav id="navigation" aria-label="Workflow"></nav><span id="connection" role="status" data-i18n="ws.connecting">Connecting…</span></header>
 <main><div class="heading"><div class="heading-title"><span class="eyebrow" id="step"></span><h1 id="title"></h1><span id="subtitle" class="heading-sub"></span></div><div id="projectBar"><label><span data-i18n="ws.project">Project</span><select id="project"></select></label><button type="button" id="refresh" data-i18n="ws.refresh">Refresh</button></div></div>
 <div id="notice" role="status" aria-live="polite"></div>
+<div id="wsProgress" class="ws-progress" hidden><div class="job-head"><strong id="wsProgressTitle"></strong><span id="wsProgressPct" class="job-pct"></span></div><progress id="wsProgressBar" max="100" value="0"></progress><p id="wsProgressDetail" class="small"></p></div>
 <section id="download" hidden>
  <div class="columns"><article><h2 data-i18n="dl.source">Video links</h2>
  <textarea id="urls" rows="5" data-i18n-placeholder="dl.urlsPlaceholder" placeholder="One link per line (Bilibili, YouTube, BV code...)"></textarea>
@@ -56,5 +57,5 @@
 </section>
 <article id="jobPanel"><div class="row"><h2 data-i18n="ws.queue">Queue</h2><button type="button" id="refreshJobs" data-i18n="ws.refresh">Refresh</button></div><div id="jobs"></div></article>
 </main>
-<dialog id="gate"><h2 data-i18n="gate.title">Knowledge Base required</h2><p data-i18n="gate.desc">Local Knowledge Base is not downloaded yet. Download it to get started.</p><button type="button" class="primary" id="syncKnowledge" data-i18n="gate.cta">Download now</button><p id="gateStatus"></p></dialog>
+<dialog id="gate"><h2 data-i18n="gate.title">Knowledge Base required</h2><p data-i18n="gate.desc">Local Knowledge Base is not downloaded yet. Download it to get started.</p><button type="button" class="primary" id="syncKnowledge" data-i18n="gate.cta">Download now</button><progress id="gateProgress" max="100" value="0" hidden></progress><p id="gateStatus"></p></dialog>
 <script src="/workspace.js"></script></body></html>

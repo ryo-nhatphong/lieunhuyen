@@ -43,9 +43,17 @@ function showToast(msg, isError = false) {
 // ---------------------------------------------------------------------------
 // REAL-TIME PROGRESS BAR & QUOTA COUNTDOWN MANAGER
 // ---------------------------------------------------------------------------
-function startProgressPolling(projectId, initialTitle = "Đang xử lý tác vụ...") {
-  stopProgressPolling(true);
+function startProgressPolling(projectId, initialTitle = "Đang xử lý tác vụ...", reattached = false) {
+  clearTimeout(state.progressHideTimer);
+  clearTimeout(state.dlHideTimer);
+  state.progressHideTimer = null;
+  state.dlHideTimer = null;
+  if (state.progressTimer) {
+    clearInterval(state.progressTimer);
+    state.progressTimer = null;
+  }
   state.activeJobProjectId = projectId;
+  state.progressReattached = Boolean(reattached);
   state.jobCancelled = false;
   state.progressStartTime = Date.now();
   const isDlModal = projectId === "global_import" && Boolean(el("dlModalProgressWrap"));
@@ -56,20 +64,25 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
     if (wrap) wrap.classList.remove("active");
     dlWrap.style.display = "flex";
     el("dlModalProgressTitle").textContent = initialTitle;
-    el("dlModalProgressPct").textContent = "1%";
-    el("dlModalProgressFill").style.width = "1%";
-    el("dlModalProgressStep").textContent = "Đang khởi tạo tiến trình...";
-    el("dlModalProgressEta").textContent = "";
+    if (!reattached) {
+      el("dlModalProgressPct").textContent = "1%";
+      el("dlModalProgressFill").style.width = "1%";
+      el("dlModalProgressStep").textContent = "Đang khởi tạo tiến trình...";
+      el("dlModalProgressEta").textContent = "";
+    }
   } else if (wrap) {
     wrap.classList.add("active");
     el("taskProgressTitleText").textContent = initialTitle;
-    el("taskProgressPctText").textContent = "1%";
-    el("taskProgressFill").style.width = "1%";
-    el("taskProgressStepText").textContent = "Đang khởi tạo tiến trình...";
-    el("taskProgressEtaText").textContent = "";
+    if (!reattached) {
+      el("taskProgressPctText").textContent = "1%";
+      el("taskProgressFill").style.width = "1%";
+      el("taskProgressStepText").textContent = "Đang khởi tạo tiến trình...";
+      el("taskProgressEtaText").textContent = "";
+    }
   }
 
-  state.progressTimer = setInterval(async () => {
+  let seenActive = Boolean(reattached);
+  const pollOnce = async () => {
     if (!projectId) return;
     try {
       const res = await fetch(`/api/projects/${projectId}/progress`);
@@ -85,9 +98,15 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
           state.jobFailed = true;
           stopProgressPolling(true);
           showToast(job.detail || job.error || 'Tác vụ thất bại.', true);
+        } else if (state.progressReattached && seenActive) {
+          stopProgressPolling(false);
+          if (state.project && state.project.id === projectId) {
+            loadProject(projectId).catch(() => {});
+          }
         }
         return;
       }
+      seenActive = true;
 
       const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
       const pctLabel = `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`;
@@ -108,6 +127,8 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
         etaText = rmMin > 0 ? `Còn ~${rmMin}p ${rmSec}s` : `Còn ~${rmSec}s`;
       }
 
+      clearTimeout(state.progressHideTimer);
+      clearTimeout(state.dlHideTimer);
       if (isDlModal && dlWrap) {
         if (wrap) wrap.classList.remove("active");
         dlWrap.style.display = "flex";
@@ -125,15 +146,198 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
         el("taskProgressEtaText").textContent = etaText;
       }
     } catch (_) {}
-  }, 420);
+  };
+
+  if (reattached) pollOnce();
+  state.progressTimer = setInterval(pollOnce, 420);
 }
+
+async function syncActiveProjectProgress(projectId) {
+  if (!projectId) return;
+  try {
+    const res = await fetch(`/api/projects/${projectId}/progress`);
+    if (!res.ok) return;
+    const job = await res.json();
+    if (job && job.active) {
+      if (!state.progressTimer || state.activeJobProjectId !== projectId) {
+        startProgressPolling(projectId, job.title || "Đang xử lý tác vụ...", true);
+      } else {
+        const wrap = el("taskProgressWrap");
+        if (wrap) wrap.classList.add("active");
+      }
+    }
+  } catch (_) {}
+}
+
+const _extraProgressCards = new Map();
+
+function upsertProgressCard(key, opts = {}) {
+  const stack = el("taskProgressStack");
+  if (!stack) return;
+  let entry = _extraProgressCards.get(key);
+  if (!entry) {
+    const card = document.createElement("div");
+    card.className = "task-progress-bar-wrap active";
+    card.dataset.progressKey = key;
+    card.innerHTML = `
+      <div class="task-progress-header">
+        <div class="task-progress-title">
+          <span class="spinner"></span>
+          <span class="tp-title"></span>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span class="task-progress-pct tabular-nums tp-pct">0%</span>
+          <button type="button" class="btn btn-sm btn-danger tp-cancel" style="display:none;"></button>
+        </div>
+      </div>
+      <div class="task-progress-track">
+        <div class="task-progress-fill tp-fill" style="width:2%;"></div>
+      </div>
+      <div class="task-progress-sub">
+        <span class="tp-step"></span>
+        <span class="tp-eta"></span>
+      </div>`;
+    stack.appendChild(card);
+    entry = {
+      card,
+      titleEl: card.querySelector(".tp-title"),
+      pctEl: card.querySelector(".tp-pct"),
+      fillEl: card.querySelector(".tp-fill"),
+      stepEl: card.querySelector(".tp-step"),
+      etaEl: card.querySelector(".tp-eta"),
+      cancelBtn: card.querySelector(".tp-cancel"),
+      hideTimer: null,
+      startedAt: Date.now(),
+      onCancel: null,
+    };
+    entry.cancelBtn.addEventListener("click", async () => {
+      if (typeof entry.onCancel === "function") {
+        entry.cancelBtn.disabled = true;
+        try { await entry.onCancel(); } finally { entry.cancelBtn.disabled = false; }
+      }
+    });
+    _extraProgressCards.set(key, entry);
+  }
+  clearTimeout(entry.hideTimer);
+  entry.hideTimer = null;
+  entry.card.classList.add("active");
+  const pct = Math.max(0, Math.min(100, Number(opts.percent ?? 0)));
+  entry.titleEl.textContent = opts.title || (window.t ? window.t("ws.processing") : "Processing...");
+  entry.pctEl.textContent = `${pct.toFixed(pct % 1 === 0 ? 0 : 1)}%`;
+  entry.fillEl.style.width = `${Math.max(2, pct)}%`;
+  entry.stepEl.textContent = opts.detail || "";
+  entry.etaEl.textContent = opts.eta || "";
+  entry.onCancel = opts.onCancel || null;
+  if (opts.cancellable && opts.onCancel) {
+    entry.cancelBtn.style.display = "";
+    entry.cancelBtn.textContent = window.t ? window.t("ws.stop") : "Stop";
+  } else {
+    entry.cancelBtn.style.display = "none";
+  }
+}
+
+function finishProgressCard(key, hideImmediate = false) {
+  const entry = _extraProgressCards.get(key);
+  if (!entry) return;
+  clearTimeout(entry.hideTimer);
+  if (hideImmediate) {
+    entry.card.remove();
+    _extraProgressCards.delete(key);
+    return;
+  }
+  entry.pctEl.textContent = "100%";
+  entry.fillEl.style.width = "100%";
+  entry.hideTimer = setTimeout(() => {
+    entry.card.remove();
+    _extraProgressCards.delete(key);
+  }, 900);
+}
+
+let _globalJobsTick = 0;
+let _globalJobsHadActive = false;
+const _managedRemoteKeys = new Set();
+
+async function pollAllActiveJobs() {
+  if (document.hidden) return;
+  try {
+    const res = await fetch("/api/jobs/active", { headers: { "X-Cineweave": "workspace" } });
+    if (!res.ok) return;
+    const data = await res.json();
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    _globalJobsHadActive = jobs.length > 0;
+    const primaryKey = state.progressTimer && state.activeJobProjectId ? `proj:${state.activeJobProjectId}` : "";
+    const seen = new Set();
+    for (const j of jobs) {
+      if (!j || !j.key || j.key === primaryKey) continue;
+      if (j.id === "global_import" && el("dlModalProgressWrap") && el("dlModalProgressWrap").style.display !== "none") {
+        continue;
+      }
+      seen.add(j.key);
+      _managedRemoteKeys.add(j.key);
+      let eta = "";
+      if (j.eta_sec && j.eta_sec > 0) {
+        const rmMin = Math.floor(j.eta_sec / 60);
+        const rmSec = j.eta_sec % 60;
+        eta = rmMin > 0 ? `~${rmMin}m ${rmSec}s` : `~${rmSec}s`;
+      }
+      upsertProgressCard(j.key, {
+        title: j.title,
+        percent: j.percent,
+        detail: j.detail,
+        eta,
+        cancellable: Boolean(j.cancellable),
+        onCancel: j.cancellable
+          ? async () => {
+              const url =
+                j.source === "workspace"
+                  ? `/api/workspace/jobs/${encodeURIComponent(j.id)}/cancel`
+                  : `/api/projects/${encodeURIComponent(j.id)}/cancel-job`;
+              await fetch(url, { method: "POST", headers: { "X-Cineweave": "workspace" } });
+              pollAllActiveJobs();
+            }
+          : null,
+      });
+    }
+    for (const oldKey of Array.from(_managedRemoteKeys)) {
+      if (!seen.has(oldKey)) {
+        _managedRemoteKeys.delete(oldKey);
+        finishProgressCard(oldKey, oldKey === primaryKey);
+      }
+    }
+  } catch (_) {}
+}
+
+setInterval(() => {
+  _globalJobsTick++;
+  if (_globalJobsHadActive || _managedRemoteKeys.size > 0 || _globalJobsTick % 3 === 0) {
+    pollAllActiveJobs();
+  }
+}, 1000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.project?.id) {
+    syncActiveProjectProgress(state.project.id);
+    pollAllActiveJobs();
+  }
+});
+window.addEventListener("focus", () => {
+  if (state.project?.id && !state.progressTimer) {
+    syncActiveProjectProgress(state.project.id);
+  }
+  pollAllActiveJobs();
+});
 
 function stopProgressPolling(hideImmediate = true) {
   hideImmediate = hideImmediate || Boolean(state.jobCancelled);
+  clearTimeout(state.progressHideTimer);
+  clearTimeout(state.dlHideTimer);
+  state.progressHideTimer = null;
+  state.dlHideTimer = null;
   if (state.progressTimer) {
     clearInterval(state.progressTimer);
     state.progressTimer = null;
   }
+  state.progressReattached = false;
   const wrap = el("taskProgressWrap");
   const dlWrap = el("dlModalProgressWrap");
   if (dlWrap && dlWrap.style.display !== "none") {
@@ -142,8 +346,8 @@ function stopProgressPolling(hideImmediate = true) {
     } else {
       el("dlModalProgressPct").textContent = "100%";
       el("dlModalProgressFill").style.width = "100%";
-      setTimeout(() => {
-        if (dlWrap) dlWrap.style.display = "none";
+      state.dlHideTimer = setTimeout(() => {
+        if (dlWrap && !state.progressTimer) dlWrap.style.display = "none";
       }, 700);
     }
   }
@@ -153,7 +357,9 @@ function stopProgressPolling(hideImmediate = true) {
   } else if (wrap.classList.contains("active")) {
     el("taskProgressPctText").textContent = "100%";
     el("taskProgressFill").style.width = "100%";
-    setTimeout(() => wrap.classList.remove("active"), 900);
+    state.progressHideTimer = setTimeout(() => {
+      if (!state.progressTimer) wrap.classList.remove("active");
+    }, 900);
   }
 }
 
@@ -557,6 +763,7 @@ async function loadProject(projectId) {
 
   syncInspectorFromProject();
   renderAllViews();
+  syncActiveProjectProgress(proj.id);
 }
 
 function renderAllViews() {
@@ -745,6 +952,12 @@ function renderCueList() {
       const cue = state.project.cues[idx];
       btn.disabled = true;
       btn.textContent = "Đang tạo...";
+      const cueCardKey = `local:tts-cue:${cue.id}`;
+      upsertProgressCard(cueCardKey, {
+        title: `Đang tạo giọng đọc câu #${idx + 1}...`,
+        percent: 35,
+        detail: "Đang tổng hợp âm thanh TTS...",
+      });
       try {
         const res = await fetch(`/api/projects/${state.project.id}/tts-cue`, {
           method: "POST",
@@ -758,6 +971,7 @@ function renderCueList() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || "Lỗi TTS");
+        finishProgressCard(cueCardKey, false);
         state.project = data.project;
         renderCueList();
         renderTimeline();
@@ -769,6 +983,7 @@ function renderCueList() {
         }
         showToast(`Đã tạo giọng đọc câu #${idx + 1} (${data.tts_info.applied_speed}x)`);
       } catch (err) {
+        finishProgressCard(cueCardKey, true);
         showToast(err.message, true);
       } finally {
         btn.disabled = false;
@@ -1103,7 +1318,25 @@ function syncInspectorFromProject() {
 
 function setupInspectorBindings() {
 
-  const bindBlur = () => {
+  const alignSubtitleToBlur = (b, persist = true) => {
+    if (!state.project || !b) return;
+    const cx = Math.max(4, Math.min(96, +(Number(b.x_pct || 0) + Number(b.w_pct || 0) / 2).toFixed(1)));
+    const cy = Math.max(6, Math.min(95, +(Number(b.y_pct || 0) + Number(b.h_pct || 0) / 2).toFixed(1)));
+    state.project.subtitle_style = state.project.subtitle_style || {};
+    state.project.subtitle_style.posX = cx;
+    state.project.subtitle_style.posY = cy;
+    state.project.subtitle_style.pos_x_pct = cx;
+    state.project.subtitle_style.pos_y_pct = cy;
+    if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.store) {
+      window.CineWeaveSubtitle.store.updateStyle({ posX: cx, posY: cy }, { persist });
+    }
+    if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.preview) {
+      window.CineWeaveSubtitle.preview.render();
+    }
+  };
+  window.alignSubtitleToBlur = alignSubtitleToBlur;
+
+  const bindBlur = (e) => {
     if (!state.project) return;
     pushUndoSnapshotForGesture("blur-inspector");
     if (!state.project.blur_regions || !state.project.blur_regions.length) {
@@ -1124,6 +1357,10 @@ function setupInspectorBindings() {
     el("lblBlurW").textContent = b.w_pct;
     b.h_pct = parseFloat(el("blurHRange").value);
     el("lblBlurH").textContent = b.h_pct;
+    const isGeomSlider = e && e.target && ["blurXRange", "blurYRange", "blurWRange", "blurHRange"].includes(e.target.id);
+    if (isGeomSlider && el("chkSubFollowBlur") && el("chkSubFollowBlur").checked) {
+      alignSubtitleToBlur(b, false);
+    }
     renderVideoOverlays();
     renderTimeline();
     scheduleSaveProject();
@@ -1256,22 +1493,13 @@ function setupInspectorBindings() {
 
   el("btnAlignBlurToSub").addEventListener("click", () => {
     if (!state.project) return;
-    const effSub =
-      window.CineWeaveSubtitle && window.CineWeaveSubtitle.store
-        ? window.CineWeaveSubtitle.store.getEffectiveStyle()
-        : null;
-    const sy =
-      (effSub && typeof effSub.posY === "number" ? effSub.posY : null) ??
-      (state.project.subtitle_style && state.project.subtitle_style.pos_y_pct) ??
-      84;
-    el("blurXRange").value = 8;
-    el("blurYRange").value = Math.max(0, Math.min(92, +(sy - 4).toFixed(1)));
-    el("blurWRange").value = 84;
-    el("blurHRange").value = 8;
-    if (window.CineWeaveSubtitle && window.CineWeaveSubtitle.store) {
-      window.CineWeaveSubtitle.store.updateStyle({ posX: 50 });
-    }
-    bindBlur();
+    const regions = state.project.blur_regions || [];
+    const b = regions[state.activeBlurIdx] || regions[0];
+    if (!b) return;
+    pushUndoSnapshot();
+    alignSubtitleToBlur(b, true);
+    renderVideoOverlays();
+    scheduleSaveProject();
   });
 
   const bindAudio = () => {
@@ -1520,6 +1748,9 @@ function setupVideoOverlayDragging() {
       if (!b) return;
       b.x_pct = Math.max(0, Math.min(100 - b.w_pct, +(origX + dxPct).toFixed(1)));
       b.y_pct = Math.max(0, Math.min(100 - b.h_pct, +(origY + dyPct).toFixed(1)));
+      if (el("chkSubFollowBlur") && el("chkSubFollowBlur").checked && typeof window.alignSubtitleToBlur === "function") {
+        window.alignSubtitleToBlur(b, false);
+      }
       syncInspectorFromProject();
       renderVideoOverlays();
     } else if (mode === "blur-resize") {
@@ -1527,6 +1758,9 @@ function setupVideoOverlayDragging() {
       if (!b) return;
       b.w_pct = Math.max(5, Math.min(100 - b.x_pct, +(origW + dxPct).toFixed(1)));
       b.h_pct = Math.max(2, Math.min(100 - b.y_pct, 50, +(origH + dyPct).toFixed(1)));
+      if (el("chkSubFollowBlur") && el("chkSubFollowBlur").checked && typeof window.alignSubtitleToBlur === "function") {
+        window.alignSubtitleToBlur(b, false);
+      }
       syncInspectorFromProject();
       renderVideoOverlays();
     }
@@ -1534,6 +1768,12 @@ function setupVideoOverlayDragging() {
 
   window.addEventListener("mouseup", () => {
     if (mode) {
+      const b = state.project && state.project.blur_regions
+        ? (state.project.blur_regions[state.activeBlurIdx] || state.project.blur_regions[0])
+        : null;
+      if (b && el("chkSubFollowBlur") && el("chkSubFollowBlur").checked && typeof window.alignSubtitleToBlur === "function") {
+        window.alignSubtitleToBlur(b, true);
+      }
       mode = null;
       scheduleSaveProject();
     }
@@ -2463,12 +2703,13 @@ function setupTimelineInteractions() {
     const btn = el("btnMergeSpeakerCues");
     if (btn) { btn.disabled = true; btn.textContent = "Đang gộp..."; }
     try {
-      showToast("Đang gộp câu cùng nhân vật...");
+      startProgressPolling(state.project.id, "Đang gộp câu cùng nhân vật...");
       const res = await fetch(`/api/projects/${state.project.id}/merge-speaker-cues`, {
         method: "POST",
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi gộp câu cùng nhân vật");
+      stopProgressPolling(false);
       state.project = data.project;
       renderAllViews();
       if (data.merged_count > 0) {
@@ -2477,6 +2718,7 @@ function setupTimelineInteractions() {
         showToast("Không có cặp câu nào cần gộp.");
       }
     } catch (err) {
+      stopProgressPolling(true);
       showToast(err.message, true);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = "Gộp cùng nhân vật"; }
@@ -3529,14 +3771,49 @@ function setupTopbarActions() {
     if (!file || !state.project) return;
     const fd = new FormData();
     fd.append("file", file);
-    const res = await fetch(`/api/projects/${state.project.id}/upload-bgm`, {
-      method: "POST",
-      body: fd,
+    const bgmCardKey = `local:upload-bgm:${Date.now()}`;
+    upsertProgressCard(bgmCardKey, {
+      title: `Đang tải nhạc nền "${file.name}"...`,
+      percent: 1,
+      detail: "Đang tải tệp âm thanh lên dự án...",
     });
-    const proj = await res.json();
-    if (res.ok) {
+    try {
+      const proj = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", `/api/projects/${state.project.id}/upload-bgm`);
+        xhr.upload.onprogress = (ev) => {
+          if (!ev.lengthComputable) return;
+          const pct = Math.min(95, Math.max(1, Math.round((ev.loaded / ev.total) * 95)));
+          const loadedMb = (ev.loaded / (1024 * 1024)).toFixed(1);
+          const totalMb = (ev.total / (1024 * 1024)).toFixed(1);
+          upsertProgressCard(bgmCardKey, {
+            title: `Đang tải nhạc nền "${file.name}"...`,
+            percent: pct,
+            detail: `Đã tải ${loadedMb}/${totalMb} MB...`,
+          });
+        };
+        xhr.upload.onload = () => {
+          upsertProgressCard(bgmCardKey, {
+            title: `Đang tải nhạc nền "${file.name}"...`,
+            percent: 98,
+            detail: "Đang lưu nhạc nền vào dự án...",
+          });
+        };
+        xhr.onload = () => {
+          try {
+            const data = JSON.parse(xhr.responseText || "{}");
+            if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+            else reject(new Error(data.detail || "Lỗi tải nhạc nền BGM"));
+          } catch {
+            reject(new Error("Lỗi đọc phản hồi khi tải nhạc nền BGM"));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Mất kết nối khi tải nhạc nền BGM"));
+        xhr.send(fd);
+      });
+      finishProgressCard(bgmCardKey, false);
       state.project = proj;
-  window.cineProject?.(proj.id, proj.name);
+      window.cineProject?.(proj.id, proj.name);
       el("bgmPreviewAudio").src = proj.bgm_url;
       el("bgmStatusText").textContent = `Đang dùng nhạc nền: ${proj.bgm_name}`;
       if (el("btnRemoveBgm")) el("btnRemoveBgm").style.display = "inline-flex";
@@ -3546,6 +3823,11 @@ function setupTopbarActions() {
         el("bgmPreviewAudio").play().catch(() => {});
       }
       showToast("Đã tải nhạc nền BGM vào dự án!");
+    } catch (err) {
+      finishProgressCard(bgmCardKey, true);
+      showToast(err.message, true);
+    } finally {
+      e.target.value = "";
     }
   });
 
@@ -3714,6 +3996,15 @@ function setupTopbarActions() {
       const orig = btn.textContent;
       btn.disabled = true;
       btn.textContent = "Đang quét...";
+      const dlWrap = el("dlModalProgressWrap");
+      if (dlWrap) {
+        dlWrap.style.display = "block";
+        if (el("dlModalProgressTitle")) el("dlModalProgressTitle").textContent = "Đang quét danh sách link...";
+        if (el("dlModalProgressPct")) el("dlModalProgressPct").textContent = "35%";
+        if (el("dlModalProgressFill")) el("dlModalProgressFill").style.width = "35%";
+        if (el("dlModalProgressStep")) el("dlModalProgressStep").textContent = "Đang phân tích video / playlist...";
+        if (el("dlModalProgressEta")) el("dlModalProgressEta").textContent = "";
+      }
       try {
         const res = await fetch("/api/downloader/probe", {
           method: "POST",
@@ -3727,8 +4018,15 @@ function setupTopbarActions() {
         if (!res.ok) throw new Error(data.detail || "Không thể quét link");
         probedEntries = data.items || [];
         renderProbedList();
+        if (dlWrap) {
+          if (el("dlModalProgressPct")) el("dlModalProgressPct").textContent = "100%";
+          if (el("dlModalProgressFill")) el("dlModalProgressFill").style.width = "100%";
+          if (el("dlModalProgressStep")) el("dlModalProgressStep").textContent = `Tìm thấy ${probedEntries.length} video.`;
+          setTimeout(() => { dlWrap.style.display = "none"; }, 900);
+        }
         showToast(`Tìm thấy ${probedEntries.length} video.`);
       } catch (err) {
+        if (dlWrap) dlWrap.style.display = "none";
         showToast(err.message, true);
       } finally {
         btn.disabled = false;
@@ -3855,7 +4153,6 @@ function setupTopbarActions() {
 
     try {
       cancelPendingAutosave();
-      let renderFailed = false;
       await fetch(`/api/projects/${state.project.id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },

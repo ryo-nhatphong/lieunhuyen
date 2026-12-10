@@ -77,8 +77,8 @@
       this._btnClearOverride = document.createElement("button");
       this._btnClearOverride.type = "button";
       this._btnClearOverride.className = "sub-reset-btn";
-      this._btnClearOverride.title = "Xóa style riêng của câu này";
-      this._btnClearOverride.textContent = "↺ Câu";
+      this._btnClearOverride.title = window.t ? window.t("ssp.clearCueTitle") : "Clear this cue's custom style";
+      this._btnClearOverride.textContent = window.t ? window.t("ssp.clearCue") : "↺ Cue";
       this._btnClearOverride.style.display = "none";
       this._btnClearOverride.addEventListener("click", () => this.store.clearActiveCueOverride());
 
@@ -361,7 +361,7 @@
       row.className = "sub-ctrl-row";
       const lbl = document.createElement("span");
       lbl.className = "sub-ctrl-label";
-      lbl.textContent = "Định dạng";
+      lbl.textContent = window.t ? window.t("ssp.format") : "Format";
 
       const grp = document.createElement("div");
       grp.className = "sub-toggle-btn-group";
@@ -370,7 +370,7 @@
       btnBold.type = "button";
       btnBold.className = "sub-icon-btn";
       btnBold.textContent = "B";
-      btnBold.title = "In đậm";
+      btnBold.title = window.t ? window.t("ssp.bold") : "Bold";
       btnBold.addEventListener("click", () => {
         const cur = this.store.getEditingStyle().fontWeight;
         this.store.updateStyle({ fontWeight: cur === "bold" ? "normal" : "bold" });
@@ -381,7 +381,7 @@
       btnItalic.className = "sub-icon-btn";
       btnItalic.style.fontStyle = "italic";
       btnItalic.textContent = "I";
-      btnItalic.title = "In nghiêng";
+      btnItalic.title = window.t ? window.t("ssp.italic") : "Italic";
       btnItalic.addEventListener("click", () => {
         const cur = this.store.getEditingStyle().italic;
         this.store.updateStyle({ italic: !cur });
@@ -392,7 +392,7 @@
       btnUnderline.className = "sub-icon-btn";
       btnUnderline.style.textDecoration = "underline";
       btnUnderline.textContent = "U";
-      btnUnderline.title = "Gạch chân";
+      btnUnderline.title = window.t ? window.t("ssp.underline") : "Underline";
       btnUnderline.addEventListener("click", () => {
         const cur = this.store.getEditingStyle().underline;
         this.store.updateStyle({ underline: !cur });
@@ -402,7 +402,7 @@
       btnUpper.type = "button";
       btnUpper.className = "sub-icon-btn";
       btnUpper.textContent = "AA";
-      btnUpper.title = "Viết hoa toàn bộ";
+      btnUpper.title = window.t ? window.t("ssp.uppercase") : "Uppercase";
       btnUpper.addEventListener("click", () => {
         const cur = this.store.getEditingStyle().textTransform;
         this.store.updateStyle({ textTransform: cur === "uppercase" ? "none" : "uppercase" });
@@ -422,14 +422,14 @@
       row.className = "sub-ctrl-row";
       const lbl = document.createElement("span");
       lbl.className = "sub-ctrl-label";
-      lbl.textContent = "Căn lề";
+      lbl.textContent = window.t ? window.t("ssp.align") : "Align";
 
       const grp = document.createElement("div");
       grp.className = "sub-toggle-btn-group";
       const modes = [
-        { val: "left", text: "Trái" },
-        { val: "center", text: "Giữa" },
-        { val: "right", text: "Phải" },
+        { val: "left", text: window.t ? window.t("ssp.left") : "Left" },
+        { val: "center", text: window.t ? window.t("ssp.center") : "Center" },
+        { val: "right", text: window.t ? window.t("ssp.right") : "Right" },
       ];
       /** @type {HTMLButtonElement[]} */
       const btns = [];
@@ -456,8 +456,9 @@
       btn.type = "button";
       btn.className = "sub-reset-btn";
       btn.textContent = "↺";
-      btn.title = "Khôi phục mặc định";
-      btn.setAttribute("aria-label", "Khôi phục mặc định " + String(key));
+      const resetLbl = window.t ? window.t("ssp.resetDefault") : "Reset to default";
+      btn.title = resetLbl;
+      btn.setAttribute("aria-label", resetLbl + " " + String(key));
       btn.addEventListener("click", () => this.store.resetProperty(key));
       return btn;
     }
@@ -470,7 +471,9 @@
       this._btnScopeGlobal.classList.toggle("active", scope === "global");
       this._btnScopeCue.classList.toggle("active", scope === "cue");
       this._btnScopeCue.disabled = !activeCue;
-      this._btnScopeCue.textContent = activeCue ? `Câu #${activeCue.index || ""}` : "Câu đang chọn";
+      this._btnScopeCue.textContent = activeCue
+        ? (window.t ? window.t("ssp.cueNum").replace("{n}", String(activeCue.index || "")) : `Cue #${activeCue.index || ""}`)
+        : (window.t ? window.t("ssp.selectedCue") : "Selected cue");
       this._btnClearOverride.style.display =
         activeCue && activeCue.style_override ? "inline-flex" : "none";
 

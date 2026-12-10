@@ -24,7 +24,7 @@ if not exist "%~dp0requirements.txt" (
     pause
     exit /b 1
 )
-echo       -> [OK] Ma nguon backend, frontend va thu vien da san sang!
+echo       -^> [OK] Ma nguon backend, frontend va thu vien da san sang!
 echo.
 
 REM ----------------------------------------------------------------------
@@ -82,7 +82,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-echo       -> [OK] Da phat hien Python: "%BASE_PY%"
+echo       -^> [OK] Da phat hien Python: "%BASE_PY%"
 echo.
 
 REM ----------------------------------------------------------------------
@@ -90,19 +90,19 @@ REM 3. Khoi tao Moi truong ao (Virtual Environment - venv)
 REM ----------------------------------------------------------------------
 echo [3/5] Thiet lap moi truong chay cho du an...
 if not exist "%~dp0venv\Scripts\python.exe" (
-    echo       -> Dang khoi tao moi truong ao venv...
+    echo       -^> Dang khoi tao moi truong ao venv...
     "%BASE_PY%" -m venv "%~dp0venv" 2>nul
     if not exist "%~dp0venv\Scripts\python.exe" (
-        echo       -> [Thong bao] Dung truc tiep runtime Python san co.
+        echo       -^> [Thong bao] Dung truc tiep runtime Python san co.
         set "TARGET_PY=%BASE_PY%"
         set "TARGET_PIP=%BASE_PY% -m pip"
     ) else (
-        echo       -> [OK] Da tao thanh cong moi truong ao "venv".
+        echo       -^> [OK] Da tao thanh cong moi truong ao "venv".
         set "TARGET_PY=%~dp0venv\Scripts\python.exe"
         set "TARGET_PIP=%~dp0venv\Scripts\pip.exe"
     )
 ) else (
-    echo       -> [OK] Da co san thu muc moi truong ao "venv".
+    echo       -^> [OK] Da co san thu muc moi truong ao "venv".
     set "TARGET_PY=%~dp0venv\Scripts\python.exe"
     set "TARGET_PIP=%~dp0venv\Scripts\pip.exe"
 )
@@ -124,7 +124,7 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 echo.
-echo       -> [OK] Da cai dat xong 100%% cac goi thu vien!
+echo       -^> [OK] Da cai dat xong 100%% cac goi thu vien!
 echo.
 
 REM ----------------------------------------------------------------------
@@ -169,7 +169,7 @@ echo.
 echo [Bonus] Tu dong tao phim tat ra man hinh Desktop...
 if exist "%~dp0Tao_Shortcut_Desktop.vbs" (
     cscript //nologo "%~dp0Tao_Shortcut_Desktop.vbs" >nul 2>nul
-    echo       -> [OK] Da tao Shortcut "CineWeave Studio.lnk" tren man hinh Desktop!
+    echo       -^> [OK] Da tao Shortcut "CineWeave Studio.lnk" tren man hinh Desktop!
 )
 
 echo.

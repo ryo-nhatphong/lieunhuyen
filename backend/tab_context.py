@@ -224,6 +224,94 @@ def install(app):
                 tab['requests'] -= 1
                 release(tab)
 
+    session_file = DATA_DIR / 'workspace' / 'tabs_session.json'
+
+    def _discover_disk_tabs():
+        tabs_dir = DATA_DIR / 'workspace' / 'tabs'
+        if not tabs_dir.is_dir():
+            return []
+        found = []
+        for entry in tabs_dir.iterdir():
+            if not entry.is_dir() or not re.fullmatch(r'[a-f0-9-]{36}', entry.name):
+                continue
+            proj_dir = entry / 'projects'
+            if not proj_dir.is_dir():
+                continue
+            user_projs = [p for p in proj_dir.iterdir() if p.is_dir() and p.name != 'demo-cdrama-01' and (p / 'project.json').is_file()]
+            if not user_projs:
+                continue
+            user_projs.sort(key=lambda p: (p / 'project.json').stat().st_mtime, reverse=True)
+            latest = user_projs[0]
+            try:
+                import json
+                meta = json.loads((latest / 'project.json').read_text(encoding='utf-8'))
+                title = str(meta.get('name') or latest.name)[:48]
+            except Exception:
+                title = latest.name
+            found.append((
+                (latest / 'project.json').stat().st_mtime,
+                {'tabId': entry.name, 'title': title, 'project': latest.name, 'mode': 'translate'},
+            ))
+        found.sort(key=lambda x: x[0], reverse=True)
+        return [item for _, item in found[:8]]
+
+    @app.get('/api/tabs/session')
+    def get_tabs_session():
+        import json
+        with LOCK:
+            if session_file.is_file():
+                try:
+                    data = json.loads(session_file.read_text(encoding='utf-8'))
+                    tabs = [
+                        t for t in (data.get('tabs') or [])
+                        if isinstance(t, dict) and re.fullmatch(r'[a-f0-9-]{36}', str(t.get('tabId') or ''))
+                    ]
+                    if tabs:
+                        return {'activeTabId': data.get('activeTabId'), 'tabs': tabs}
+                except Exception:
+                    pass
+            discovered = _discover_disk_tabs()
+            if discovered:
+                return {'activeTabId': discovered[0]['tabId'], 'tabs': discovered}
+            return {'activeTabId': None, 'tabs': []}
+
+    @app.put('/api/tabs/session')
+    async def save_tabs_session(request: Request):
+        import json
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(400, 'Dữ liệu phiên tab không hợp lệ')
+        raw_tabs = body.get('tabs') if isinstance(body, dict) else None
+        if not isinstance(raw_tabs, list):
+            raise HTTPException(400, 'Thiếu danh sách tab')
+        clean_tabs = []
+        for t in raw_tabs[:24]:
+            if not isinstance(t, dict):
+                continue
+            tid = str(t.get('tabId') or '')
+            if not re.fullmatch(r'[a-f0-9-]{36}', tid):
+                continue
+            mode = str(t.get('mode') or 'download')
+            if mode not in ('download', 'translate', 'editor', 'publish'):
+                mode = 'download'
+            clean_tabs.append({
+                'tabId': tid,
+                'title': str(t.get('title') or 'Tab')[:64],
+                'project': str(t.get('project') or '')[:100],
+                'mode': mode,
+            })
+        active_id = str(body.get('activeTabId') or '')
+        if not any(t['tabId'] == active_id for t in clean_tabs):
+            active_id = clean_tabs[0]['tabId'] if clean_tabs else None
+        payload = {'activeTabId': active_id, 'tabs': clean_tabs}
+        with LOCK:
+            session_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp = session_file.with_suffix('.tmp')
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+            tmp.replace(session_file)
+        return payload
+
     @app.post('/api/tabs/{tab_id}')
     def create_workspace(tab_id: str):
         register(tab_id)
