@@ -11,11 +11,21 @@ if str(VENDOR_CAPCUT_DIR) not in sys.path:
     sys.path.insert(0, str(VENDOR_CAPCUT_DIR))
 
 DATA_DIR = BASE_DIR / "data"
-PROJECTS_DIR = DATA_DIR / "projects"
+# Heavy working files (downloads, SRT, TTS, per-tab copies, OS temp) live off drive D/C:
+# E:\Trash\CineWeave_Temp\<app folder> when E:\Trash exists, override with CINEWEAVE_WORK_DIR.
+WORK_DIR = Path(
+    os.environ.get("CINEWEAVE_WORK_DIR")
+    or (f"E:/Trash/CineWeave_Temp/{BASE_DIR.name}" if Path("E:/Trash").is_dir() else str(DATA_DIR))
+)
+PROJECTS_DIR = WORK_DIR / "projects"
+WORKSPACE_DIR = WORK_DIR / "workspace"
+TEMP_DIR = WORK_DIR / "tmp"
 VOICE_PREVIEW_DIR = DATA_DIR / "voice_previews"
 FONTS_DIR = BASE_DIR / "assets" / "fonts"
 
-for d in (DATA_DIR, PROJECTS_DIR, VOICE_PREVIEW_DIR, FONTS_DIR):
+for d in (DATA_DIR, PROJECTS_DIR, WORKSPACE_DIR, TEMP_DIR, VOICE_PREVIEW_DIR, FONTS_DIR):
     d.mkdir(parents=True, exist_ok=True)
+# tempfile.* and child processes (ffmpeg, OCR) write scratch here, never to C:.
+os.environ["TEMP"] = os.environ["TMP"] = str(TEMP_DIR)
 
 FFMPEG_EXE = imageio_ffmpeg.get_ffmpeg_exe()

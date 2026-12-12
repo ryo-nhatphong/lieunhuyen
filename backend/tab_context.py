@@ -9,7 +9,7 @@ from contextvars import ContextVar, copy_context
 from pathlib import Path
 
 from fastapi import HTTPException
-from backend.config import DATA_DIR
+from backend.config import DATA_DIR, WORKSPACE_DIR
 
 CURRENT = ContextVar('workspace_tab', default=None)
 TABS = {}
@@ -100,7 +100,7 @@ class ProjectRoots:
     def __init__(self, base): self.base = Path(base)
     def root(self):
         tab = CURRENT.get()
-        return DATA_DIR / 'workspace' / 'tabs' / tab['tab_id'] / 'projects' if tab else self.base
+        return WORKSPACE_DIR / 'tabs' / tab['tab_id'] / 'projects' if tab else self.base
     def __truediv__(self, pid):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', str(pid)):
             raise HTTPException(400, 'Mã dự án không hợp lệ')
@@ -168,7 +168,7 @@ def storage_dir(base):
     tab = CURRENT.get()
     if not tab: return base
     check_open()
-    target = DATA_DIR / 'workspace' / 'tabs' / tab['tab_id'] / base.name
+    target = WORKSPACE_DIR / 'tabs' / tab['tab_id'] / base.name
     with tab['lock']:
         if not target.exists():
             if base.exists(): shutil.copytree(base, target)
@@ -244,7 +244,7 @@ def install(app):
                 if job.get('tab_id') == tab_id and job['status'] in ('queued', 'running'):
                     store.update_task(job['id'], cancel=True,
                         **({'status': 'cancelled'} if job['status'] == 'queued' else {}))
-        tab_disk = DATA_DIR / 'workspace' / 'tabs' / tab_id
+        tab_disk = WORKSPACE_DIR / 'tabs' / tab_id
         if tab_disk.exists():
             shutil.rmtree(tab_disk, ignore_errors=True)
         return {'closed': True}

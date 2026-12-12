@@ -20,8 +20,8 @@ if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
 os.environ["PYTHONUTF8"] = "1"
-trash_temp = Path("F:/Trash/Temp")
-if trash_temp.exists() or Path("F:/Trash").exists():
+trash_temp = Path(os.environ.get("CINEWEAVE_WORK_DIR") or f"E:/Trash/CineWeave_Temp/{BASE_DIR.name}") / "tmp"
+if trash_temp.parent.exists() or Path("E:/Trash").exists():
     trash_temp.mkdir(parents=True, exist_ok=True)
     os.environ["TEMP"] = str(trash_temp)
     os.environ["TMP"] = str(trash_temp)
