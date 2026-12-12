@@ -3331,17 +3331,21 @@ function setupTopbarActions() {
     const btn = el("btnFastCapCutSTT");
     btn.disabled = true;
     btn.textContent = "Đang tách...";
-    startProgressPolling(state.project.id, "⚡ Đang tách phụ đề .SRT (CapCut ASR)...");
+    startProgressPolling(state.project.id, "⚡ Đang tách phụ đề .SRT...");
     let sttFailed = false;
     cancelPendingAutosave();
     try {
       const res = await fetch(`/api/projects/${state.project.id}/capcut-stt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language: "zh-CN", smart_merge: true }),
+        body: JSON.stringify({
+          language: state.project.source_lang || "zh-CN", smart_merge: true,
+          engine: el("srtEngine").value === "capcut" ? "capcut" : "ocr",
+          enable_hybrid_asr: el("srtEngine").value === "hybrid",
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Lỗi CapCut STT");
+      if (!res.ok) throw new Error(data.detail || "Lỗi tách SRT");
       state.project = data.project;
       renderAllViews();
       showToast(data.message || "Đã tách phụ đề .SRT thành công!");

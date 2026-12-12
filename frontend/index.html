@@ -41,6 +41,11 @@
 
     <!-- GROUP 2: 3-STEP AI PIPELINE -->
     <div class="pipeline-stepper" role="group" aria-label="Dubbing pipeline">
+      <select id="srtEngine" aria-label="SRT">
+        <option value="ocr">OCR + Qwen3</option>
+        <option value="hybrid">OCR + ASR + Qwen3</option>
+        <option value="capcut">CapCut ASR</option>
+      </select>
       <button type="button" class="step-btn" id="btnFastCapCutSTT">
         <span class="step-num" aria-hidden="true">1</span>
         <span data-i18n="st.step1">Extract SRT</span>

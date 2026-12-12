@@ -297,6 +297,10 @@ class VoicePreviewPayload(BaseModel):
 
 
 class CapCutSTTPayload(BaseModel):
+    engine: str = Field(default="capcut", pattern="^(ocr|capcut)$")
+    enable_hybrid_asr: bool = False
+    separate_signs: bool = False
+    vlm_budget: float = Field(default=.08, ge=0, le=1)
     language: str = "zh-CN"
     smart_merge: bool = True
     clean_voice: bool = True
@@ -1780,7 +1784,7 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
     if not video_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file video của dự án")
 
-    _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
+    _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT...", 100)
     try:
         blur_regions = proj.get("blur_regions") or []
         active_blur = blur_regions[0] if blur_regions else None
@@ -1788,16 +1792,22 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
         eff_hybrid_ocr = bool(payload.hybrid_ocr)
         if eff_hybrid_ocr and proj.get("hardsub_detected") is False and (not active_blur or not active_blur.get("enabled")):
             eff_hybrid_ocr = False
-        res = capcut_svc.fast_transcribe_to_cues(
-            video_path,
-            language=payload.language,
-            smart_merge=payload.smart_merge,
-            progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
-            episode_markers=proj.get("episode_markers"),
-            clean_voice=payload.clean_voice,
-            hybrid_ocr=eff_hybrid_ocr,
-            blur_region=active_blur if (active_blur and active_blur.get("enabled")) else None,
-        )
+        if payload.engine == "ocr":
+            from backend.srt_pipeline.orchestrator import extract
+            res = extract(video_path, proj, payload,
+                          lambda c, t, d: _update_job(project_id, c, t, d),
+                          lambda: _is_job_cancelled(project_id))
+        else:
+            res = capcut_svc.fast_transcribe_to_cues(
+                video_path,
+                language=payload.language,
+                smart_merge=payload.smart_merge,
+                progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
+                episode_markers=proj.get("episode_markers"),
+                clean_voice=payload.clean_voice,
+                hybrid_ocr=eff_hybrid_ocr,
+                blur_region=active_blur if (active_blur and active_blur.get("enabled")) else None,
+            )
         cues = res["cues"]
         if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
             cues = proj["cues"]
@@ -1829,11 +1839,12 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
         return {
             "project": proj,
             "srt_content": res["srt_content"],
-            "message": f"Đã tách nhanh {len(cues)} câu phụ đề (.SRT) bằng CapCut STT!",
+            "screen_srt": res.get("screen_srt", ""),
+            "message": f"Đã tách nhanh {len(cues)} câu phụ đề (.SRT)!",
         }
     except Exception as exc:
         _finish_job(project_id, error=str(exc))
-        raise HTTPException(status_code=500, detail=f"Lỗi tách phụ đề CapCut STT: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"Lỗi tách phụ đề: {exc}") from exc
 
 
 @app.post("/api/projects/{project_id}/import-srt")

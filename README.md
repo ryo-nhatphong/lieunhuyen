@@ -50,3 +50,25 @@ Sau khi cài đặt xong, bạn có thể chạy bằng một trong các cách s
 - **Hệ điều hành:** Windows 10 / Windows 11 (64-bit).
 - **Python:** Khuyên dùng Python 3.10 trở lên (bộ cài sẽ báo nếu máy chưa có).
 - **Phần cứng:** Tối thiểu 4GB RAM (Khuyên dùng 8GB+ RAM để render mượt mà).
+
+## Tách SRT bằng OCR và Qwen3 trên Windows x64
+
+Dùng Python 3.12 hoặc 3.13. Cài ứng dụng theo hướng dẫn chính trước. Từ thư mục CineWeave, chạy lệnh sau để cài cả Hybrid và trọng số VLM.
+
+```powershell
+.\venv\Scripts\python.exe scripts/setup_srt_pipeline.py --hybrid --vlm-models
+```
+
+Bỏ hai tùy chọn nếu chỉ cần OCR và căn thời gian. Trình cài tạo môi trường riêng trong `runtime/srt/ocr` và `runtime/srt/align`. GPU dùng CUDA 12 và Torch cu128. Máy CPU dùng ONNX trên CPU và cắt theo VAD. VLM cần thêm bản CUDA của llama.cpp với `runtime/srt/llama/llama-server.exe` và các DLL đi kèm. Thiếu binary hoặc trọng số thì giữ kết quả OCR.
+
+Mở trang chính `/` của máy chủ CineWeave. Chọn **OCR + Qwen3**, **OCR + ASR + Qwen3** hoặc **CapCut ASR** trước bước 1. Vùng che chữ bật đầu tiên xác định dải phụ đề. Vùng đọc được nới ngang để tránh cắt chữ sát mép. Nếu chưa chọn vùng thì hệ thống đọc phần dưới khung hình.
+
+API `POST /api/projects/{project_id}/capcut-stt` giữ mặc định CapCut cho ứng dụng cũ. Ví dụ cho OCR tiếng Trung và track chữ màn hình riêng
+
+```json
+{"engine":"ocr","language":"zh","enable_hybrid_asr":false,"separate_signs":true,"vlm_budget":0.08}
+```
+
+Kết quả có `srt_content` và `screen_srt`. Các tệp `source.srt`, `screen.srt` khi yêu cầu, WAV, checkpoint và `pipeline.log` nằm trong `.srt/<mã công việc>/` cạnh video. Chạy lại cùng đầu vào để tiếp tục từ pha chưa hoàn tất. WAV mono PCM cần khoảng 115 MB/giờ. Không xuất ảnh rời. SQLite chỉ lưu ảnh nén của cụm cần VLM. Log ghi đỉnh VRAM lấy mẫu toàn GPU, bao gồm ứng dụng khác. Đỉnh Torch được ghi riêng. Bản PyTorch Windows có thể bỏ qua expandable_segments.
+
+Với nhiều video trên GPU 16 GB trở lên, gọi `backend.srt_pipeline.orchestrator.extract_batch(videos, payload, report, cancel, warm_worker=True)`. Mỗi phần tử của videos là cặp đường dẫn Path và metadata dự án. Chỉ dùng chung mô hình căn thời gian trong cùng đợt. Kiểm thử bằng `runtime\srt\ocr\Scripts\python.exe -m pytest tests/test_srt_pipeline.py -q`.

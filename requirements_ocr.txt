@@ -1,0 +1,7 @@
+rapidocr==3.10.1
+onnxruntime-gpu[cuda,cudnn]==1.23.2
+nvidia-cuda-runtime-cu12>=12.8
+rapidfuzz>=3.10,<4
+soundfile>=0.13,<1
+requests>=2.32,<3
+pytest>=8,<10
