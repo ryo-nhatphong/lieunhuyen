@@ -9,11 +9,11 @@ import time
 import uuid
 from pathlib import Path
 from fastapi import HTTPException
-from backend.config import DATA_DIR, PROJECTS_DIR
+from backend.config import DATA_DIR, PROJECTS_DIR, WORKSPACE_DIR
 from backend import tab_context
 PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 
-ROOT = DATA_DIR / 'workspace'
+ROOT = WORKSPACE_DIR
 LOCK = threading.RLock()
 
 DOWNLOAD_CONTEXT = ContextVar('download_context', default=None)

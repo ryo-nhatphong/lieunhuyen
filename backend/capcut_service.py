@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.config import FFMPEG_EXE, VOICE_PREVIEW_DIR
+from backend.config import FFMPEG_EXE, TEMP_DIR, VOICE_PREVIEW_DIR
 from capcut_tts_api import CapCutClient
 from capcut_tts_api.models import SubtitleResult, Utterance
 from backend import cancellation
@@ -397,9 +397,9 @@ class CapCutService:
 
         def _process_chunk(chunk_info):
             c_idx, start_s, dur_s = chunk_info
-            trash_temp = Path("F:/Trash/Temp")
+            trash_temp = TEMP_DIR
             temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{media_path.stem}.mp3"
-            if trash_temp.exists() or Path("F:/Trash").exists():
+            if trash_temp.exists():
                 try:
                     trash_temp.mkdir(parents=True, exist_ok=True)
                     cand = trash_temp / f"_stt_chunk_{c_idx:04d}_{media_path.stem}_{int(time.time()*1000)}.mp3"
