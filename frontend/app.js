@@ -4230,6 +4230,28 @@ function setupTopbarActions() {
     });
   }
 
+  if (el("btnClearProjectTemp")) {
+    el("btnClearProjectTemp").addEventListener("click", async () => {
+      if (!state.project) return;
+      const outside = (state.project.exports || []).filter((e) => e.folder);
+      const where = outside.length ? `\n\nVideo đã xuất được GIỮ tại:\n${outside[0].folder}` : "";
+      if (!confirm(`Xóa toàn bộ file làm việc (tải, SRT, dịch, lồng tiếng) của dự án "${state.project.name || state.project.id}"?\nDự án sẽ biến mất khỏi danh sách, không hoàn tác được.${where}`)) return;
+      const btn = el("btnClearProjectTemp");
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/projects/${state.project.id}/clear-temp`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Không xóa được temp");
+        if (!data.ok) throw new Error(`Còn sót thư mục đang bị khóa: ${data.not_deleted.join(", ")}`);
+        showToast(`Đã xóa temp, giải phóng ${data.freed_mb} MB. Video xuất vẫn giữ.`);
+        setTimeout(() => { location.href = location.pathname; }, 1200);
+      } catch (err) {
+        showToast(err.message, true);
+        btn.disabled = false;
+      }
+    });
+  }
+
   // Undo / Redo
   el("btnUndo").addEventListener("click", performUndo);
   el("btnRedo").addEventListener("click", performRedo);

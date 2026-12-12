@@ -375,6 +375,36 @@ class RenderPayload(BaseModel):
     custom_output_path: Optional[str] = None
 
 
+# Exported videos live OUTSIDE the per-tab working copies (temp), each in its own
+# "YYYYMMDD_HHMMSS_<name>" folder, so "Xóa temp" can wipe the work files safely.
+EXPORT_ROOT = DATA_DIR / "exports"
+_VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi")
+
+
+def _safe_export_name(name: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name or "")).strip(" .")
+    return (cleaned or "cineweave_video")[:80]
+
+
+def _dated_export_target(proj: Dict[str, Any], custom_output_path: Optional[str], stamp: int) -> Path:
+    """<base>/<YYYYMMDD_HHMMSS>_<name>/<name>.mp4 — base = chosen folder (or chosen file's folder) or EXPORT_ROOT."""
+    raw = (custom_output_path or "").strip()
+    name = _safe_export_name(proj.get("name") or proj.get("id"))
+    base = EXPORT_ROOT
+    if raw:
+        chosen = Path(raw)
+        if chosen.suffix.lower() in _VIDEO_EXTS:
+            base, name = chosen.parent, _safe_export_name(chosen.stem)
+        else:
+            base = chosen
+    folder = base / f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(stamp))}_{name}"
+    n = 2
+    while folder.exists():
+        folder = folder.with_name(f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(stamp))}_{name}_{n}")
+        n += 1
+    return folder / f"{name}.mp4"
+
+
 class SaveDialogPayload(BaseModel):
     default_filename: str = "Phim_Da_Dich_CineWeave.mp4"
     initial_path: Optional[str] = None
@@ -2858,6 +2888,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
 
     export_rel = f"exports/cineweave_{project_id}_{suffix}_{stamp}.mp4"
     out_mp4 = proj_dir / export_rel
+    dated_target = _dated_export_target(proj, payload.custom_output_path, stamp)
 
     _start_job(project_id, "render", f"🚀 {kind_label}...", 100)
     try:
@@ -2869,7 +2900,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             end_sec=payload.end_sec,
             fast_softsub=payload.fast_softsub,
             quality_mode=payload.quality_mode,
-            custom_output_path=payload.custom_output_path,
+            custom_output_path=str(dated_target),
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
         )
@@ -2879,6 +2910,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             "filename": Path(res["output_path"]).name,
             "url": f"/api/projects/{project_id}/exports/{export_id}/media",
             "saved_path": res["output_path"],
+            "folder": str(Path(res["output_path"]).parent),
             "size_mb": round(res["size_bytes"] / (1024 * 1024), 2),
             "duration_sec": res["duration_sec"],
             "created_at": stamp,
@@ -2899,6 +2931,61 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
     except Exception as exc:
         _finish_job(project_id, error=str(exc))
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/projects/{project_id}/clear-temp")
+def clear_project_temp(project_id: str) -> Dict[str, Any]:
+    """Delete the project's working files (download -> SRT -> translate -> TTS), keep exported videos.
+
+    Allowed only when at least one export already sits outside the working folders.
+    """
+    if project_id == "demo-cdrama-01":
+        raise HTTPException(400, "Không xóa dự án mẫu.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", project_id):
+        raise HTTPException(400, "Mã dự án không hợp lệ")
+    with tab_context.LOCK:
+        job = PROJECT_JOBS.get(project_id)
+        if job and job.get("active"):
+            raise HTTPException(409, "Dự án đang có tác vụ chạy. Hãy chờ hoặc hủy trước khi xóa temp.")
+    # Resolve paths without PROJECTS_DIR / pid (that would copy the base project into this tab first).
+    work_dirs = []
+    for d in (PROJECTS_DIR.root() / project_id, PROJECTS_DIR.base / project_id):
+        if d.is_dir() and d.resolve() not in [w.resolve() for w in work_dirs]:
+            work_dirs.append(d)
+    if not work_dirs:
+        raise HTTPException(404, f"Không tìm thấy dự án {project_id}")
+    exports = []
+    for d in work_dirs:
+        info = d / "project.json"
+        if info.is_file():
+            exports += json.loads(info.read_text(encoding="utf-8")).get("exports") or []
+    kept = []
+    for e in exports:
+        p = Path(e.get("saved_path") or "")
+        if p.is_file() and not any(p.resolve().is_relative_to(d.resolve()) for d in work_dirs):
+            if str(p) not in kept:
+                kept.append(str(p))
+    if not kept:
+        raise HTTPException(409, "Chưa có video xuất nằm ngoài thư mục temp. Hãy Xuất video trước rồi mới xóa temp.")
+    freed = 0
+    for d in work_dirs:
+        for f in d.rglob("*"):
+            try:
+                st = f.stat()
+                if f.is_file() and st.st_nlink <= 1:
+                    freed += st.st_size
+            except OSError:
+                pass
+        shutil.rmtree(d, ignore_errors=True)
+    left = [str(d) for d in work_dirs if d.exists()]
+    with tab_context.LOCK:
+        PROJECT_JOBS.pop(project_id, None)
+    return {
+        "ok": not left,
+        "freed_mb": round(freed / (1024 * 1024), 1),
+        "kept_exports": kept,
+        "not_deleted": left,
+    }
 
 
 from backend.workspace_api import router as workspace_router
