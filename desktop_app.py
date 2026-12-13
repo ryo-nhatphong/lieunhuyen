@@ -79,7 +79,45 @@ def _apply_windows_dwm(win, maximized: bool = False) -> None:
         pass
 
 
+def _set_windows_app_id() -> None:
+    """Assign an explicit AppUserModelID before QApplication so Windows taskbar uses cineweave.ico instead of Python's icon."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CineWeave.Studio.Desktop.3")
+    except Exception:
+        pass
+
+
+def _apply_win32_window_icon(win, icon_path: Path) -> None:
+    """Force native Win32 ICON_SMALL & ICON_BIG on HWND so Windows 11 taskbar & Alt+Tab always show cineweave.ico."""
+    if sys.platform != "win32" or not icon_path.is_file():
+        return
+    try:
+        import ctypes
+        hwnd = int(win.winId())
+        user32 = ctypes.windll.user32
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        LR_DEFAULTSIZE = 0x0040
+        WM_SETICON = 0x0080
+        ICON_SMALL = 0
+        ICON_BIG = 1
+        hicon_big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        hicon_small = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        if not hicon_big:
+            hicon_big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+        if hicon_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+        if hicon_small:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+    except Exception:
+        pass
+
+
 def launch_qt_desktop(on_ready=None) -> int:
+    _set_windows_app_id()
     from PyQt6.QtCore import QEvent, QFile, QObject, Qt, QUrl, QTimer, pyqtSlot
     from PyQt6.QtGui import QColor, QIcon
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
@@ -320,7 +358,10 @@ def launch_qt_desktop(on_ready=None) -> int:
         if connection.bytesAvailable(): read_intent()
     instance.newConnection.connect(receive_intent)
     win.setCentralWidget(view)
+    if ICON_PATH.exists():
+        win.setWindowIcon(QIcon(str(ICON_PATH)))
     win.show()
+    _apply_win32_window_icon(win, ICON_PATH)
     _apply_windows_dwm(win, win.isMaximized())
     if on_ready is not None:
         QTimer.singleShot(0, lambda: on_ready(qt_app, win, windows))
@@ -340,8 +381,8 @@ def main() -> None:
             if not python_cli.exists():
                 python_cli = Path(sys.executable)
             with log_path.open('a', encoding='utf-8') as log:
-                subprocess.Popen([str(python_cli), '-m', 'uvicorn', 'backend.main:app', '--host', HOST,
-                                  '--port', str(PORT), '--log-level', 'warning'], cwd=str(BASE_DIR),
+                subprocess.Popen([str(python_cli), '-u', '-m', 'uvicorn', 'backend.main:app', '--host', HOST,
+                                  '--port', str(PORT), '--log-level', 'info'], cwd=str(BASE_DIR),
                                  stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
 
         for _ in range(60):

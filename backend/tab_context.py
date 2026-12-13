@@ -96,53 +96,80 @@ class JobMap(MutableMapping):
 
 
 class ProjectRoots:
-    """Lazy private working copies; only immutable input video uses a hard link."""
-    def __init__(self, base): self.base = Path(base)
+    """
+    Persistent Shared Project Hub (CapCut Desktop / Adobe Premiere Pro model):
+    - All projects live durably in a single canonical directory (`data/projects/<pid>/`).
+    - Tabs remain isolated for runtime jobs/cancellation/settings, while closing a tab or
+      restarting the app NEVER hides or loses any downloaded, merged, or edited project.
+    - Lists projects sorted by most recently updated (`project.json` mtime descending).
+    """
+    def __init__(self, base):
+        self.base = Path(base)
+        self.base.mkdir(parents=True, exist_ok=True)
+
     def root(self):
-        tab = CURRENT.get()
-        return DATA_DIR / 'workspace' / 'tabs' / tab['tab_id'] / 'projects' if tab else self.base
+        return self.base
+
     def __truediv__(self, pid):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', str(pid)):
             raise HTTPException(400, 'Mã dự án không hợp lệ')
-        tab = CURRENT.get()
-        if not tab: return self.base / pid
-        check_open()
-        target, source = self.root() / pid, self.base / pid
-        with tab['lock']:
-            if not target.exists() and source.is_dir():
-                import json, os
-                info = source / 'project.json'
-                video = json.loads(info.read_text(encoding='utf-8')).get('video_file') if info.exists() else None
-                immutable = (source / video).resolve() if video else None
-                def duplicate(src, dst):
-                    if immutable and Path(src).resolve() == immutable:
-                        try:
-                            os.link(src, dst)
-                            return dst
-                        except OSError:
-                            pass
-                    return shutil.copy2(src, dst)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    shutil.copytree(source, target, copy_function=duplicate)
-                    # Export records must never point at another workspace's output.
-                    record = target / 'project.json'
-                    if record.exists():
-                        value = json.loads(record.read_text(encoding='utf-8'))
-                        value['exports'] = []
-                        record.write_text(json.dumps(value, ensure_ascii=False), encoding='utf-8')
-                except Exception:
-                    shutil.rmtree(target, ignore_errors=True)
-                    raise
-        return target
+        return self.base / pid
+
     def iterdir(self):
-        entries = {p.name: p for p in self.base.iterdir()} if self.base.exists() else {}
-        root = self.root()
-        if root != self.base and root.exists(): entries.update({p.name: p for p in root.iterdir()})
-        return iter(entries.values())
+        if not self.base.exists():
+            return iter(())
+        dirs = [p for p in self.base.iterdir() if p.is_dir()]
+        def _sort_key(p: Path) -> float:
+            pj = p / 'project.json'
+            try:
+                return pj.stat().st_mtime if pj.is_file() else p.stat().st_mtime
+            except OSError:
+                return 0.0
+        dirs.sort(key=_sort_key, reverse=True)
+        return iter(dirs)
+
     def glob(self, pattern):
-        if pattern != '*/project.json': raise ValueError(pattern)
+        if pattern != '*/project.json':
+            raise ValueError(pattern)
         return (p / 'project.json' for p in self.iterdir() if (p / 'project.json').is_file())
+
+
+def migrate_legacy_tab_projects() -> dict:
+    """
+    One-time startup rescue: move any projects previously trapped inside
+    `data/workspace/tabs/<tab_id>/projects/<pid>/` into the canonical `data/projects/` hub
+    so previously downloaded/merged projects immediately reappear and never get lost again.
+    """
+    tabs_root = DATA_DIR / 'workspace' / 'tabs'
+    canonical = DATA_DIR / 'projects'
+    canonical.mkdir(parents=True, exist_ok=True)
+    migrated = 0
+    if not tabs_root.is_dir():
+        return {'migrated': 0}
+    for tab_dir in tabs_root.iterdir():
+        proj_root = tab_dir / 'projects'
+        if not proj_root.is_dir():
+            continue
+        for pdir in list(proj_root.iterdir()):
+            pj = pdir / 'project.json'
+            if not pdir.is_dir() or not pj.is_file():
+                continue
+            dst = canonical / pdir.name
+            try:
+                if not dst.exists():
+                    shutil.move(str(pdir), str(dst))
+                    migrated += 1
+                elif pdir.name != 'demo-cdrama-01':
+                    dst_pj = dst / 'project.json'
+                    src_mtime = pj.stat().st_mtime
+                    dst_mtime = dst_pj.stat().st_mtime if dst_pj.is_file() else 0.0
+                    if src_mtime > dst_mtime + 1.0:
+                        shutil.rmtree(dst, ignore_errors=True)
+                        shutil.move(str(pdir), str(dst))
+                        migrated += 1
+            except Exception:
+                pass
+    return {'migrated': migrated}
 
 
 def settings(defaults):

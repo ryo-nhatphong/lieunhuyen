@@ -53,6 +53,8 @@ function openView(view,pid){cineOpen(urlFor(view,pid),'_blank','width=1480,heigh
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 function button(text,fn){const n=node('button',text);n.onclick=()=>Promise.resolve(fn()).catch(e=>notice(e.message,true));return n;}
 applyWorkspaceHeader();$(mode).hidden=false;
+if($('projectBar'))$('projectBar').hidden=(mode==='download');
+if($('jobPanel'))$('jobPanel').hidden=(mode==='editor');
 window.CineI18n?.onChange(()=>{applyWorkspaceHeader();refreshProjects().catch(()=>{});refreshJobs().catch(()=>{});if(draft){if(mode==='editor')fillEditor();if(mode==='publish')fillPublish();}});
 function episodeList(names){
  const details=node('details');
@@ -66,7 +68,7 @@ async function refreshProjects(){
  projectList=await api('/api/workspace/projects');const chosen=$('project').value||params.get('project');$('project').replaceChildren();
  for(const p of projectList){const o=node('option',p.name);o.value=p.id;$('project').append(o);}
  if(projectList.some(p=>p.id===chosen))$('project').value=chosen;
- $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+' · '+(p.has_video?T('dl.hasVideo'):T('dl.metaOnly')),'small'));if(p.has_video){const label=node('label');const check=document.createElement('input');check.type='checkbox';check.dataset.mergeId=p.id;check.checked=mergeSelection.includes(p.id);check.onchange=()=>{mergeSelection=mergeSelection.filter(id=>id!==p.id);if(check.checked)mergeSelection.push(p.id);renderMergeOrder();};label.append(check,document.createTextNode(T('dl.selectMerge')));item.append(label);}const row=node('div',undefined,'row');if(p.has_video)row.append(button(T('stage.translate'),()=>openView('translate',p.id)));row.append(button(T('stage.editor'),()=>openView('editor',p.id)),button(T('stage.publish'),()=>openView('publish',p.id)));if(p.episode_names?.length)item.append(episodeList(p.episode_names));item.append(row);$('library').append(item);}
+ $('library').replaceChildren();for(const p of projectList){const item=node('div',undefined,'item');item.append(node('strong',p.name),node('span',p.id+' · '+(p.has_video?T('dl.hasVideo'):T('dl.metaOnly')),'small'));if(p.has_video){const label=node('label');const check=document.createElement('input');check.type='checkbox';check.dataset.mergeId=p.id;check.checked=mergeSelection.includes(p.id);check.onchange=()=>{mergeSelection=mergeSelection.filter(id=>id!==p.id);if(check.checked)mergeSelection.push(p.id);renderMergeOrder();};label.append(check,document.createTextNode(T('dl.selectMerge')));item.append(label);}const row=node('div',undefined,'row');if(p.has_video){const openBtn=button(T('stage.translate'),()=>openView('translate',p.id));openBtn.className='primary';row.append(openBtn);}else{row.append(button(T('stage.editor'),()=>openView('editor',p.id)));}if(p.episode_names?.length)item.append(episodeList(p.episode_names));item.append(row);$('library').append(item);}
  renderMergeOrder();
  if(!current || current.id!==$('project').value)await selectProject();
 }
@@ -92,6 +94,7 @@ function renderMergeOrder(){
  row.append(button(T('ws.remove'),()=>{mergeSelection=mergeSelection.filter(x=>x!==id);renderMergeOrder();}));$('mergeOrder').append(row);});
  document.querySelectorAll('[data-merge-id]').forEach(c=>{c.checked=mergeSelection.includes(c.dataset.mergeId);});
  $('mergeSelected').disabled=mergeSelection.length<2;
+ if($('mergeDetails'))$('mergeDetails').open=mergeSelection.length>0;
  if(!mergeSelection.length)$('mergeOrder').append(node('p',T('dl.noMergeSelected'),'small'));
 }
 $('metadataOnly').onchange=()=>{if($('metadataOnly').checked)$('mergeEpisodes').checked=false;$('mergeEpisodes').disabled=$('metadataOnly').checked;};
@@ -228,7 +231,7 @@ async function refreshJobs(){
  const signature=jobs.map(j=>j.id+j.status+(j.project_ids||[]).join()).join();if(signature!==lastJobSignature){lastJobSignature=signature;if(mode==='download')await refreshProjects();}
  }finally{refreshJobsInFlight=false;}
 }
-action('refreshJobs',refreshJobs);
+if($('refreshJobs'))action('refreshJobs',refreshJobs);
 action('syncKnowledge',async()=>{
  const gp=$('gateProgress');
  if(gp){gp.hidden=false;gp.value=5;}

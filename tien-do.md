@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.3.1`
-> **Cập nhật lần cuối:** 2026-12-11
-> **Trạng thái:** Hoàn tất bản v3.3.1 (thanh tiến độ đa nhiệm & Queue thực, lưu phiên tab chống mất dự án, đồng bộ phụ đề ASS/Blur, Dark Mode bảng chọn màu Qt, sạch EN/VI và vá bộ cài Windows).
+> **Phiên bản hiện tại:** `v3.3.2`
+> **Cập nhật lần cuối:** 2026-12-14
+> **Trạng thái:** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
 
 ---
 
@@ -29,6 +29,14 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.3.2 (2026-12-14):**
+  - **Cơ chế tách SRT chuẩn v3.2.1 (`capcut_service.py`, `main.py`):** Tách audio thô 16kHz 48k, cắt đoạn 10 phút song song 4 luồng (kèm jittered retry backoff), bỏ bộ lọc voice-clean & Hybrid OCR mặc định.
+  - **Tự dò vùng Blur/Hardsub v2 (`hardsub_detector.py`):** Cắt ROI ngay trong FFmpeg (`-an -sn -dn -threads 1`), kết hợp Morphological White/Black Top-Hat + Vertical-Stroke `Gx`, lọc logo tĩnh/letterbox, bắt chuẩn phụ đề 2 dòng không liên tục và LRU cache (`~1ms` khi quét lại).
+  - **Pacing cục bộ & Tăng tốc giọng đọc v2 (`pacing_engine.py`, `capcut_service.py`, `main.py`):** Dịch mốc tối thiểu 2 lượt, chia tải mượt giọng–video, làm mượt tốc độ 2 chiều có xét khoảng lặng, tìm kiếm nhị phân `O(log S)` cho `map_time_ms`, loại bỏ lỗi double `loudnorm`, cache chống gọi lặp TTS theo `(text, voice)` và giữ nguyên `.wav` 24kHz cho câu `1.0x`.
+  - **Render đa card/đa driver + Hardware Decode (`render_service.py`, `system_maintenance.py`):** Hỗ trợ đầy đủ `NVENC (modern/compat/legacy) → QSV → AMF → Media Foundation (h264_mf) → CPU libx264 (veryfast)`, tự hạ luồng khi đụng giới hạn phiên GPU, bật `-hwaccel` tự động có fallback, đọc thẳng `.wav` fast-path 0ms, cắt chương Hybrid Seek chính xác từng frame, bitrate thích ứng chống phình file và tự nhóm thư mục xuất theo ngày `exports/YYYY-MM-DD/`.
+  - **Tải, Dịch & Dự án bền vững (`bilibili_service.py`, `gemini_service.py`, `tab_context.py`, `workspace_api.py`):** Tải song song DASH video+audio, dừng tải tức thì `< 0.5s` khi bấm Stop, bỏ chặn trùng link từ tập lẻ mồ côi; dịch song song tối đa 3 lô khi có nhiều API key + tự làm sạch khoảng trắng & cân lại câu `≥ 3` dòng về 2 dòng; chuyển Kho Dự Án về `data/projects/` dùng chung chuẩn CapCut/Premiere (tắt app không mất dự án), tự giải cứu dự án cũ từ `tabs/` và gộp xong tự xóa sạch tập lẻ.
+  - **Giao diện UI/UX Pro Max & Bảo trì (`tokens.css`, `tabs.css`, `workspace.*`, `index.html`, `styles.css`, `app.js`, `desktop_app.py`, `system_maintenance.py`):** Gom API Key, Cookie & Vault vào modal tập trung **⚙ API & Cookie** + nút **Dọn tạm** (gồm `preview_proxy.webm`); hiện badge GPU/Driver trong modal Export; virtualize Timeline cho phim 1.500–5.000+ câu; vá icon Taskbar Windows (`AppUserModelID` + Win32 `WM_SETICON`) và bật log backend unbuffered (`-u`).
 
 - **Phiên bản v3.3.1 (2026-12-11):**
   - **Hệ thống thanh tiến độ đầy đủ & đa nhiệm (`workspace.*`, `app.js`, `index.html`, `styles.css`, `main.py`, `workspace_api.py`):** Sửa lỗi CSS `.job` bị `display: none` ẩn hàng đợi Queue, nối `%` tải thực tế từ `import_media_batch` sang Workspace, thêm thanh tiến độ cho Upload local, Probe link, OCR, Dịch bài đăng, Kho Tri Thức (`gate`), BGM, Gộp nhân vật và TTS lẻ; nâng cấp sang **xếp chồng nhiều thanh tiến độ cùng lúc (`#taskProgressStack` + `/api/jobs/active`)** và tự gắn lại khi chuyển tab/dự án.

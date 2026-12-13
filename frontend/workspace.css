@@ -527,3 +527,145 @@ dialog::backdrop {
 .badge {
   font-variant-numeric: tabular-nums;
 }
+
+
+/* UI/UX Pro Max — Embedded shell cleanup, progressive disclosure & accessibility polish */
+html.workspace-embedded .eyebrow {
+  display: none;
+}
+
+button,
+summary,
+select,
+label.file,
+.options label {
+  cursor: pointer;
+}
+
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--cw-accent-primary, #1473E6);
+  outline-offset: 2px;
+}
+
+.adv-details {
+  margin: 8px 0 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--cw-border-subtle, #2A2A30);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.adv-details > summary {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cw-text-secondary, #B8B8B8);
+  user-select: none;
+}
+
+.adv-details[open] > summary {
+  margin-bottom: 8px;
+  color: var(--cw-text-primary, #E6E6E6);
+}
+
+.adv-cookie-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cw-border-subtle, #2A2A30);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+
+/* UI/UX Pro Max — Elevated Studio Cards, Tactile Controls & Sleek Progress */
+article {
+  background: var(--cw-bg-surface, #151922);
+  border-color: var(--cw-border-subtle);
+  box-shadow: var(--cw-shadow-sm);
+  transition: border-color 0.18s var(--cw-ease, ease);
+}
+
+article:hover {
+  border-color: var(--cw-border-default);
+}
+
+.item {
+  border-radius: var(--cw-radius-md, 6px);
+  border: 1px solid var(--cw-border-subtle);
+  background: var(--cw-bg-inset, #10131A);
+  transition: border-color 0.16s var(--cw-ease, ease), background-color 0.16s var(--cw-ease, ease);
+}
+
+.item:hover {
+  border-color: var(--cw-border-strong);
+  background: var(--cw-bg-elevated, #222836);
+}
+
+button.primary {
+  background: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
+  border-color: #2563EB;
+  box-shadow: var(--cw-shadow-accent);
+  transition: transform 0.12s var(--cw-ease, ease), filter 0.15s ease, box-shadow 0.15s ease;
+}
+
+button.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+}
+
+button.primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="datetime-local"],
+textarea,
+select {
+  background: var(--cw-bg-inset, #10131A);
+  border: 1px solid var(--cw-border-default);
+  border-radius: var(--cw-radius-md, 6px);
+  color: var(--cw-text-primary);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+input:hover:not(:disabled),
+textarea:hover:not(:disabled),
+select:hover:not(:disabled) {
+  border-color: var(--cw-border-strong);
+}
+
+progress {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--cw-bg-inset, #10131A);
+}
+
+progress::-webkit-progress-bar {
+  background: var(--cw-bg-inset, #10131A);
+  border-radius: 999px;
+}
+
+progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #2563EB 0%, #38BDF8 100%);
+  border-radius: 999px;
+  transition: width 0.2s var(--cw-ease, ease);
+}
+
+.job-pct {
+  font-variant-numeric: tabular-nums;
+}

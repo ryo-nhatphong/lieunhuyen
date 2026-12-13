@@ -247,9 +247,9 @@ def extract_audio_for_stt(
     out_mp3: Path,
     start_sec: Optional[float] = None,
     duration_sec: Optional[float] = None,
-    clean_voice: bool = True,
+    clean_voice: bool = False,
 ) -> Path:
-    """Extract lightweight mono 16kHz MP3 with optional FFmpeg voice-band cleaning for accurate ASR."""
+    """Extract lightweight mono 16kHz MP3 (or a specific time chunk for 60+ hour videos) for fast CapCut STT upload."""
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
     base_cmd = [FFMPEG_EXE, "-y"]
     if start_sec is not None and start_sec > 0:
@@ -267,6 +267,54 @@ def extract_audio_for_stt(
     return out_mp3
 
 
+def extract_audio_pitch_f0(audio_path: Path, start_ms: int, end_ms: int) -> float:
+    """Measure median fundamental frequency (pitch F0) of an audio segment using autocorrelation."""
+    try:
+        import numpy as np
+        import wave
+        dur_s = max(0.2, (end_ms - start_ms) / 1000.0)
+        start_s = start_ms / 1000.0
+        trash_dir = Path("F:/Trash/Temp")
+        if not trash_dir.exists():
+            trash_dir = Path(tempfile.gettempdir())
+        out_wav = trash_dir / f"p_{start_ms}_{end_ms}_{int(time.time()*1000)%10000}.wav"
+
+        cmd = [
+            FFMPEG_EXE, "-y",
+            "-ss", f"{start_s:.3f}",
+            "-i", str(audio_path),
+            "-t", f"{dur_s:.3f}",
+            "-vn", "-ar", "16000", "-ac", "1", "-f", "wav",
+            str(out_wav)
+        ]
+        cancellation.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=10)
+        with wave.open(str(out_wav), "rb") as wf:
+            samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).astype(np.float32)
+        try:
+            out_wav.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+        frame_size = 640
+        hop_size = 320
+        pitches = []
+        for i in range(0, len(samples) - frame_size, hop_size):
+            frame = samples[i:i + frame_size]
+            frame = frame - np.mean(frame)
+            if np.std(frame) < 120:
+                continue
+            corr = np.correlate(frame, frame, mode='full')[len(frame)//2:]
+            min_lag = 16000 // 400
+            max_lag = 16000 // 70
+            if len(corr) > max_lag:
+                peak = min_lag + np.argmax(corr[min_lag:max_lag])
+                if corr[peak] > 0.35 * corr[0]:
+                    pitches.append(16000 / peak)
+        return float(np.median(pitches)) if pitches else 0.0
+    except Exception:
+        return 0.0
+
+
 def smart_merge_utterances(
     utterances: List[Utterance],
     max_gap_ms: int = 380,
@@ -282,14 +330,12 @@ def smart_merge_utterances(
     if not utterances:
         return []
 
-    from backend.srt_refiner import (
-        clean_and_normalize_utterances,
-        extract_all_pitches_single_pass,
-        split_long_utterances,
-    )
-
-    # Single-pass FFmpeg + NumPy F0 pitch estimation (works on 1-2+ hour movies in ~1s)
-    pitch_cache = extract_all_pitches_single_pass(audio_path, utterances) if (audio_path and audio_path.exists()) else {}
+    # Measure acoustic pitch (F0) only for short clips (<= 180 cues) to avoid spawning
+    # thousands of sequential FFmpeg subprocesses on 1-2+ hour videos.
+    pitch_cache = {}
+    if audio_path and audio_path.exists() and len(utterances) <= 180:
+        for u in utterances:
+            pitch_cache[u.start_time] = extract_audio_pitch_f0(audio_path, u.start_time, u.end_time)
 
     # Tonal & semantic merging
     merged: List[Utterance] = []
@@ -353,8 +399,7 @@ def smart_merge_utterances(
                     translation_text=u.translation_text,
                 )
             )
-    merged = split_long_utterances(merged, max_chars_zh=max(max_chars_zh + 2, 22), max_duration_ms=max_duration_ms)
-    return clean_and_normalize_utterances(merged)
+    return merged
 
 
 _ROMAN_VI_CONTEXT_RE = re.compile(
@@ -483,43 +528,6 @@ class CapCutService:
         )
         return items
 
-    @staticmethod
-    def _find_silence_split_point(
-        media_path: Path,
-        target_sec: float,
-        total_dur_sec: float,
-        window_sec: float = 15.0,
-    ) -> float:
-        """Find the midpoint of the nearest silence gap around target_sec so ASR never cuts mid-sentence."""
-        win_start = max(0.0, target_sec - window_sec)
-        win_dur = min(total_dur_sec - win_start, window_sec * 2.0)
-        if win_dur < 2.0:
-            return target_sec
-        try:
-            proc = cancellation.run(
-                [
-                    FFMPEG_EXE, "-nostdin", "-ss", f"{win_start:.2f}", "-t", f"{win_dur:.2f}",
-                    "-i", str(media_path), "-vn",
-                    "-af", "silencedetect=noise=-35dB:d=0.25",
-                    "-f", "null", "-",
-                ],
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
-            )
-            stderr = proc.stderr or ""
-            starts = [float(m) for m in re.findall(r"silence_start:\s*([\d.]+)", stderr)]
-            ends = [float(m) for m in re.findall(r"silence_end:\s*([\d.]+)", stderr)]
-            candidates = []
-            for s_rel, e_rel in zip(starts, ends):
-                mid = win_start + (s_rel + e_rel) / 2.0
-                if 1.0 < mid < total_dur_sec - 1.0:
-                    candidates.append((abs(mid - target_sec), mid))
-            if candidates:
-                candidates.sort(key=lambda x: x[0])
-                return round(candidates[0][1], 3)
-        except Exception:
-            pass
-        return target_sec
-
     def fast_transcribe_to_cues(
         self,
         media_path: Path,
@@ -527,82 +535,33 @@ class CapCutService:
         smart_merge: bool = True,
         chunk_duration_sec: int = 600,
         progress_callback: Optional[Any] = None,
-        episode_markers: Optional[List[Dict[str, Any]]] = None,
-        clean_voice: bool = True,
-        hybrid_ocr: bool = False,
-        blur_region: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Upload audio to CapCut STT (same engine as CapCut Auto Captions) and return cues + .srt string.
-        Automatically splits long videos at episode boundaries or silence gaps and caches completed chunks.
+        Automatically chunks long videos (up to 60+ hours) into 10-minute segments processed in parallel!
         """
         from concurrent.futures import ThreadPoolExecutor, as_completed
 
         total_dur_ms = get_media_duration_ms(media_path) or 10000
         total_dur_sec = total_dur_ms / 1000.0
 
-        # Build smart chunk intervals (prefer episode boundaries or silence gaps near 10-min marks)
+        # Build chunk intervals (each 600s = 10 mins)
         chunks = []
         if total_dur_sec <= chunk_duration_sec + 60:
             chunks.append((0, 0.0, None))
         else:
-            ep_bounds_sec = [
-                float(m["end_ms"]) / 1000.0
-                for m in (episode_markers or [])
-                if m.get("end_ms") and 1.0 < float(m["end_ms"]) / 1000.0 < total_dur_sec - 1.0
-            ]
             idx = 0
             cur_s = 0.0
-            while cur_s < total_dur_sec - 0.5:
-                remaining = total_dur_sec - cur_s
-                if remaining <= chunk_duration_sec + 60:
-                    chunks.append((idx, cur_s, remaining))
-                    break
-                target = cur_s + chunk_duration_sec
-                snapped = None
-                if ep_bounds_sec:
-                    near_ep = [b for b in ep_bounds_sec if abs(b - target) <= 45.0 and b > cur_s + 30.0]
-                    if near_ep:
-                        snapped = min(near_ep, key=lambda b: abs(b - target))
-                cut_s = snapped if snapped is not None else self._find_silence_split_point(
-                    media_path, target, total_dur_sec, window_sec=15.0
-                )
-                if cut_s <= cur_s + 10.0:
-                    cut_s = target
-                chunks.append((idx, cur_s, cut_s - cur_s))
-                cur_s = cut_s
+            while cur_s < total_dur_sec:
+                chunks.append((idx, cur_s, min(float(chunk_duration_sec), total_dur_sec - cur_s)))
+                cur_s += chunk_duration_sec
                 idx += 1
-
-        cache_dir = media_path.parent / ".stt_cache"
-        try:
-            st = media_path.stat()
-            media_sig = f"{st.st_size}_{int(st.st_mtime)}_{language}"
-        except OSError:
-            media_sig = f"{media_path.name}_{language}"
 
         if progress_callback:
             progress_callback(10, 100, f"⚡ Đang tách âm thanh & gửi lên CapCut ASR ({len(chunks)} phân đoạn)...")
 
         def _process_chunk(chunk_info):
             c_idx, start_s, dur_s = chunk_info
-            cache_key = hashlib.md5(f"{media_sig}:{c_idx}:{start_s:.2f}:{dur_s}".encode("utf-8")).hexdigest()[:16]
-            cache_file = cache_dir / f"chunk_{c_idx:04d}_{cache_key}.json"
-            if cache_file.exists():
-                try:
-                    cached = json.loads(cache_file.read_text(encoding="utf-8"))
-                    return c_idx, [
-                        Utterance(
-                            text=u["text"],
-                            start_time=int(u["start_time"]),
-                            end_time=int(u["end_time"]),
-                            words=u.get("words") or [],
-                            translation_text=u.get("translation_text") or "",
-                        )
-                        for u in cached
-                    ]
-                except Exception:
-                    pass
-
             trash_temp = Path("F:/Trash/Temp")
             temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{media_path.stem}.mp3"
             if trash_temp.exists() or Path("F:/Trash").exists():
@@ -615,7 +574,7 @@ class CapCutService:
                 except OSError:
                     pass
             try:
-                extract_audio_for_stt(media_path, temp_audio, start_sec=start_s, duration_sec=dur_s, clean_voice=clean_voice)
+                extract_audio_for_stt(media_path, temp_audio, start_sec=start_s, duration_sec=dur_s)
                 upload_target = temp_audio
             except Exception as exc:
                 if len(chunks) == 1 and media_path.stat().st_size <= 40 * 1024 * 1024:
@@ -642,7 +601,8 @@ class CapCutService:
                     except Exception as exc:
                         last_err = exc
                         if attempt < 2:
-                            time.sleep(1.5 * (attempt + 1))
+                            jitter = ((hash((c_idx, attempt, int(time.time()))) & 0xFF) / 255.0) * 0.6
+                            time.sleep(1.5 * (attempt + 1) + jitter)
                 if last_err is not None or sub_result is None:
                     raise RuntimeError(f"Phân đoạn {c_idx + 1} thất bại sau 3 lần thử: {last_err}") from last_err
                 offset_ms = int(round(start_s * 1000))
@@ -657,26 +617,6 @@ class CapCutService:
                             translation_text=u.translation_text,
                         )
                     )
-                if len(chunks) > 1:
-                    try:
-                        cache_dir.mkdir(parents=True, exist_ok=True)
-                        cache_file.write_text(
-                            json.dumps(
-                                [
-                                    {
-                                        "text": u.text,
-                                        "start_time": int(u.start_time),
-                                        "end_time": int(u.end_time),
-                                        "translation_text": u.translation_text or "",
-                                    }
-                                    for u in chunk_utts
-                                ],
-                                ensure_ascii=False,
-                            ),
-                            encoding="utf-8",
-                        )
-                    except Exception:
-                        pass
                 return c_idx, chunk_utts
             finally:
                 if temp_audio.exists():
@@ -711,26 +651,11 @@ class CapCutService:
                         )
             for c_idx in sorted(chunk_results.keys()):
                 all_utterances.extend(chunk_results[c_idx])
-            shutil.rmtree(cache_dir, ignore_errors=True)
 
         if smart_merge and all_utterances:
             if progress_callback:
-                progress_callback(88, 100, "🎯 Đang phân tích tone giọng (Pitch F0), tách câu dài & chuẩn hóa mốc...")
+                progress_callback(90, 100, "🎯 Đang phân tích tone giọng (Pitch F0) & ngắt câu hội thoại...")
             all_utterances = smart_merge_utterances(all_utterances, audio_path=media_path)
-
-        ocr_refined_count = 0
-        detected_hardsub: Dict[str, Any] = {}
-        if hybrid_ocr and all_utterances:
-            from backend.srt_refiner import refine_cues_with_hardsub_ocr
-            if progress_callback:
-                progress_callback(90, 100, "🔍 Đang đối chiếu Hardsub OCR để chốt tên riêng & thuật ngữ...")
-            ocr_refined_count = refine_cues_with_hardsub_ocr(
-                media_path,
-                all_utterances,
-                blur_region=blur_region,
-                progress_callback=progress_callback,
-                detected_out=detected_hardsub,
-            )
 
         final_sub = SubtitleResult(
             utterances=all_utterances,
@@ -759,8 +684,6 @@ class CapCutService:
             "srt_content": final_sub.to_srt(use_translation=False),
             "total": len(cues),
             "chunks_processed": len(chunks),
-            "ocr_refined_count": ocr_refined_count,
-            "detected_hardsub": detected_hardsub if detected_hardsub.get("detected") else None,
         }
 
     def generate_tts_file(
@@ -828,6 +751,9 @@ class CapCutService:
         try:
             raw_duration_ms = get_media_duration_ms(raw_path) or 1000
             applied_speed = 1.0
+            src_for_final = raw_path
+            trimmed_tmp: Optional[Path] = None
+            effective_trim_silence = trim_silence
 
             if (
                 not raw_only
@@ -836,24 +762,49 @@ class CapCutService:
                 and target_slot_ms > 350
                 and raw_duration_ms > target_slot_ms + 30
             ):
-                ratio = raw_duration_ms / float(target_slot_ms)
-                effective_max_speed = 1.65 if target_slot_ms <= 3000 else max(1.40, max_speed)
-                applied_speed = min(max(ratio, 1.02), effective_max_speed)
+                eff_speech_ms = raw_duration_ms
+                # Trim dead CapCut head/tail silence BEFORE computing speed ratio so we never over-speed
+                if trim_silence:
+                    cand_trim = output_path.with_name(f"{output_path.stem}_trim.wav")
+                    try:
+                        self._normalize_and_resample_audio(
+                            in_path=raw_path,
+                            out_path=cand_trim,
+                            speed=1.0,
+                            sample_rate=24000,
+                            raw_duration_ms=raw_duration_ms,
+                            trim_silence=True,
+                            normalize=True,
+                        )
+                        if cand_trim.exists() and cand_trim.stat().st_size > 100:
+                            trimmed_tmp = cand_trim
+                            src_for_final = cand_trim
+                            effective_trim_silence = False
+                            eff_speech_ms = get_media_duration_ms(cand_trim) or raw_duration_ms
+                    except Exception:
+                        pass
+
+                if eff_speech_ms > target_slot_ms + 30:
+                    ratio = eff_speech_ms / float(target_slot_ms)
+                    effective_max_speed = min(max(max_speed, 1.42), 1.55) if target_slot_ms <= 3000 else max(1.38, max_speed)
+                    applied_speed = min(max(ratio, 1.02), effective_max_speed)
 
             self._normalize_and_resample_audio(
-                in_path=raw_path,
+                in_path=src_for_final,
                 out_path=output_path,
                 speed=applied_speed,
                 sample_rate=24000,
                 raw_duration_ms=raw_duration_ms,
-                trim_silence=trim_silence,
+                trim_silence=effective_trim_silence,
+                normalize=(trimmed_tmp is None),
             )
         finally:
-            try:
-                if raw_path.exists():
-                    raw_path.unlink()
-            except Exception:
-                pass
+            for p_tmp in (raw_path, trimmed_tmp):
+                if p_tmp is not None and p_tmp.exists():
+                    try:
+                        p_tmp.unlink()
+                    except Exception:
+                        pass
 
         final_duration_ms = get_media_duration_ms(output_path) or int(raw_duration_ms / applied_speed)
         return {
@@ -874,6 +825,23 @@ class CapCutService:
         return out_file
 
     @staticmethod
+    def _build_atempo_chain(speed: float) -> List[str]:
+        """Build valid FFmpeg atempo filter chain for any speed ratio while preserving pitch."""
+        s = max(0.5, min(3.0, float(speed)))
+        if abs(s - 1.0) <= 0.015:
+            return []
+        chain: List[str] = []
+        while s > 2.0:
+            chain.append("atempo=2.000")
+            s /= 2.0
+        while s < 0.5:
+            chain.append("atempo=0.500")
+            s /= 0.5
+        if abs(s - 1.0) > 0.005:
+            chain.append(f"atempo={s:.4f}")
+        return chain
+
+    @staticmethod
     def _normalize_and_resample_audio(
         in_path: Path,
         out_path: Path,
@@ -884,13 +852,15 @@ class CapCutService:
         target_lra: float = 11.0,
         raw_duration_ms: int = 0,
         trim_silence: bool = True,
+        normalize: bool = True,
         **kwargs: Any,
     ) -> None:
         """
-        Trim dead head/tail silence, apply time-stretch (`atempo`), normalize audio loudness
-        (EBU R128 loudnorm), and standardize sample rate in a single FFmpeg pass.
+        Trim dead head/tail silence, apply pitch-preserving time-stretch (`atempo`), optionally
+        normalize audio loudness (EBU R128 loudnorm), and standardize sample rate in a single pass.
+        Set `normalize=False` when stretching already-normalized audio to prevent double compression.
         """
-        filters = []
+        filters: List[str] = []
         if trim_silence:
             filters.append(
                 "silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04,"
@@ -898,15 +868,17 @@ class CapCutService:
                 "silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04,"
                 "areverse"
             )
-        if abs(speed - 1.0) > 0.01:
-            s = max(0.5, min(2.0, float(speed)))
-            filters.append(f"atempo={s:.3f}")
+        filters.extend(CapCutService._build_atempo_chain(speed))
 
-        # Bảo vệ audio ngắn (< 3500ms) khỏi lỗi nuốt âm cuối của bộ đệm FFmpeg loudnorm
-        if raw_duration_ms and raw_duration_ms < 3500:
-            filters.append("volume=1.15,alimiter=limit=0.98")
-        else:
-            filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
+        if normalize:
+            # Bảo vệ audio ngắn (< 3500ms) khỏi lỗi nuốt âm cuối của bộ đệm FFmpeg loudnorm
+            if raw_duration_ms and raw_duration_ms < 3500:
+                filters.append("volume=1.15,alimiter=limit=0.98")
+            else:
+                filters.append(f"loudnorm=I={target_i:.1f}:TP={target_tp:.1f}:LRA={target_lra:.1f}")
+        elif filters:
+            # Gentle peak protection after atempo without altering loudness
+            filters.append("alimiter=limit=0.98")
 
         if out_path.suffix.lower() == ".wav":
             codec_args = ["-c:a", "pcm_s16le"]
@@ -915,45 +887,60 @@ class CapCutService:
 
         cmd = [
             FFMPEG_EXE,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-threads",
+            "1",
             "-y",
             "-i",
             str(in_path),
-            "-filter:a",
-            ",".join(filters),
-            "-ar",
-            str(sample_rate),
-            "-ac",
-            "1",
-            *codec_args,
-            "-vn",
-            str(out_path),
         ]
-        res = cancellation.run(cmd, capture_output=True, text=True, timeout=30)
-        if res.returncode != 0:
-            # Fallback without loudnorm if extreme audio length or edge case
-            fb_filters = []
-            if abs(speed - 1.0) > 0.01:
-                s = max(0.5, min(2.0, float(speed)))
-                fb_filters.append(f"atempo={s:.3f}")
-            fb_filters.append("volume=1.2")
-            fb_cmd = [
-                FFMPEG_EXE,
-                "-y",
-                "-i",
-                str(in_path),
-                "-filter:a",
-                ",".join(fb_filters),
+        if filters:
+            cmd.extend(["-filter:a", ",".join(filters)])
+        cmd.extend(
+            [
                 "-ar",
                 str(sample_rate),
                 "-ac",
                 "1",
-                "-c:a",
-                "libmp3lame",
-                "-b:a",
-                "160k",
+                *codec_args,
                 "-vn",
                 str(out_path),
             ]
+        )
+        res = cancellation.run(cmd, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            # Fallback without loudnorm if extreme audio length or edge case
+            fb_filters = CapCutService._build_atempo_chain(speed)
+            if normalize:
+                fb_filters.append("volume=1.2")
+            fb_cmd = [
+                FFMPEG_EXE,
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-threads",
+                "1",
+                "-y",
+                "-i",
+                str(in_path),
+            ]
+            if fb_filters:
+                fb_cmd.extend(["-filter:a", ",".join(fb_filters)])
+            fb_cmd.extend(
+                [
+                    "-ar",
+                    str(sample_rate),
+                    "-ac",
+                    "1",
+                    *codec_args,
+                    "-vn",
+                    str(out_path),
+                ]
+            )
             cancellation.run(fb_cmd, capture_output=True, check=True, timeout=30)
 
     @staticmethod

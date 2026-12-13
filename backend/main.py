@@ -299,8 +299,6 @@ class VoicePreviewPayload(BaseModel):
 class CapCutSTTPayload(BaseModel):
     language: str = "zh-CN"
     smart_merge: bool = True
-    clean_voice: bool = True
-    hybrid_ocr: bool = True
 
 
 class ExtractCharsPayload(BaseModel):
@@ -415,7 +413,7 @@ def health_check() -> Dict[str, Any]:
         "status": "ok",
         "app": "cineweave",
         "display_name": "CineWeave Studio",
-        "version": "3.3.1",
+        "version": "3.3.2",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -1782,21 +1780,11 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
 
     _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
     try:
-        blur_regions = proj.get("blur_regions") or []
-        active_blur = blur_regions[0] if blur_regions else None
-        # Auto-Hybrid: skip OCR immediately if project was already scanned and has no hardsub
-        eff_hybrid_ocr = bool(payload.hybrid_ocr)
-        if eff_hybrid_ocr and proj.get("hardsub_detected") is False and (not active_blur or not active_blur.get("enabled")):
-            eff_hybrid_ocr = False
         res = capcut_svc.fast_transcribe_to_cues(
             video_path,
             language=payload.language,
             smart_merge=payload.smart_merge,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
-            episode_markers=proj.get("episode_markers"),
-            clean_voice=payload.clean_voice,
-            hybrid_ocr=eff_hybrid_ocr,
-            blur_region=active_blur if (active_blur and active_blur.get("enabled")) else None,
         )
         cues = res["cues"]
         if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
@@ -1820,8 +1808,6 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
         def _apply_stt(fresh: Dict[str, Any]) -> None:
             fresh["cues"] = cues
             _invalidate_pacing_plan(fresh)
-            if res.get("detected_hardsub"):
-                _apply_hardsub_detection_to_project(fresh, res["detected_hardsub"], force=False)
 
         proj = mutate_project(project_id, _apply_stt)
 
@@ -2316,22 +2302,57 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     from backend.capcut_service import TTSWorkerPool
     from backend.pacing_engine import PacingConfig, solve_pacing
 
+    # Per-batch deduplication cache for identical (normalized_text, voice_type) -> (cached_path, raw_dur, dur, speed, engine)
+    tts_dedup_lock = threading.Lock()
+    tts_dedup_cache: Dict[Tuple[str, str], Tuple[Path, int, int, float, str]] = {}
+
     def _run_one_tts(pool_inst: TTSWorkerPool, task_tuple):
         idx, c, text_to_speak, voice, out_path, rel_file, slot_ms = task_tuple
         try:
             cancellation.check_cancelled()
-            res = pool_inst.submit(
-                output_path=out_path,
-                text=text_to_speak,
-                voice_type=voice,
-                target_slot_ms=slot_ms,
-                auto_speed_fit=payload.auto_speed_fit,
-                max_speed=1.38,
-                hard_limit_slot=False,
-                trim_silence=True,
-                raw_only=use_global_pacing,
-                allow_edge_fallback=payload.allow_edge_fallback,
-            )
+            dedup_key = (re.sub(r"\s+", " ", (text_to_speak or "").strip()).lower(), str(voice or ""))
+            cached_hit = None
+            if use_global_pacing and dedup_key[0]:
+                with tts_dedup_lock:
+                    cand_hit = tts_dedup_cache.get(dedup_key)
+                    if cand_hit and cand_hit[0].is_file():
+                        cached_hit = cand_hit
+            if cached_hit is not None:
+                src_cached, c_raw_dur, c_dur, c_spd, c_eng = cached_hit
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_cached, out_path)
+                res = {
+                    "audio_path": str(out_path),
+                    "raw_duration_ms": c_raw_dur,
+                    "duration_ms": c_dur,
+                    "applied_speed": c_spd,
+                    "engine": f"{c_eng} (cache)",
+                }
+            else:
+                res = pool_inst.submit(
+                    output_path=out_path,
+                    text=text_to_speak,
+                    voice_type=voice,
+                    target_slot_ms=slot_ms,
+                    auto_speed_fit=payload.auto_speed_fit,
+                    max_speed=1.38,
+                    hard_limit_slot=False,
+                    trim_silence=True,
+                    raw_only=use_global_pacing,
+                    allow_edge_fallback=payload.allow_edge_fallback,
+                )
+                if use_global_pacing and dedup_key[0] and out_path.is_file():
+                    with tts_dedup_lock:
+                        tts_dedup_cache.setdefault(
+                            dedup_key,
+                            (
+                                out_path,
+                                int(res.get("raw_duration_ms", res["duration_ms"])),
+                                int(res["duration_ms"]),
+                                float(res["applied_speed"]),
+                                str(res.get("engine", "capcut-tts-api")),
+                            ),
+                        )
             cancellation.check_cancelled()
             old_file = c.get("tts_file")
             if old_file and old_file != rel_file:
@@ -2461,8 +2482,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                     c["over_speed"] = bool(cp.get("over_speed"))
                     target_spd = float(cp["voice_speed"])
                     cur_baked = float(c.get("tts_baked_speed") or 1.0)
-                    is_wav_raw = str(c.get("tts_file") or "").lower().endswith(".wav")
-                    if c.get("tts_file") and (is_wav_raw or abs(target_spd - cur_baked) > 0.015):
+                    # Keep pristine 24kHz WAV directly when speed is already ~1.0x (enables 0ms WAV fast-path in Render!)
+                    if c.get("tts_file") and abs(target_spd - cur_baked) > 0.015:
                         to_stretch.append((c, target_spd, cur_baked))
 
                 def _apply_one_speed(item):
@@ -2472,7 +2493,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                     if not old_p or not old_p.exists():
                         return False
                     rel_factor = tgt_spd / cur_spd if cur_spd > 0 else tgt_spd
-                    if not old_p.suffix.lower() == ".wav" and abs(rel_factor - 1.0) <= 0.015:
+                    if abs(rel_factor - 1.0) <= 0.015:
                         return False
                     new_rel = f"tts/cue_{c_obj['index']:04d}_{int(time.time()*1000)%100000}.mp3"
                     new_p = proj_dir / new_rel
@@ -2483,6 +2504,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                         sample_rate=24000,
                         raw_duration_ms=int(c_obj.get("tts_duration_ms") or 0),
                         trim_silence=False,
+                        normalize=False,
                     )
                     if old_p != new_p and old_p.exists():
                         try:
@@ -2845,8 +2867,10 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
         suffix = "full_orig"
         kind_label = "🎬 Bản đầy đủ MP4 (Chất lượng gốc CRF 16)"
 
-    export_rel = f"exports/cineweave_{project_id}_{suffix}_{stamp}.mp4"
+    date_folder = time.strftime("%Y-%m-%d", time.localtime(stamp))
+    export_rel = f"exports/{date_folder}/cineweave_{project_id}_{suffix}_{stamp}.mp4"
     out_mp4 = proj_dir / export_rel
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
 
     _start_job(project_id, "render", f"🚀 {kind_label}...", 100)
     try:
@@ -2892,8 +2916,12 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
 
 from backend.workspace_api import router as workspace_router
 from backend.workspace_store import recover_tasks
+from backend.system_maintenance import router as system_router, cleanup_crash_leftovers
 app.include_router(workspace_router)
+app.include_router(system_router)
 app.on_event("startup")(recover_tasks)
+app.on_event("startup")(cleanup_crash_leftovers)
+app.on_event("startup")(tab_context.migrate_legacy_tab_projects)
 
 FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_DIR.mkdir(parents=True, exist_ok=True)

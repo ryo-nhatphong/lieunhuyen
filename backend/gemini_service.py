@@ -31,6 +31,39 @@ BUILTIN_HAN_VIET_GLOSSARY: List[Dict[str, str]] = [
 ]
 
 
+def _clean_translated_subtitle_text(text: str) -> str:
+    """
+    Post-process translated subtitle text:
+    1. Strip stray spaces before/after newlines and punctuation, collapse double spaces.
+    2. Rebalance 3+ hard-broken lines into at most 2 clean balanced lines so subtitles never overflow blur boxes.
+    """
+    if not text:
+        return ""
+    cleaned = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" +([.,!?;:])", r"\1", cleaned)
+    cleaned = re.sub(r",{2,}", ",", cleaned)
+    cleaned = re.sub(r"(?<!\.)\.{2}(?!\.)", "...", cleaned)
+    if cleaned.count("\n") >= 2:
+        flat = re.sub(r"\s+", " ", cleaned).strip()
+        if len(flat) <= 38:
+            return flat
+        mid = len(flat) // 2
+        best_pos = -1
+        best_dist = 9999
+        for i, ch in enumerate(flat):
+            if ch == " " and 4 < i < len(flat) - 4:
+                bonus = -10 if flat[i - 1] in ",.!?;:" else 0
+                dist = abs(i - mid) + bonus
+                if dist < best_dist:
+                    best_dist = dist
+                    best_pos = i
+        if best_pos > 0:
+            return flat[:best_pos].strip() + "\n" + flat[best_pos + 1 :].strip()
+        return flat
+    return cleaned
+
+
 class QuotaExhaustedError(RuntimeError):
     def __init__(self, message: str, reset_seconds: int = 60, is_daily: bool = False) -> None:
         super().__init__(message)
@@ -837,6 +870,7 @@ Transcript:
         def _translate_gemini_subbatch(
             sub_batch: List[Dict[str, Any]],
             strict_no_cjk: bool = False,
+            keys_override: Optional[List[str]] = None,
         ) -> Dict[int, str]:
             first_pos = cue_pos_by_idx.get(int(sub_batch[0]["index"]), 0)
             last_pos = cue_pos_by_idx.get(int(sub_batch[-1]["index"]), first_pos)
@@ -947,7 +981,7 @@ Transcript:
             if use_deepseek:
                 raw_out = self._call_openai_compat(
                     prompt=prompt,
-                    api_keys=ds_keys,
+                    api_keys=keys_override if keys_override is not None else ds_keys,
                     base_url=ds_base_url,
                     model=ds_model,
                     temperature=0.15 if strict_no_cjk else 0.2,
@@ -956,7 +990,7 @@ Transcript:
             else:
                 raw_out = self._call_gemini(
                     prompt=prompt,
-                    api_keys=api_keys,
+                    api_keys=keys_override if keys_override is not None else api_keys,
                     model=model,
                     temperature=0.15 if strict_no_cjk else 0.2,
                     json_mode=True,
@@ -970,15 +1004,50 @@ Transcript:
                     for pair in candidates.get(idx, []):
                         if isinstance(pair, dict) and isinstance(pair.get('zh'), str) and isinstance(pair.get('vi'), str):
                             evidence.append((pair['zh'].strip(), pair['vi'].strip(), cue['source_text'], parsed.get(idx, '')))
-                knowledge_tm.learn_names(film, evidence)
-                rules[:] = knowledge_tm.name_rules(film)
+                if evidence:
+                    with _tm_lock:
+                        knowledge_tm.learn_names(film, evidence)
+                        rules[:] = knowledge_tm.name_rules(film)
             return parsed
 
+        import threading as _threading
+        from concurrent.futures import ThreadPoolExecutor as _TPE
+
+        _tm_lock = _threading.Lock()
         failed_batches = 0
         consecutive_errors = 0
         active_cloud_model = ds_model if use_deepseek else model
         active_cloud_icon = "🐋 DeepSeek" if use_deepseek else "✨ Gemini"
-        for b_idx, start_i in enumerate(range(0, len(target_cues), batch_size)):
+        active_key_pool = ds_keys if use_deepseek else [k.strip() for k in (api_keys or []) if k and k.strip()]
+        all_batches = [target_cues[s : s + batch_size] for s in range(0, len(target_cues), batch_size)]
+        # Parallel wave execution when >= 2 API keys are provided (up to 3 concurrent batches)
+        wave_size = min(3, len(active_key_pool)) if len(active_key_pool) >= 2 else 1
+
+        def _exec_single_batch(batch_items: List[Dict[str, Any]], slot_idx: int) -> Dict[int, str]:
+            rot_keys = (
+                active_key_pool[slot_idx % len(active_key_pool) :] + active_key_pool[: slot_idx % len(active_key_pool)]
+                if active_key_pool
+                else None
+            )
+            parsed_map = _translate_gemini_subbatch(batch_items, keys_override=rot_keys)
+            with _tm_lock:
+                rules_snap = list(rules)
+            retry_needed = [
+                c for c in batch_items
+                if int(c["index"]) not in parsed_map or _has_cjk(parsed_map.get(int(c["index"]), ""))
+                or film_names.conflicts(rules_snap, c["source_text"], parsed_map.get(int(c["index"]), ""))
+            ]
+            if retry_needed:
+                for m_start in range(0, len(retry_needed), 16):
+                    retry_sub = retry_needed[m_start : m_start + 16]
+                    retry_map = _translate_gemini_subbatch(retry_sub, strict_no_cjk=True, keys_override=rot_keys)
+                    for r_idx, r_txt in retry_map.items():
+                        if r_txt and (not _has_cjk(r_txt) or r_idx not in parsed_map):
+                            parsed_map[r_idx] = r_txt
+            return parsed_map
+
+        wave_start = 0
+        while wave_start < len(all_batches):
             if cancel_check and cancel_check():
                 if checkpoint_callback:
                     checkpoint_callback(cues)
@@ -992,31 +1061,69 @@ Transcript:
                     "auto_context_bible": auto_bible,
                 }
 
-            batch = target_cues[start_i : start_i + batch_size]
+            wave_indices = list(range(wave_start, min(len(all_batches), wave_start + wave_size)))
+            wave_start += len(wave_indices)
+
             if progress_callback:
-                progress_callback(
-                    done_so_far,
-                    total_all,
-                    f"{active_cloud_icon} · Đang dịch Lô {b_idx + 1}/{total_batches} ({len(batch)} câu) · Model: {active_cloud_model}...",
-                )
+                if len(wave_indices) > 1:
+                    first_b, last_b = wave_indices[0] + 1, wave_indices[-1] + 1
+                    progress_callback(
+                        done_so_far,
+                        total_all,
+                        f"{active_cloud_icon} · Đang dịch song song {len(wave_indices)} lô ({first_b}–{last_b}/{total_batches}) · Model: {active_cloud_model}...",
+                    )
+                else:
+                    b0 = wave_indices[0]
+                    progress_callback(
+                        done_so_far,
+                        total_all,
+                        f"{active_cloud_icon} · Đang dịch Lô {b0 + 1}/{total_batches} ({len(all_batches[b0])} câu) · Model: {active_cloud_model}...",
+                    )
 
-            try:
-                parsed_map = _translate_gemini_subbatch(batch)
-                # Adaptive fallback + CJK Leakage Guard:
-                # retry any missed cues OR any cue containing leftover Chinese characters
-                retry_needed = [
-                    c for c in batch
-                    if int(c["index"]) not in parsed_map or _has_cjk(parsed_map.get(int(c["index"]), ""))
-                    or film_names.conflicts(rules, c["source_text"], parsed_map.get(int(c["index"]), ""))
-                ]
-                if retry_needed:
-                    for m_start in range(0, len(retry_needed), 16):
-                        retry_sub = retry_needed[m_start : m_start + 16]
-                        retry_map = _translate_gemini_subbatch(retry_sub, strict_no_cjk=True)
-                        for r_idx, r_txt in retry_map.items():
-                            if r_txt and (not _has_cjk(r_txt) or r_idx not in parsed_map):
-                                parsed_map[r_idx] = r_txt
+            wave_outcomes: Dict[int, Tuple[Optional[Dict[int, str]], Optional[Exception]]] = {}
+            if len(wave_indices) == 1:
+                b0 = wave_indices[0]
+                try:
+                    wave_outcomes[b0] = (_exec_single_batch(all_batches[b0], 0), None)
+                except Exception as exc:
+                    wave_outcomes[b0] = (None, exc)
+            else:
+                with _TPE(max_workers=len(wave_indices)) as wave_pool:
+                    futs = {
+                        wave_pool.submit(_exec_single_batch, all_batches[bi], slot): bi
+                        for slot, bi in enumerate(wave_indices)
+                    }
+                    for fut, bi in futs.items():
+                        try:
+                            wave_outcomes[bi] = (fut.result(), None)
+                        except Exception as exc:
+                            wave_outcomes[bi] = (None, exc)
 
+            # Commit results sequentially in exact batch order
+            quota_hit: Optional[Tuple[int, QuotaExhaustedError]] = None
+            for b_idx in wave_indices:
+                batch = all_batches[b_idx]
+                parsed_map, batch_err = wave_outcomes[b_idx]
+                if batch_err is not None:
+                    if isinstance(batch_err, QuotaExhaustedError):
+                        if quota_hit is None:
+                            quota_hit = (b_idx, batch_err)
+                        continue
+                    failed_batches += 1
+                    consecutive_errors += 1
+                    if checkpoint_callback:
+                        checkpoint_callback(cues)
+                    if "HTTP 401" in str(batch_err) or "HTTP 402" in str(batch_err) or consecutive_errors >= 3:
+                        raise batch_err
+                    if progress_callback:
+                        progress_callback(
+                            done_so_far,
+                            total_all,
+                            f"⚠️ Lô {b_idx + 1}/{total_batches} lỗi tạm thời, bỏ qua để tiếp tục...",
+                        )
+                    continue
+
+                assert parsed_map is not None
                 saved_in_batch: List[Dict[str, Any]] = []
                 clean_for_tm: List[Dict[str, Any]] = []
                 for c in batch:
@@ -1026,6 +1133,7 @@ Transcript:
                         had_cjk = _has_cjk(val)
                         if had_cjk:
                             val = _scrub_leftover_cjk(val)
+                        val = _clean_translated_subtitle_text(val)
                         c["translated_text"] = val
                         saved_in_batch.append(c)
                         if film_names.conflicts(rules, c['source_text'], val):
@@ -1046,13 +1154,24 @@ Transcript:
                         quality_score=0.95,
                     )
                 consecutive_errors = 0
-            except QuotaExhaustedError as q_err:
+                done_so_far = min(total_all, done_so_far + len(batch))
+                if progress_callback:
+                    progress_callback(
+                        done_so_far,
+                        total_all,
+                        f"✅ Đã dịch xong Lô {b_idx + 1}/{total_batches} ({done_so_far}/{total_all} câu)",
+                    )
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+
+            if quota_hit is not None:
+                q_bidx, q_err = quota_hit
                 if checkpoint_callback:
                     checkpoint_callback(cues)
                 return {
                     "cues": cues,
                     "glossary": glossary,
-                    "engine": f"Tạm dừng tại Lô {b_idx + 1}/{total_batches} do chạm giới hạn Quota",
+                    "engine": f"Tạm dừng tại Lô {q_bidx + 1}/{total_batches} do chạm giới hạn Quota",
                     "quota_paused": True,
                     "quota_reset_seconds": q_err.reset_seconds,
                     "quota_is_daily": q_err.is_daily,
@@ -1063,30 +1182,6 @@ Transcript:
                     "style_profile": style_profile,
                     "auto_context_bible": auto_bible,
                 }
-            except Exception as batch_err:
-                failed_batches += 1
-                consecutive_errors += 1
-                if checkpoint_callback:
-                    checkpoint_callback(cues)
-                if "HTTP 401" in str(batch_err) or "HTTP 402" in str(batch_err) or consecutive_errors >= 3:
-                    raise
-                if progress_callback:
-                    progress_callback(
-                        done_so_far,
-                        total_all,
-                        f"⚠️ Lô {b_idx + 1}/{total_batches} lỗi tạm thời, bỏ qua để tiếp tục...",
-                    )
-                continue
-
-            done_so_far = min(total_all, done_so_far + len(batch))
-            if progress_callback:
-                progress_callback(
-                    done_so_far,
-                    total_all,
-                    f"✅ Đã dịch xong Lô {b_idx + 1}/{total_batches} ({done_so_far}/{total_all} câu)",
-                )
-            if checkpoint_callback:
-                checkpoint_callback(cues)
 
         if norm_mode == "hybrid_deepseek":
             engine_label = f"Hybrid DeepSeek (TM {tm_hit_count} · Local {local_hit_count} · DeepSeek {gemini_hit_count})"

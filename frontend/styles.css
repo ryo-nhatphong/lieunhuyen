@@ -2185,3 +2185,137 @@ input[type="range"].range-slider {
   box-shadow: 0 0 0 1px var(--cw-border-selected, #EDEDEF);
 }
 
+
+
+/* UI/UX Pro Max — Hide duplicate brand inside tabbed shell + accessibility & motion polish */
+html.workspace-embedded .brand-badge {
+  display: none;
+}
+
+button,
+summary,
+select,
+.seg-btn,
+.step-btn,
+.tab-btn,
+.chip-toggle {
+  cursor: pointer;
+}
+
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--cw-accent-primary, #1473E6);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+
+/* UI/UX Pro Max — Dubbing Studio Depth, Glass Modals, Stepper & Crisp Timeline */
+.topbar {
+  background: var(--cw-bg-header, #1B202B);
+  border-bottom: 1px solid var(--cw-border-subtle);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.25);
+}
+
+.step-btn {
+  transition: background-color 0.15s var(--cw-ease, ease), border-color 0.15s ease, transform 0.12s ease;
+}
+
+.step-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.step-btn.step-emphasis,
+.seg-btn.seg-primary,
+.btn-primary {
+  background: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
+  border-color: #2563EB;
+  color: #FFFFFF;
+  box-shadow: var(--cw-shadow-accent);
+}
+
+.step-btn.step-emphasis:hover:not(:disabled),
+.seg-btn.seg-primary:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+}
+
+/* Frosted glass backdrop + crisp elevated modal dialog */
+.modal-backdrop {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.modal-dialog {
+  background: var(--cw-bg-surface, #151922);
+  border: 1px solid var(--cw-border-default);
+  border-radius: var(--cw-radius-lg, 10px);
+  box-shadow: var(--cw-shadow-modal);
+}
+
+.modal-backdrop.active .modal-dialog {
+  animation: cwModalIn 0.18s var(--cw-ease, ease);
+}
+
+@keyframes cwModalIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Crisp panel & cue card hierarchy */
+.cluster-box {
+  background: var(--cw-bg-inset, #10131A);
+  border: 1px solid var(--cw-border-subtle);
+  border-radius: var(--cw-radius-lg, 10px);
+}
+
+.tab-btn {
+  position: relative;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.tab-btn.active::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--cw-accent-primary-hover, #3B82F6);
+}
+
+/* Sharper NLE timeline clips & playhead legibility */
+.tl-clip {
+  border-radius: 5px;
+  transition: filter 0.12s ease, box-shadow 0.12s ease;
+}
+
+.tl-clip:hover {
+  filter: brightness(1.12);
+}
+
+.tl-clip.selected,
+.tl-clip.target-selected {
+  box-shadow: 0 0 0 1.5px #FFFFFF, 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.task-progress-fill {
+  background: linear-gradient(90deg, #2563EB 0%, #38BDF8 100%);
+}

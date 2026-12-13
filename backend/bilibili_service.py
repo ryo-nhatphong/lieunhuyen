@@ -42,6 +42,18 @@ def probe_range_total(session: requests.Session, url: str) -> Optional[int]:
         return None
 
 
+def _is_active_download_cancelled() -> bool:
+    """Return True if the current workspace download job has been cancelled by the user."""
+    try:
+        from backend import workspace_store as store
+        ctx = store.DOWNLOAD_CONTEXT.get()
+        if ctx and ctx[0]:
+            return bool(store.get_task(ctx[0]).get("cancel"))
+    except Exception:
+        pass
+    return False
+
+
 def parallel_range_download(
     url: str,
     headers: Dict[str, str],
@@ -83,6 +95,8 @@ def parallel_range_download(
             done = 0
             with output_path.open("wb") as f:
                 for chunk in dl.iter_content(chunk_size=262144):
+                    if _is_active_download_cancelled():
+                        raise InterruptedError("Đã hủy tải video theo yêu cầu.")
                     if not chunk:
                         continue
                     f.write(chunk)
@@ -110,13 +124,19 @@ def parallel_range_download(
             nonlocal downloaded, last_report
             start, end = byte_range
             cursor = start
-            for attempt in range(4):
+            for attempt in range(5):
+                if _is_active_download_cancelled():
+                    raise InterruptedError("Đã hủy tải video theo yêu cầu.")
                 try:
                     with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=30) as resp:
+                        if resp.status_code in (429, 503):
+                            raise RuntimeError(f"CDN throttled ({resp.status_code})")
                         if resp.status_code != 206:
                             resp.raise_for_status()
                             raise RuntimeError(f"Expected 206 Partial Content, got {resp.status_code}")
                         for block in resp.iter_content(chunk_size=262144):
+                            if _is_active_download_cancelled():
+                                raise InterruptedError("Đã hủy tải video theo yêu cầu.")
                             if not block:
                                 continue
                             remain = end - cursor + 1
@@ -134,15 +154,27 @@ def parallel_range_download(
                                     _report(downloaded, total_bytes)
                     if cursor > end:
                         return
-                except Exception:
-                    if attempt == 3:
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    if _is_active_download_cancelled():
+                        raise InterruptedError("Đã hủy tải video theo yêu cầu.") from exc
+                    if attempt == 4:
                         raise
-                    time.sleep(0.35 * (attempt + 1))
+                    is_throttle = any(code in str(exc) for code in ("429", "503", "403", "throttled"))
+                    base_wait = (0.75 if is_throttle else 0.35) * (1.8 ** attempt)
+                    jitter = ((hash((start, attempt)) & 0xFF) / 255.0) * 0.35
+                    time.sleep(min(5.0, base_wait + jitter))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(_fetch_part, r) for r in ranges]
-            for fut in concurrent.futures.as_completed(futures):
-                fut.result()
+            try:
+                for fut in concurrent.futures.as_completed(futures):
+                    fut.result()
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
     return True
 
 
@@ -392,8 +424,12 @@ class BilibiliService:
                     pct = 18 + int((cur / max(1, tot)) * 62)
                     progress_callback(min(82, pct), 100, desc)
 
-            self._download_fast(v_url, headers, tmp_v, _v_prog, max_workers=16)
-            self._download_fast(a_url, headers, tmp_a, None, max_workers=8)
+            # Download DASH video + audio simultaneously so audio download latency is completely hidden
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as dash_pool:
+                fut_v = dash_pool.submit(self._download_fast, v_url, headers, tmp_v, _v_prog, 16)
+                fut_a = dash_pool.submit(self._download_fast, a_url, headers, tmp_a, None, 8)
+                fut_v.result()
+                fut_a.result()
 
             if progress_callback:
                 progress_callback(88, 100, f"🎬 Đang ghép luồng {v_height}p siêu tốc (-c copy)...")

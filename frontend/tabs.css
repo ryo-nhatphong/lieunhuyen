@@ -424,3 +424,37 @@ dialog::backdrop {
   justify-content: flex-end;
   gap: 8px;
 }
+
+
+/* UI/UX Pro Max — Shell Visual Polish (crisp active tab indicator, studio logo, stage pills) */
+.shell-logo {
+  background: linear-gradient(135deg, #3B82F6 0%, #1D4ED8 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 4px rgba(37, 99, 235, 0.4);
+}
+
+.workspace-tab[aria-selected="true"] {
+  position: relative;
+  background: var(--cw-bg-header, #1B202B);
+  border-color: var(--cw-border-default);
+}
+
+.workspace-tab[aria-selected="true"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: var(--cw-accent-primary-hover, #3B82F6);
+}
+
+#viewBar {
+  background: var(--cw-bg-header, #1B202B);
+  border-bottom: 1px solid var(--cw-border-subtle);
+}
+
+.view-stages button.active,
+.stage-btn.active {
+  box-shadow: var(--cw-shadow-accent);
+}

@@ -21,20 +21,115 @@ from backend.capcut_service import get_video_dimensions
 
 _NVENC_AVAILABLE: Optional[bool] = None
 _BEST_ENCODER: Optional[str] = None
+_ENCODER_CHAIN: Optional[List[str]] = None
+_VERIFIED_PROFILES: Dict[str, Dict[str, Any]] = {}
+_HWACCEL_MAP: Optional[Dict[str, Optional[str]]] = None
 _ENCODER_LOCK = threading.Lock()
 
+# Multi-card & multi-driver H.264 compatibility profiles (tested with their REAL flags).
+# Within each GPU vendor family, profiles are ordered from modern/highest-quality -> legacy/universal driver.
+_VENDOR_PROFILES: Dict[str, List[Dict[str, Any]]] = {
+    "h264_nvenc": [
+        {
+            "tier": "modern",
+            "label": "🚀 Đang kết xuất Video GPU NVIDIA NVENC (p4 · Spatial AQ)",
+            "pix_fmt": "yuv420p",
+            "max_workers": 3,
+            "vbr_flags": ["-preset", "p4", "-rc", "vbr", "-spatial-aq", "1"],
+            "cq_flags": ["-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-spatial-aq", "1"],
+        },
+        {
+            "tier": "compat",
+            "label": "🚀 Đang kết xuất Video GPU NVIDIA NVENC (Compat Driver)",
+            "pix_fmt": "yuv420p",
+            "max_workers": 2,
+            "vbr_flags": ["-preset", "fast", "-rc", "vbr"],
+            "cq_flags": ["-preset", "fast", "-cq", "20", "-b:v", "0"],
+        },
+        {
+            "tier": "legacy",
+            "label": "🚀 Đang kết xuất Video GPU NVIDIA NVENC (Legacy Driver)",
+            "pix_fmt": "nv12",
+            "max_workers": 1,
+            "vbr_flags": [],
+            "cq_flags": [],
+        },
+    ],
+    "h264_qsv": [
+        {
+            "tier": "standard",
+            "label": "🚀 Đang kết xuất Video GPU Intel Quick Sync (QSV)",
+            "pix_fmt": "nv12",
+            "max_workers": 2,
+            "vbr_flags": ["-preset", "medium"],
+            "cq_flags": ["-preset", "medium", "-global_quality", "20"],
+        },
+        {
+            "tier": "compat",
+            "label": "🚀 Đang kết xuất Video GPU Intel Quick Sync (QSV Compat)",
+            "pix_fmt": "nv12",
+            "max_workers": 1,
+            "vbr_flags": [],
+            "cq_flags": [],
+        },
+    ],
+    "h264_amf": [
+        {
+            "tier": "standard",
+            "label": "🚀 Đang kết xuất Video GPU AMD AMF",
+            "pix_fmt": "nv12",
+            "max_workers": 2,
+            "vbr_flags": ["-quality", "balanced", "-rc", "vbr_peak"],
+            "cq_flags": ["-quality", "balanced", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19"],
+        },
+        {
+            "tier": "compat",
+            "label": "🚀 Đang kết xuất Video GPU AMD AMF (Compat Driver)",
+            "pix_fmt": "nv12",
+            "max_workers": 1,
+            "vbr_flags": [],
+            "cq_flags": [],
+        },
+    ],
+    "h264_mf": [
+        {
+            "tier": "standard",
+            "label": "🚀 Đang kết xuất Video GPU Windows Media Foundation (MF)",
+            "pix_fmt": "nv12",
+            "max_workers": 2,
+            "vbr_flags": ["-rate_control", "vbr"],
+            "cq_flags": ["-rate_control", "quality", "-quality", "80"],
+        },
+        {
+            "tier": "compat",
+            "label": "🚀 Đang kết xuất Video GPU Windows Media Foundation (MF Compat)",
+            "pix_fmt": "nv12",
+            "max_workers": 1,
+            "vbr_flags": [],
+            "cq_flags": [],
+        },
+    ],
+}
 
-def _probe_encoder_works(encoder: str) -> bool:
-    """Verify a hardware encoder actually initializes on this machine with a 1-frame null encode."""
-    pix_fmt = "nv12" if encoder in ("h264_qsv", "h264_amf") else "yuv420p"
+_ENCODER_PRIORITY: Tuple[str, ...] = ("h264_nvenc", "h264_qsv", "h264_amf", "h264_mf")
+
+
+def _probe_encoder_profile(encoder: str, profile: Dict[str, Any]) -> bool:
+    """Verify a hardware encoder + exact driver flags initialize on this machine with a 1-frame null encode."""
+    pix_fmt = str(profile.get("pix_fmt") or "nv12")
+    extra_flags = list(profile.get("vbr_flags") or [])
+    cmd = [
+        FFMPEG_EXE, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.04:r=25",
+        "-frames:v", "1", "-c:v", encoder,
+        *extra_flags,
+        "-b:v", "1500k",
+        "-pix_fmt", pix_fmt,
+        "-f", "null", "-",
+    ]
     try:
         proc = cancellation.run(
-            [
-                FFMPEG_EXE, "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=256x144:d=0.04:r=25",
-                "-frames:v", "1", "-c:v", encoder, "-pix_fmt", pix_fmt,
-                "-f", "null", "-",
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -48,14 +143,25 @@ def _probe_encoder_works(encoder: str) -> bool:
         return False
 
 
-def detect_best_encoder() -> str:
-    """Detect the fastest working H.264 encoder: h264_nvenc > h264_qsv > h264_amf > libx264 (cached)."""
-    global _BEST_ENCODER, _NVENC_AVAILABLE
-    if _BEST_ENCODER is not None:
-        return _BEST_ENCODER
+def _probe_encoder_works(encoder: str) -> bool:
+    """Verify whether any compatibility tier of `encoder` initializes cleanly on this machine."""
+    profiles = _VENDOR_PROFILES.get(encoder)
+    if not profiles:
+        return encoder == "libx264"
+    for prof in profiles:
+        if _probe_encoder_profile(encoder, prof):
+            return True
+    return False
+
+
+def _ensure_encoder_discovery() -> List[str]:
+    """Probe all compiled GPU encoders & driver tiers once and cache the ranked fallback chain."""
+    global _BEST_ENCODER, _NVENC_AVAILABLE, _ENCODER_CHAIN
+    if _ENCODER_CHAIN is not None:
+        return _ENCODER_CHAIN
     with _ENCODER_LOCK:
-        if _BEST_ENCODER is not None:
-            return _BEST_ENCODER
+        if _ENCODER_CHAIN is not None:
+            return _ENCODER_CHAIN
         compiled = ""
         try:
             proc = cancellation.run(
@@ -73,23 +179,119 @@ def detect_best_encoder() -> str:
         except Exception:
             compiled = ""
 
-        chosen = "libx264"
-        for candidate in ("h264_nvenc", "h264_qsv", "h264_amf"):
-            if candidate in compiled and _probe_encoder_works(candidate):
-                chosen = candidate
-                break
+        chain: List[str] = []
+        for candidate in _ENCODER_PRIORITY:
+            if candidate not in compiled:
+                continue
+            for prof in _VENDOR_PROFILES.get(candidate, []):
+                if _probe_encoder_profile(candidate, prof):
+                    _VERIFIED_PROFILES[candidate] = prof
+                    chain.append(candidate)
+                    break
 
-        _BEST_ENCODER = chosen
-        _NVENC_AVAILABLE = chosen == "h264_nvenc"
-        return _BEST_ENCODER
+        chain.append("libx264")
+        _ENCODER_CHAIN = chain
+        _BEST_ENCODER = chain[0]
+        _NVENC_AVAILABLE = "h264_nvenc" in _VERIFIED_PROFILES
+        return _ENCODER_CHAIN
+
+
+def detect_best_encoder() -> str:
+    """Detect the fastest working H.264 encoder: nvenc > qsv > amf > mf > libx264 (cached)."""
+    return _ensure_encoder_discovery()[0]
+
+
+def get_encoder_fallback_chain(preferred: Optional[str] = None) -> List[str]:
+    """Return ordered list of all verified working encoders on this machine, ending in libx264."""
+    chain = list(_ensure_encoder_discovery())
+    if preferred and preferred in chain:
+        chain.remove(preferred)
+        chain.insert(0, preferred)
+    elif preferred == "libx264":
+        return ["libx264"]
+    return chain
+
+
+def get_gpu_capabilities() -> Dict[str, Any]:
+    """Return diagnostic summary of detected GPU encoders, hwaccel decode, and driver tiers."""
+    chain = _ensure_encoder_discovery()
+    hw_map = _ensure_hwaccel_discovery()
+    return {
+        "best_encoder": chain[0],
+        "fallback_chain": list(chain),
+        "verified_tiers": {k: v.get("tier", "standard") for k, v in _VERIFIED_PROFILES.items()},
+        "hwaccel_decode": dict(hw_map),
+    }
+
+
+def _ensure_hwaccel_discovery() -> Dict[str, Optional[str]]:
+    """Detect supported FFmpeg hardware decoders (cuda, d3d11va, qsv, dxva2) per encoder family."""
+    global _HWACCEL_MAP
+    if _HWACCEL_MAP is not None:
+        return _HWACCEL_MAP
+    with _ENCODER_LOCK:
+        if _HWACCEL_MAP is not None:
+            return _HWACCEL_MAP
+        avail: set = set()
+        try:
+            proc = cancellation.run(
+                [FFMPEG_EXE, "-hide_banner", "-hwaccels"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            if proc.returncode == 0:
+                for ln in (proc.stdout or "").splitlines():
+                    tok = ln.strip().lower()
+                    if tok and not tok.startswith("hardware"):
+                        avail.add(tok)
+        except cancellation.TaskCancelled:
+            raise
+        except Exception:
+            pass
+
+        def _pick(prefs: Tuple[str, ...]) -> Optional[str]:
+            for p in prefs:
+                if p in avail:
+                    return p
+            return None
+
+        _HWACCEL_MAP = {
+            "h264_nvenc": _pick(("cuda", "d3d11va", "dxva2")),
+            "h264_qsv": _pick(("qsv", "d3d11va", "dxva2")),
+            "h264_amf": _pick(("d3d11va", "dxva2")),
+            "h264_mf": _pick(("d3d11va", "dxva2")),
+            "libx264": None,
+        }
+        return _HWACCEL_MAP
+
+
+def get_hwaccel_decode_args(encoder: str) -> List[str]:
+    """Return safe `-hwaccel <acc>` input args for GPU decoding (auto-downloads to CPU filtergraph)."""
+    acc = _ensure_hwaccel_discovery().get(encoder)
+    if not acc:
+        return []
+    return ["-hwaccel", acc]
+
+
+def _compute_adaptive_bitrate(src_kbps: int, vw: int, vh: int, quality_mode: str) -> Tuple[int, int, str]:
+    """Compute anti-bloat adaptive (target_kbps, maxrate_kbps, crf_val) scaled to source bitrate."""
+    is_hd1080 = max(vw, vh) >= 1080
+    if quality_mode == "original_crf16":
+        target_kbps = min(8500 if is_hd1080 else 5000, max(2800 if is_hd1080 else 1800, int(src_kbps * 1.25)))
+        crf_val = "19"
+    else:
+        target_kbps = min(6000 if is_hd1080 else 3800, max(2200 if is_hd1080 else 1400, int(src_kbps * 1.15)))
+        crf_val = "21"
+    return target_kbps, int(target_kbps * 1.35), crf_val
 
 
 def has_nvenc() -> bool:
     """Detect whether ffmpeg has a working h264_nvenc GPU encoder (cached)."""
-    global _NVENC_AVAILABLE
-    if _NVENC_AVAILABLE is not None:
-        return _NVENC_AVAILABLE
-    return detect_best_encoder() == "h264_nvenc"
+    _ensure_encoder_discovery()
+    return bool(_NVENC_AVAILABLE)
 
 
 def build_video_encoder_args(
@@ -100,44 +302,32 @@ def build_video_encoder_args(
     gop: int = 60,
     cq_mode: bool = False,
 ) -> Tuple[List[str], str]:
-    """Return (ffmpeg_video_codec_args, human_label) for the selected encoder."""
+    """Return (ffmpeg_video_codec_args, human_label) using the verified driver-compatible profile."""
     g = str(max(24, int(gop)))
-    if encoder == "h264_nvenc":
-        if cq_mode:
-            args = ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-spatial-aq", "1", "-g", g, "-pix_fmt", "yuv420p"]
+    if encoder in _VENDOR_PROFILES:
+        prof = _VERIFIED_PROFILES.get(encoder) or _VENDOR_PROFILES[encoder][-1]
+        pix_fmt = str(prof.get("pix_fmt") or "nv12")
+        label = str(prof.get("label") or f"🚀 Đang kết xuất Video GPU ({encoder})")
+        if cq_mode and prof.get("cq_flags"):
+            args = ["-c:v", encoder, *prof["cq_flags"], "-g", g, "-pix_fmt", pix_fmt]
         else:
             args = [
-                "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr",
-                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
-                "-spatial-aq", "1", "-g", g, "-pix_fmt", "yuv420p",
+                "-c:v", encoder,
+                *prof.get("vbr_flags", []),
+                "-b:v", f"{target_kbps}k",
+                "-maxrate", f"{maxrate_kbps}k",
+                "-bufsize", f"{maxrate_kbps * 2}k",
+                "-g", g,
+                "-pix_fmt", pix_fmt,
             ]
-        return args, "🚀 Đang kết xuất Video GPU NVIDIA NVENC (p4 · Spatial AQ)"
-    if encoder == "h264_qsv":
-        if cq_mode:
-            args = ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "20", "-g", g, "-pix_fmt", "nv12"]
-        else:
-            args = [
-                "-c:v", "h264_qsv", "-preset", "medium",
-                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
-                "-g", g, "-pix_fmt", "nv12",
-            ]
-        return args, "🚀 Đang kết xuất Video GPU Intel Quick Sync (QSV)"
-    if encoder == "h264_amf":
-        if cq_mode:
-            args = ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "19", "-qp_p", "19", "-g", g, "-pix_fmt", "nv12"]
-        else:
-            args = [
-                "-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak",
-                "-b:v", f"{target_kbps}k", "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
-                "-g", g, "-pix_fmt", "nv12",
-            ]
-        return args, "🚀 Đang kết xuất Video GPU AMD AMF"
+        return args, label
+
     args = [
-        "-c:v", "libx264", "-preset", "superfast", "-crf", crf_val,
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val,
         "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
         "-g", g, "-pix_fmt", "yuv420p",
     ]
-    return args, f"🎬 Đang kết xuất Video CPU (CRF {crf_val} superfast)"
+    return args, f"🎬 Đang kết xuất Video CPU (CRF {crf_val} veryfast)"
 
 
 def _probe_video_fps(video_path: Path) -> str:
@@ -810,13 +1000,33 @@ def _merge_ducking_intervals(
 
 
 def _decode_tts_pcm(tts_abs: Path, volume: float, playback_rate: float = 1.0) -> np.ndarray:
+    # Fast zero-subprocess path for 24kHz mono s16le WAV files at 1.0x playback rate
+    if tts_abs.suffix.lower() == ".wav" and abs(playback_rate - 1.0) <= 0.01:
+        try:
+            import wave
+            with wave.open(str(tts_abs), "rb") as wf:
+                if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 24000:
+                    raw = wf.readframes(wf.getnframes())
+                    if raw:
+                        samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+                        if abs(volume - 1.0) > 0.01:
+                            samples *= volume
+                        return np.rint(samples).astype(np.int32)
+        except Exception:
+            pass
+
     cmd = [
         FFMPEG_EXE,
         "-nostdin",
         "-v",
         "error",
+        "-threads",
+        "1",
         "-i",
         str(tts_abs),
+        "-vn",
+        "-sn",
+        "-dn",
     ]
     if abs(playback_rate - 1.0) > 0.01:
         r = max(0.5, min(2.0, float(playback_rate)))
@@ -1070,7 +1280,8 @@ def _build_timeline_narration_track(
 
     mix_buf = np.memmap(mix_pcm, dtype=np.int32, mode="w+", shape=(total_samples,))
     try:
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        decode_workers = min(12, max(6, os.cpu_count() or 6))
+        with ThreadPoolExecutor(max_workers=decode_workers) as pool:
             fut_map = {
                 pool.submit(_decode_tts_pcm, tts_abs, vol, rel_rate): sched_ms
                 for tts_abs, sched_ms, vol, rel_rate in scheduled_items
@@ -1487,7 +1698,12 @@ def _render_chapters_parallel(
             })
         return jobs
 
-    def _run_one_chapter(job: Dict[str, Any], encoder_name: str, per_worker_threads: int) -> Path:
+    def _run_one_chapter(
+        job: Dict[str, Any],
+        encoder_name: str,
+        per_worker_threads: int,
+        use_hwaccel: bool = True,
+    ) -> Path:
         cancellation.check_cancelled()
         cache_file: Path = job["cache_file"]
         if cache_file.is_file() and cache_file.stat().st_size > 0:
@@ -1543,37 +1759,50 @@ def _render_chapters_parallel(
             ch_filters.append(f"{cur_v}pad=ceil(iw/2)*2:ceil(ih/2)*2[v_even]")
             cur_v = "[v_even]"
 
-        ch_cmd = [FFMPEG_EXE, "-y", "-nostdin"]
-        if per_worker_threads > 0:
-            ch_cmd.extend(["-filter_threads", "2"])
-        ch_cmd.extend([
-            "-ss", f"{job['orig_start_ms'] / 1000.0:.3f}",
-            "-t", f"{job['orig_dur_s'] + 0.5:.3f}",
-            "-i", str(video_path),
-        ])
-        if ch_filters:
-            ch_cmd.extend(["-filter_complex", ";".join(ch_filters), "-map", cur_v])
-        else:
-            ch_cmd.extend(["-map", "0:v"])
-        ch_frames = max(1, int(round(job["render_dur_s"] * float(src_fps_str))))
-        ch_cmd.extend(["-an", "-r", src_fps_str, "-frames:v", str(ch_frames)])
-        if per_worker_threads > 0:
-            ch_cmd.extend(["-threads", str(per_worker_threads)])
+        def _build_ch_cmd(hw_dec: bool) -> List[str]:
+            c = [FFMPEG_EXE, "-y", "-nostdin"]
+            if per_worker_threads > 0:
+                c.extend(["-filter_threads", "2"])
+            if hw_dec:
+                c.extend(get_hwaccel_decode_args(encoder_name))
+            # Hybrid frame-exact seeking: fast keyframe jump 1.5s early + accurate post-input seek
+            orig_s = job["orig_start_ms"] / 1000.0
+            if orig_s > 2.0:
+                pre_s = orig_s - 1.5
+                c.extend(["-ss", f"{pre_s:.3f}", "-i", str(video_path), "-ss", "1.500", "-t", f"{job['orig_dur_s'] + 0.5:.3f}"])
+            else:
+                c.extend(["-ss", f"{orig_s:.3f}", "-t", f"{job['orig_dur_s'] + 0.5:.3f}", "-i", str(video_path)])
+            if ch_filters:
+                c.extend(["-filter_complex", ";".join(ch_filters), "-map", cur_v])
+            else:
+                c.extend(["-map", "0:v"])
+            ch_frames = max(1, int(round(job["render_dur_s"] * float(src_fps_str))))
+            c.extend(["-an", "-r", src_fps_str, "-frames:v", str(ch_frames)])
+            if per_worker_threads > 0:
+                c.extend(["-threads", str(per_worker_threads)])
+            return c
 
         enc_args, _ = build_video_encoder_args(encoder_name, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
-        with _GLOBAL_RENDER_SEMAPHORE:
-            cancellation.check_cancelled()
-            ch_proc = cancellation.run(
-                ch_cmd + enc_args + [str(ch_mp4)],
-                cwd=str(temp_dir),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=600,
-            )
-        if ch_proc.returncode != 0 or not ch_mp4.exists() or ch_mp4.stat().st_size == 0:
-            raise RuntimeError(f"Lỗi xuất chương {idx + 1}/{len(chapters_spec)}: {(ch_proc.stderr or '')[-500:]}")
+        hw_attempts = [True, False] if (use_hwaccel and bool(get_hwaccel_decode_args(encoder_name))) else [False]
+        ch_proc = None
+        for hw_flag in hw_attempts:
+            ch_cmd = _build_ch_cmd(hw_flag)
+            with _GLOBAL_RENDER_SEMAPHORE:
+                cancellation.check_cancelled()
+                ch_proc = cancellation.run(
+                    ch_cmd + enc_args + [str(ch_mp4)],
+                    cwd=str(temp_dir),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=600,
+                )
+            if ch_proc.returncode == 0 and ch_mp4.exists() and ch_mp4.stat().st_size > 0:
+                break
+            ch_mp4.unlink(missing_ok=True)
+        if ch_proc is None or ch_proc.returncode != 0 or not ch_mp4.exists() or ch_mp4.stat().st_size == 0:
+            raise RuntimeError(f"Lỗi xuất chương {idx + 1}/{len(chapters_spec)}: {((ch_proc.stderr if ch_proc else '') or '')[-500:]}")
 
         # Atomically promote rendered chapter into persistent chapter cache
         cache_tmp = chapter_cache_dir / f"{cache_file.stem}_{os.getpid()}_{idx}.tmp"
@@ -1585,16 +1814,16 @@ def _render_chapters_parallel(
             cache_tmp.unlink(missing_ok=True)
             return ch_mp4
 
-    def _execute_all(encoder_name: str) -> Tuple[List[Path], int, int]:
+    def _execute_all(encoder_name: str, force_single_worker: bool = False) -> Tuple[List[Path], int, int]:
         jobs = _prepare_jobs(encoder_name)
         total = len(jobs)
         cached_count = sum(1 for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)
         pending = [j for j in jobs if not (j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)]
 
-        # GPU encoders benefit from 2-3 parallel workers (CPU decode+libass+avgblur in parallel);
-        # CPU libx264 already saturates all cores so keep 1 worker to avoid L3 cache contention.
-        if encoder_name != "libx264" and len(pending) > 1:
-            workers = min(_GLOBAL_RENDER_MAX_WORKERS, len(pending))
+        # Respect per-card/driver safe concurrency (older drivers / consumer GPUs may cap concurrent sessions)
+        prof_max_w = int((_VERIFIED_PROFILES.get(encoder_name) or {}).get("max_workers", 2))
+        if encoder_name != "libx264" and len(pending) > 1 and not force_single_worker and prof_max_w > 1:
+            workers = min(_GLOBAL_RENDER_MAX_WORKERS, prof_max_w, len(pending))
             per_worker_threads = max(2, (os.cpu_count() or 4) // workers)
         else:
             workers = 1
@@ -1637,14 +1866,34 @@ def _render_chapters_parallel(
         _prune_chapter_cache(chapter_cache_dir, keep_names)
         return ordered_files, cached_count, workers
 
-    try:
-        chapter_files, cached_count, workers_used = _execute_all(active_encoder)
-    except cancellation.TaskCancelled:
-        raise
-    except Exception:
-        if active_encoder == "libx264":
+    # Walk full verified multi-GPU fallback chain; if parallel GPU sessions fail (e.g. NVENC session limit),
+    # step down to 1 worker on the SAME GPU first before falling back to the next GPU or CPU.
+    fallback_chain = get_encoder_fallback_chain(active_encoder)
+    chapter_files: List[Path] = []
+    cached_count = 0
+    workers_used = 1
+    last_err: Optional[Exception] = None
+    for enc_cand in fallback_chain:
+        try:
+            chapter_files, cached_count, workers_used = _execute_all(enc_cand, force_single_worker=False)
+            last_err = None
+            break
+        except cancellation.TaskCancelled:
             raise
-        chapter_files, cached_count, workers_used = _execute_all("libx264")
+        except Exception as exc:
+            last_err = exc
+            if enc_cand != "libx264":
+                try:
+                    chapter_files, cached_count, workers_used = _execute_all(enc_cand, force_single_worker=True)
+                    last_err = None
+                    break
+                except cancellation.TaskCancelled:
+                    raise
+                except Exception as exc2:
+                    last_err = exc2
+                    continue
+    if last_err is not None:
+        raise last_err
 
     def _ff_quote(p: Path) -> str:
         return "'" + p.resolve().as_posix().replace("'", "'\\''") + "'"
@@ -2158,11 +2407,7 @@ def _export_project_video_impl(
 
     if chapters_spec:
         src_kbps = _probe_video_bitrate_kbps(video_path)
-        is_hd1080 = max(vw, vh) >= 1080
-        base_target = 6500 if is_hd1080 else 3800
-        target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
-        maxrate_kbps = int(target_kbps * 1.35)
-        crf_val = "19" if quality_mode == "original_crf16" else "21"
+        target_kbps, maxrate_kbps, crf_val = _compute_adaptive_bitrate(src_kbps, vw, vh, quality_mode)
 
         ch_stats = _render_chapters_parallel(
             chapters_spec=chapters_spec,
@@ -2333,61 +2578,50 @@ def _export_project_video_impl(
             )
         else:
             src_kbps = _probe_video_bitrate_kbps(video_path)
-            is_hd1080 = max(vw, vh) >= 1080
-            base_target = 6500 if is_hd1080 else 3800
-            target_kbps = max(base_target, int(src_kbps * 1.15)) if quality_mode == "original_crf16" else max(4500 if is_hd1080 else 2800, int(src_kbps * 1.1))
-            maxrate_kbps = int(target_kbps * 1.35)
-            crf_val = "19" if quality_mode == "original_crf16" else "21"
-            active_encoder = best_encoder
-            if active_encoder != "libx264":
-                hw_args, hw_label = build_video_encoder_args(active_encoder, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
-                gpu_cmd = list(cmd) + [
-                    "-t",
-                    f"{total_dur_sec:.3f}",
-                    *hw_args,
-                    "-movflags",
-                    "+faststart",
-                    str(stage_target),
-                ]
-                try:
-                    _run_ffmpeg_with_progress(
-                        gpu_cmd,
-                        temp_dir,
-                        total_dur_sec,
-                        progress_callback,
-                        stage_label=hw_label,
-                        base_pct=22,
-                        span_pct=76,
-                        cancel_check=cancel_check,
-                    )
-                except cancellation.TaskCancelled:
-                    raise
-                except Exception:
-                    if cancel_check and cancel_check():
-                        raise
-                    stage_target.unlink(missing_ok=True)
-                    active_encoder = "libx264"
+            target_kbps, maxrate_kbps, crf_val = _compute_adaptive_bitrate(src_kbps, vw, vh, quality_mode)
 
-            if active_encoder == "libx264":
-                cpu_args, cpu_label = build_video_encoder_args("libx264", target_kbps, maxrate_kbps, crf_val, gop=target_gop)
-                cpu_cmd = list(cmd) + [
-                    "-t",
-                    f"{total_dur_sec:.3f}",
-                    *cpu_args,
-                    "-movflags",
-                    "+faststart",
-                    str(stage_target),
-                ]
-                _run_ffmpeg_with_progress(
-                    cpu_cmd,
-                    temp_dir,
-                    total_dur_sec,
-                    progress_callback,
-                    stage_label=cpu_label,
-                    base_pct=22,
-                    span_pct=76,
-                    cancel_check=cancel_check,
-                )
+            fallback_chain = get_encoder_fallback_chain(best_encoder)
+            last_render_err: Optional[Exception] = None
+            for enc_cand in fallback_chain:
+                enc_args, enc_label = build_video_encoder_args(enc_cand, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+                hw_dec_args = get_hwaccel_decode_args(enc_cand)
+                decode_modes = [hw_dec_args, []] if hw_dec_args else [[]]
+                succeeded = False
+                for dec_prefix in decode_modes:
+                    # Insert `-hwaccel <acc>` right before the video input (`cmd[2:]`)
+                    run_cmd = cmd[:2] + dec_prefix + cmd[2:] + [
+                        "-t",
+                        f"{total_dur_sec:.3f}",
+                        *enc_args,
+                        "-movflags",
+                        "+faststart",
+                        str(stage_target),
+                    ]
+                    try:
+                        _run_ffmpeg_with_progress(
+                            run_cmd,
+                            temp_dir,
+                            total_dur_sec,
+                            progress_callback,
+                            stage_label=enc_label,
+                            base_pct=22,
+                            span_pct=76,
+                            cancel_check=cancel_check,
+                        )
+                        last_render_err = None
+                        succeeded = True
+                        break
+                    except cancellation.TaskCancelled:
+                        raise
+                    except Exception as exc:
+                        if cancel_check and cancel_check():
+                            raise
+                        stage_target.unlink(missing_ok=True)
+                        last_render_err = exc
+                if succeeded:
+                    break
+            if last_render_err is not None:
+                raise last_render_err
 
         cancellation.check_cancelled()
         final_render_target.parent.mkdir(parents=True, exist_ok=True)

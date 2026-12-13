@@ -260,8 +260,35 @@ def run_merge(jid, project_ids, name=''):
                                               'episode_markers': ep_markers})
         main._auto_apply_hardsub_blur(project, output)
         main.save_project(merged_id, project)
-    store.update_task(jid, status='completed', percent=100, project_ids=[merged_id],
-                      source_project_ids=project_ids, detail=f'Đã gộp {len(paths)} video; giữ nguyên các video nguồn.')
+
+    # Auto-delete all merged source episode projects ONLY after verifying the merged video & project.json are intact
+    removed_sources = 0
+    if output.is_file() and output.stat().st_size > 0 and (folder / 'project.json').is_file():
+        for src_pid in project_ids:
+            if not src_pid or src_pid == merged_id:
+                continue
+            try:
+                src_dir = (PROJECTS_DIR / src_pid).resolve()
+                if src_dir.is_dir() and src_dir != folder.resolve():
+                    shutil.rmtree(src_dir, ignore_errors=True)
+                    removed_sources += 1
+            except Exception:
+                pass
+        try:
+            p_dir = store.partial_dir(jid)
+            if p_dir.exists():
+                shutil.rmtree(p_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+    store.update_task(
+        jid,
+        status='completed',
+        percent=100,
+        project_ids=[merged_id],
+        source_project_ids=project_ids,
+        detail=f'Đã gộp {len(paths)} video thành 1 dự án và tự động xóa {removed_sources} tập lẻ.',
+    )
 
 def resolve_video(pid, export_id):
     folder = store.project_dir(pid).resolve()
@@ -391,6 +418,10 @@ def download(payload: DownloadInput):
             existing = set()
             for record in PROJECTS_DIR.glob('*/project.json'):
                 project = store.read_json(record)
+                # Ignore orphaned episode folders whose parent merged project does not exist (e.g. from a cancelled group download)
+                ep_parent = project.get('episode_of')
+                if ep_parent and not (PROJECTS_DIR / ep_parent / 'project.json').is_file():
+                    continue
                 if project.get('source_url') and (record.parent / project.get('video_file', '')).is_file():
                     existing.add(project['source_url'])
             pending = {u for j in store.task_list() if j.get('tab_id') == tab_context.current_id() and j['kind'] == 'download' and j['status'] in ('queued', 'running') for u in j['payload']['urls']}

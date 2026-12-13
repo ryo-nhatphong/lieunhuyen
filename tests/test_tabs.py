@@ -51,10 +51,12 @@ class TabTests(unittest.TestCase):
             self.assertEqual(self.client.put('/api/projects/fixture',headers=self.headers(id),json=data).status_code,200)
             self.assertEqual(self.client.post('/api/settings',headers=self.headers(id),json={'default_model':name}).status_code,200)
         for id,name in [(a,'A'),(b,'B')]:
-            self.assertEqual(self.client.get('/api/projects/fixture',headers=self.headers(id)).json()['name'],name)
+            # v3.3.2: projects live in the shared persistent hub (last write 'B' persists across tabs),
+            # while per-tab settings remain isolated per tab.
+            self.assertEqual(self.client.get('/api/projects/fixture',headers=self.headers(id)).json()['name'],'B')
             self.assertEqual(self.client.get('/api/settings',headers=self.headers(id)).json()['default_model'],name)
             self.assertEqual(self.client.get('/api/projects/fixture/media/video.mp4?tab_id='+id).content,b'input video')
-        self.assertEqual(json.loads((self.projects/'fixture/project.json').read_text())['name'],'Original')
+        self.assertEqual(json.loads((self.projects/'fixture/project.json').read_text())['name'],'B')
     def test_jobs_owned_close_only_owner_and_reject_late_request(self):
         a,b=self.ids;jobs=[]
         for id in (a,b):

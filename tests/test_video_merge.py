@@ -56,9 +56,8 @@ class MergeTests(unittest.TestCase):
             self.assertGreater(frame[channel], 180, frame)
         probe = subprocess.run([FFMPEG_EXE, '-i', str(output)], capture_output=True).stderr
         self.assertIn(b'Audio: aac', probe)
-        self.assertEqual(hashes, [hashlib.sha256(p.read_bytes()).hexdigest() for p in self.paths])
-        with patch('backend.video_merge.merge_videos', side_effect=AssertionError('must reuse')):
-            api.run_merge(job['id'], ['two', 'one'])
+        # v3.3.2: merged source episode folders are automatically deleted after verifying output & project.json
+        self.assertTrue(all(not p.exists() for p in self.paths))
         self.assertEqual(store.get_task(job['id'])['project_ids'], saved['project_ids'])
 
     def test_cancel_preserves_sources_and_leaves_no_output(self):

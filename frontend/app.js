@@ -2268,7 +2268,7 @@ function renderTimeline() {
     rowBlur.appendChild(clip);
   });
 
-  // 4. Track Row 3 (Subtitles .SRT) & Track Row 4 (CapCut TTS Audio)
+  // 4. Track Row 3 (Subtitles .SRT) & Track Row 4 (CapCut TTS Audio) — Viewport Virtualized
   const rowSub = el("trackRowSub");
   const rowTts = el("trackRowTts");
   rowSub.innerHTML = "";
@@ -2277,11 +2277,26 @@ function renderTimeline() {
   const winStartMs = winStartSec * 1000;
   const winEndMs = winEndSec * 1000;
 
+  // Compute visible viewport time window (+ 450px overscan) so 2000+ cue timelines stay 60fps
+  const scrollArea = el("timelineScrollArea");
+  let visStartMs = winStartMs;
+  let visEndMs = winEndMs;
+  if (scrollArea && scrollArea.clientWidth > 0 && state.pxPerSec > 0 && cues.length > 120) {
+    const overscanPx = 450;
+    const leftVisPx = Math.max(0, scrollArea.scrollLeft - overscanPx);
+    const rightVisPx = scrollArea.scrollLeft + scrollArea.clientWidth + overscanPx;
+    visStartMs = Math.max(winStartMs, winStartMs + (leftVisPx / state.pxPerSec) * 1000.0);
+    visEndMs = Math.min(winEndMs, winStartMs + (rightVisPx / state.pxPerSec) * 1000.0);
+    state._lastTlVirtualScroll = scrollArea.scrollLeft;
+  }
+
   // Pre-calculate shared Anchor-Leash ripple schedule (100% synced with syncPlaybackLoop)
   const cueSchedList = computeTtsSchedule(cues);
+  const subFrag = document.createDocumentFragment();
+  const ttsFrag = document.createDocumentFragment();
 
   cues.forEach((c, cIdx) => {
-    if (c.end_ms < winStartMs || c.start_ms > winEndMs) return;
+    if (c.end_ms < visStartMs || c.start_ms > visEndMs) return;
     const leftPx = ((c.start_ms - winStartMs) / 1000.0) * state.pxPerSec;
     const widthPx = Math.max(20, ((c.end_ms - c.start_ms) / 1000.0) * state.pxPerSec);
     const isSubSel = isTargetSelected("sub", cIdx) || (state.selectedTargets.length === 0 && c.id === state.selectedCueId);
@@ -2301,7 +2316,7 @@ function renderTimeline() {
     sClip.dataset.tlAction = "cue-move";
     sClip.dataset.idx = cIdx;
     sClip.addEventListener("contextmenu", (e) => showTimelineContextMenu(e, "sub", cIdx));
-    rowSub.appendChild(sClip);
+    subFrag.appendChild(sClip);
 
     // CapCut TTS block with Ripple Scheduling (Zero Overlap Guaranteed)
     const schedInfo = cueSchedList[cIdx];
@@ -2324,9 +2339,26 @@ function renderTimeline() {
       tClip.dataset.tlAction = "tts-move";
       tClip.dataset.idx = cIdx;
       tClip.addEventListener("contextmenu", (e) => showTimelineContextMenu(e, "tts", cIdx));
-      rowTts.appendChild(tClip);
+      ttsFrag.appendChild(tClip);
     }
   });
+  rowSub.appendChild(subFrag);
+  rowTts.appendChild(ttsFrag);
+
+  // Attach rAF-throttled viewport scroll virtualization listener once
+  if (scrollArea && !scrollArea.dataset.virtualBound) {
+    scrollArea.dataset.virtualBound = "1";
+    let rafId = 0;
+    scrollArea.addEventListener("scroll", () => {
+      if (!state.project || (state.project.cues || []).length <= 120) return;
+      if (Math.abs(scrollArea.scrollLeft - (state._lastTlVirtualScroll || 0)) < 220) return;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        renderTimeline();
+      });
+    }, { passive: true });
+  }
 
   // Update Track Header Mute/Lock Toggle Visuals & aria-pressed
   const ts = state.project.tracks_state || {};
@@ -3700,6 +3732,90 @@ function setupTopbarActions() {
     });
   }
 
+  // Unified Security, API Keys, Cookies, Vault & Temp Cleanup Modal
+  const refreshTempCacheStats = async () => {
+    const lbl = el("tempCacheStatsText");
+    if (!lbl) return;
+    try {
+      const res = await fetch("/api/system/temp-stats");
+      if (!res.ok) return;
+      const st = await res.json();
+      lbl.textContent = st.item_count > 0
+        ? `${st.item_count} mục tạm / cache · ${st.total_mb} MB`
+        : "Bộ nhớ tạm đang sạch (0 MB).";
+    } catch (_) {}
+  };
+
+  if (el("btnClearTempCache")) {
+    el("btnClearTempCache").addEventListener("click", async () => {
+      const btn = el("btnClearTempCache");
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/system/clear-temp", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi dọn bộ nhớ tạm");
+        await refreshTempCacheStats();
+        showToast(`Đã dọn ${data.removed_items} mục tạm (giải phóng ${data.freed_mb} MB).`);
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
+  const openSecurityModal = () => {
+    refreshHgAuthStatus();
+    refreshTempCacheStats();
+    const modal = el("securityModal");
+    if (modal) modal.classList.add("active");
+  };
+  const closeSecurityModal = () => {
+    const modal = el("securityModal");
+    if (modal) modal.classList.remove("active");
+  };
+  if (el("btnOpenSecurityModal")) el("btnOpenSecurityModal").addEventListener("click", openSecurityModal);
+  if (el("btnOpenSecurityFromTab")) el("btnOpenSecurityFromTab").addEventListener("click", openSecurityModal);
+  if (el("btnOpenSecurityFromBili")) {
+    el("btnOpenSecurityFromBili").addEventListener("click", () => {
+      closeBiliModal();
+      openSecurityModal();
+    });
+  }
+  if (el("btnCloseSecurityModal")) el("btnCloseSecurityModal").addEventListener("click", closeSecurityModal);
+  if (el("btnDoneSecurityModal")) el("btnDoneSecurityModal").addEventListener("click", closeSecurityModal);
+  if (el("securityModal")) {
+    el("securityModal").addEventListener("click", (e) => {
+      if (e.target === el("securityModal")) closeSecurityModal();
+    });
+  }
+  if (el("btnSaveBiliCookie")) {
+    el("btnSaveBiliCookie").addEventListener("click", async () => {
+      const btn = el("btnSaveBiliCookie");
+      const content = (el("biliCookieInput")?.value || "").trim();
+      if (!content) {
+        showToast("Vui lòng dán Cookie Bilibili trước khi lưu.", true);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/workspace/cookies", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ platform: "bilibili", content }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Lỗi lưu Cookie Bilibili");
+        if (el("biliCookieStatusBadge")) el("biliCookieStatusBadge").textContent = "Đã lưu";
+        showToast("Đã lưu Cookie Bilibili.");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+
   if (el("btnLockVault")) {
     el("btnLockVault").addEventListener("click", async () => {
       const pwd = (el("vaultPassphraseInput")?.value || "").trim();
@@ -3865,9 +3981,36 @@ function setupTopbarActions() {
     if (modal) modal.classList.remove("active");
   };
 
-  if (el("btnOpenExportModal")) el("btnOpenExportModal").addEventListener("click", openExportModal);
-  if (el("btnOpenExportFromTab")) el("btnOpenExportFromTab").addEventListener("click", openExportModal);
-  if (el("btnRenderFull")) el("btnRenderFull").addEventListener("click", openExportModal);
+  const refreshExportGpuBadge = async () => {
+    const badge = el("exportGpuStatusBadge");
+    if (!badge) return;
+    try {
+      const res = await fetch("/api/system/gpu-status");
+      if (!res.ok) return;
+      const g = await res.json();
+      if (g.is_gpu) {
+        const hw = g.active_hwaccel ? ` · Decode: ${String(g.active_hwaccel).toUpperCase()}` : "";
+        badge.textContent = `GPU: ${g.display_name} (${g.active_tier})${hw}`;
+        badge.style.color = "#34d399";
+      } else {
+        badge.textContent = `CPU: ${g.display_name}`;
+        badge.style.color = "#94a3b8";
+      }
+    } catch (_) {}
+  };
+
+  if (el("btnOpenExportModal")) {
+    el("btnOpenExportModal").addEventListener("click", () => {
+      openExportModal();
+      refreshExportGpuBadge();
+    });
+  }
+  if (el("btnOpenExportFromTab")) {
+    el("btnOpenExportFromTab").addEventListener("click", () => {
+      openExportModal();
+      refreshExportGpuBadge();
+    });
+  }
   if (el("btnCloseExportModal")) el("btnCloseExportModal").addEventListener("click", closeExportModal);
   if (el("btnCancelExportModal")) el("btnCancelExportModal").addEventListener("click", closeExportModal);
 

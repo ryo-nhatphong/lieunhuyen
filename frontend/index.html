@@ -68,6 +68,11 @@
         </button>
       </div>
 
+      <button type="button" class="seg-btn" id="btnOpenSecurityModal" title="API Keys, Cookies & Vault">
+        <svg class="cw-ico cw-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span data-i18n="st.securityBtn">API &amp; Cookie</span>
+      </button>
+
       <details class="topbar-more" id="topbarMoreMenu">
         <summary class="seg-btn more-trigger">
           <svg class="cw-ico cw-ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/></svg>
@@ -114,13 +119,6 @@
             </div>
           </div>
 
-          <div class="more-section more-section-stages">
-            <div class="more-section-title" data-i18n="st.switchStage">Switch stage</div>
-            <div class="more-row">
-              <button type="button" class="btn btn-sm" data-i18n="stage.editor" onclick="cineOpen('/workspace.html?view=editor&amp;project='+encodeURIComponent(document.getElementById('projectSelect').value), '_blank', 'width=1480,height=940')">3 · Edit</button>
-              <button type="button" class="btn btn-sm" data-i18n="stage.publish" onclick="cineOpen('/workspace.html?view=publish&amp;project='+encodeURIComponent(document.getElementById('projectSelect').value), '_blank', 'width=1480,height=940')">4 · Publish</button>
-            </div>
-          </div>
         </div>
       </details>
 
@@ -130,7 +128,6 @@
           <span data-i18n="st.export">Export</span>
         </button>
       </div>
-      <button type="button" class="btn btn-sm" id="btnRenderFull" style="display:none;">Xuất</button>
     </div>
   </header>
 
@@ -302,25 +299,10 @@
         <div class="cluster-box">
           <div class="cluster-section">
             <div class="cluster-header">
-              <span data-i18n="st.apiKey">API Keys</span>
-              <button type="button" class="btn btn-sm btn-primary" id="btnSaveApiKeys" data-i18n="pub.save">Save</button>
+              <span data-i18n="st.securityModalTitle">API Keys, Cookies &amp; Vault</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btnOpenSecurityFromTab" data-i18n="st.openSecurityCfg">Configure</button>
             </div>
-            <textarea id="geminiApiKeysInput" rows="2" aria-label="Gemini API Key" placeholder="Gemini API Key (one per line)"></textarea>
-            <div class="cluster-subblock">
-              <div class="cluster-header">
-                <span>DeepSeek</span>
-                <button type="button" class="btn btn-sm" id="btnCheckDeepSeekBalance" data-i18n="st.balance">Balance</button>
-              </div>
-              <textarea id="deepseekApiKeysInput" rows="2" aria-label="DeepSeek API Key" placeholder="DeepSeek API Key (one per line)"></textarea>
-              <input type="text" id="deepseekBaseUrlInput" value="https://api.deepseek.com/v1" aria-label="DeepSeek Base URL" placeholder="https://api.deepseek.com/v1" />
-              <div id="deepseekBalanceText" class="muted-note"></div>
-            </div>
-            <div class="inline-action-row">
-              <input type="password" id="vaultPassphraseInput" data-i18n-placeholder="st.vaultPassPh" placeholder="Vault password" style="flex:1; min-width:0;" />
-              <button type="button" class="btn btn-sm" id="btnLockVault" data-i18n="st.lock">Lock</button>
-              <button type="button" class="btn btn-sm" id="btnUnlockVault" data-i18n="st.unlock">Unlock</button>
-            </div>
-            <div id="vaultStatusText" class="muted-note"></div>
+            <div id="securityQuickSummary" class="muted-note" data-i18n="st.securityHint">Manage Gemini/DeepSeek API keys, Bilibili/Hongguo cookies and encrypted Vault.</div>
           </div>
 
           <div class="cluster-divider"></div>
@@ -730,6 +712,8 @@
           </select>
         </div>
 
+        <div id="exportGpuStatusBadge" class="muted-note" style="padding:6px 10px; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid var(--cw-border-subtle,#303030); font-size:11.5px;" data-i18n="mod.gpuDetecting">Detecting GPU encoder...</div>
+
         <div class="cluster-box modal-subcluster">
           <label class="modal-field-title" style="margin-bottom:5px;" data-i18n="mod.trimRange">Trim range (leave empty for full video)</label>
           <div class="grid-2col" style="gap:8px;">
@@ -808,23 +792,10 @@
           </label>
         </div>
 
-        <details id="hgAuthDetails" class="modal-details">
-          <summary class="modal-details-summary">
-            <span data-i18n="mod.hgCookie">Hongguo Cookie</span>
-            <span id="hgAuthStatusBadge" class="muted-note" data-i18n="mod.notConfigured">Not configured</span>
-          </summary>
-          <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
-            <textarea id="hgCookieInput" rows="2" data-i18n-aria="mod.hgCookie" aria-label="Hongguo Cookie" style="width:100%; padding:6px 8px; font-size:11px;" data-i18n-placeholder="st.hgCookiePlaceholder" placeholder="Paste Hongguo Cookie (optional)"></textarea>
-            <div class="inline-action-row">
-              <input id="hgDeviceIdInput" type="text" aria-label="device_id" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgDevPlaceholder" placeholder="device_id (optional)" />
-              <input id="hgIidInput" type="text" aria-label="iid" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgIidPlaceholder" placeholder="iid (optional)" />
-            </div>
-            <div class="inline-action-row">
-              <input id="hgProxyInput" type="text" aria-label="Proxy" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="Proxy (e.g. http://127.0.0.1:7890)" />
-              <button class="btn btn-sm btn-primary" id="btnSaveHgAuth" type="button" data-i18n="st.hgSave">Save</button>
-            </div>
-          </div>
-        </details>
+        <div class="inline-action-row" style="justify-content:space-between; padding:4px 2px;">
+          <span class="muted-note" data-i18n="st.cookiesMovedHint">Need Bilibili / Hongguo login cookies?</span>
+          <button type="button" class="btn btn-sm" id="btnOpenSecurityFromBili" data-i18n="st.openSecurityCfg">Configure</button>
+        </div>
 
         <div id="dlModalProgressWrap" class="modal-progress-box" style="display:none;">
           <div class="task-progress-header">
@@ -843,6 +814,102 @@
       <div class="modal-footer">
         <button type="button" class="btn" id="btnCancelBiliModal" data-i18n="mod.cancel">Cancel</button>
         <button type="button" class="btn btn-primary" id="btnConfirmImportBili" style="padding:7px 16px;" data-i18n="mod.downloadBtn">Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UNIFIED SECURITY, API KEYS, COOKIES & VAULT MODAL -->
+  <div class="modal-backdrop" id="securityModal" role="dialog" aria-modal="true" aria-labelledby="securityModalTitle">
+    <div class="modal-dialog" style="width: min(540px, 95vw); max-height: 88vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3 id="securityModalTitle" data-i18n="st.securityModalTitle">API Keys, Cookies &amp; Vault</h3>
+        <button type="button" class="btn btn-sm" id="btnCloseSecurityModal" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" style="gap: 12px; overflow-y: auto;">
+        <!-- Section 1: API Keys -->
+        <div class="cluster-box modal-subcluster">
+          <div class="cluster-section">
+            <div class="cluster-header">
+              <span data-i18n="st.apiKey">API Keys</span>
+              <button type="button" class="btn btn-sm btn-primary" id="btnSaveApiKeys" data-i18n="pub.save">Save</button>
+            </div>
+            <textarea id="geminiApiKeysInput" rows="2" aria-label="Gemini API Key" placeholder="Gemini API Key (one per line)"></textarea>
+            <div class="cluster-subblock">
+              <div class="cluster-header">
+                <span>DeepSeek</span>
+                <button type="button" class="btn btn-sm" id="btnCheckDeepSeekBalance" data-i18n="st.balance">Balance</button>
+              </div>
+              <textarea id="deepseekApiKeysInput" rows="2" aria-label="DeepSeek API Key" placeholder="DeepSeek API Key (one per line)"></textarea>
+              <input type="text" id="deepseekBaseUrlInput" value="https://api.deepseek.com/v1" aria-label="DeepSeek Base URL" placeholder="https://api.deepseek.com/v1" />
+              <div id="deepseekBalanceText" class="muted-note"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Login Cookies -->
+        <div class="cluster-box modal-subcluster">
+          <div class="cluster-section" style="display:flex; flex-direction:column; gap:8px;">
+            <div class="cluster-header">
+              <span data-i18n="st.cookiesSection">Login Cookies</span>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div class="cluster-header">
+                <span data-i18n="st.biliCookie">Bilibili Cookie</span>
+                <div class="inline-action-row">
+                  <span id="biliCookieStatusBadge" class="muted-note"></span>
+                  <button type="button" class="btn btn-sm btn-primary" id="btnSaveBiliCookie" data-i18n="pub.save">Save</button>
+                </div>
+              </div>
+              <textarea id="biliCookieInput" rows="2" aria-label="Bilibili Cookie" data-i18n-placeholder="st.biliCookiePh" placeholder="Paste Bilibili Cookie (SESSDATA=... or Netscape cookies.txt)"></textarea>
+            </div>
+
+            <details id="hgAuthDetails" class="modal-details">
+              <summary class="modal-details-summary">
+                <span data-i18n="mod.hgCookie">Hongguo Cookie</span>
+                <span id="hgAuthStatusBadge" class="muted-note" data-i18n="mod.notConfigured">Not configured</span>
+              </summary>
+              <div style="display:flex; flex-direction:column; gap:6px; margin-top:8px;">
+                <textarea id="hgCookieInput" rows="2" data-i18n-aria="mod.hgCookie" aria-label="Hongguo Cookie" style="width:100%; padding:6px 8px; font-size:11px;" data-i18n-placeholder="st.hgCookiePlaceholder" placeholder="Paste Hongguo Cookie (optional)"></textarea>
+                <div class="inline-action-row">
+                  <input id="hgDeviceIdInput" type="text" aria-label="device_id" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgDevPlaceholder" placeholder="device_id (optional)" />
+                  <input id="hgIidInput" type="text" aria-label="iid" style="flex:1; padding:5px 8px; font-size:11px;" data-i18n-placeholder="st.hgIidPlaceholder" placeholder="iid (optional)" />
+                </div>
+                <div class="inline-action-row">
+                  <input id="hgProxyInput" type="text" aria-label="Proxy" style="flex:1; padding:5px 8px; font-size:11px;" placeholder="Proxy (e.g. http://127.0.0.1:7890)" />
+                  <button class="btn btn-sm btn-primary" id="btnSaveHgAuth" type="button" data-i18n="st.hgSave">Save</button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Section 3: Encrypted Vault -->
+        <div class="cluster-box modal-subcluster">
+          <div class="cluster-section" style="display:flex; flex-direction:column; gap:6px;">
+            <div class="cluster-header">
+              <span data-i18n="st.vaultSection">Encrypted Vault (API &amp; Cookie)</span>
+            </div>
+            <div class="inline-action-row">
+              <input type="password" id="vaultPassphraseInput" data-i18n-placeholder="st.vaultPassPh" placeholder="Vault password" style="flex:1; min-width:0;" />
+              <button type="button" class="btn btn-sm" id="btnLockVault" data-i18n="st.lock">Lock</button>
+              <button type="button" class="btn btn-sm" id="btnUnlockVault" data-i18n="st.unlock">Unlock</button>
+            </div>
+            <div id="vaultStatusText" class="muted-note"></div>
+          </div>
+        </div>
+        <!-- Section 4: Temp & Cache Cleanup -->
+        <div class="cluster-box modal-subcluster">
+          <div class="cluster-section" style="display:flex; flex-direction:column; gap:6px;">
+            <div class="cluster-header">
+              <span data-i18n="st.tempCacheTitle">Temporary files &amp; cache</span>
+              <button type="button" class="btn btn-sm" id="btnClearTempCache" data-i18n="st.clearTempBtn">Clear temp</button>
+            </div>
+            <div id="tempCacheStatsText" class="muted-note" data-i18n="st.checking">Checking...</div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-primary" id="btnDoneSecurityModal" data-i18n="shell.close">Close</button>
       </div>
     </div>
   </div>

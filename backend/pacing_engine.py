@@ -1,14 +1,16 @@
 """
-Global Pacing Engine for CineWeave Studio (v3.3).
+Global Pacing Engine for CineWeave Studio (v3.3.1 — Upgraded).
 
 Single source of truth for:
-  1. Bidirectional micro-shift (borrow small leading/trailing silence without visual drift)
-  2. Smooth reading speed synchronization (base_speed -> soft_cap)
-  3. Selective local video slow-down (>= 0.80x) with segment coalescing for extreme cues
-  4. Monotonic time mapping (orig_ms -> render_ms) shared by ASS subtitles, Blur, TTS PCM, and NLE preview
+  1. Minimal-drift bidirectional micro-shift (borrows only exact deficit ms, 2-pass relaxation)
+  2. Smooth joint Voice-Speed / Local-Video-Slowdown trade-off (>= 0.80x) with min-span padding
+     and conservative coalescing (no visual jitter, no slowdown dilution)
+  3. Gap-aware bidirectional voice speed smoothing (smooth ramp-up & ramp-down, never overlaps)
+  4. O(log S) monotonic time mapping (orig_ms -> render_ms) shared by ASS subtitles, Blur, TTS PCM & NLE
 """
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -25,7 +27,10 @@ class PacingConfig:
     max_lag_ms: int = 250
     max_drift_ms: int = 300
     min_cue_gap_ms: int = 40
-    coalesce_gap_ms: int = 1000
+    coalesce_gap_ms: int = 900
+    min_slow_span_ms: int = 500
+    max_smooth_jump: float = 0.14
+    smooth_neighbor_gap_ms: int = 1200
     enable_video_slowdown: bool = True
 
 
@@ -33,37 +38,70 @@ def _coalesce_slow_intervals(
     intervals: List[Tuple[int, int, float]],
     coalesce_gap_ms: int,
     min_video_speed: float,
+    min_slow_span_ms: int = 500,
+    total_video_ms: int = 0,
 ) -> List[Tuple[int, int, float]]:
-    """Merge nearby slow intervals (< coalesce_gap_ms apart) to avoid rapid slow->fast->slow visual jitter."""
+    """
+    Merge nearby slow intervals (< coalesce_gap_ms apart) without diluting required slowdown.
+    Also gently pads micro-intervals (< min_slow_span_ms) to avoid perceptible video stutter.
+    """
     if not intervals:
         return []
-    ordered = sorted(intervals, key=lambda x: (x[0], x[1]))
-    merged: List[List[Any]] = []
-    for s, e, spd in ordered:
+
+    # 1. Pad tiny micro-intervals symmetrically so video slowdown never stutters on sub-500ms blips
+    padded: List[Tuple[int, int, float]] = []
+    for s, e, spd in sorted(intervals, key=lambda x: (x[0], x[1])):
         if e <= s:
             continue
-        spd = max(min_video_speed, min(0.98, float(spd)))
-        if not merged or s - merged[-1][1] > coalesce_gap_ms:
-            merged.append([s, e, (e - s) / spd, e - s])
-        else:
-            prev_end = merged[-1][1]
-            if s < prev_end:
-                ext = max(0, e - prev_end)
+        spd = max(min_video_speed, min(0.97, float(spd)))
+        span = e - s
+        if min_slow_span_ms > 0 and span < min_slow_span_ms:
+            extra = (min_slow_span_ms - span) // 2
+            s = max(0, s - extra)
+            e = e + extra
+            if total_video_ms > 0:
+                e = min(total_video_ms, e)
+        padded.append((int(s), int(e), spd))
+
+    if not padded:
+        return []
+
+    # 2. Conservative coalescing: merge overlapping or nearby intervals while preserving stricter slowdown
+    merged: List[List[Any]] = []
+    for s, e, spd in padded:
+        if not merged:
+            merged.append([s, e, (e - s) / spd, e - s, spd])
+            continue
+
+        prev_s, prev_e, prev_stretched, prev_orig, prev_min_spd = merged[-1]
+        gap = s - prev_e
+        avg_dur = max(400.0, ((prev_e - prev_s) + (e - s)) * 0.5)
+        # Only coalesce if overlapping OR gap is small enough not to waste normal-speed footage
+        if gap <= coalesce_gap_ms and (gap <= 0 or gap <= avg_dur * 0.85):
+            if s < prev_e:
+                ext = max(0, e - prev_e)
+                merged[-1][1] = max(prev_e, e)
                 if ext > 0:
-                    merged[-1][1] = e
                     merged[-1][2] += ext / spd
                     merged[-1][3] += ext
+                merged[-1][4] = min(prev_min_spd, spd)
             else:
-                gap = s - prev_end
                 merged[-1][1] = e
                 merged[-1][2] += gap + (e - s) / spd
                 merged[-1][3] += gap + (e - s)
+                merged[-1][4] = min(prev_min_spd, spd)
+        else:
+            merged.append([s, e, (e - s) / spd, e - s, spd])
 
     out: List[Tuple[int, int, float]] = []
-    for s, e, stretched_sum, orig_sum in merged:
+    for s, e, stretched_sum, orig_sum, strictest_spd in merged:
         if orig_sum <= 0 or stretched_sum <= orig_sum:
             continue
-        eff_speed = max(min_video_speed, min(0.98, orig_sum / stretched_sum))
+        avg_spd = orig_sum / stretched_sum
+        # Blend average speed with strictest required speed (65% avg + 35% strictest) so heavy cues
+        # inside a coalesced block aren't starved of slowdown by a bridging gap.
+        eff_speed = 0.65 * avg_spd + 0.35 * strictest_spd
+        eff_speed = max(min_video_speed, min(0.97, eff_speed))
         out.append((int(s), int(e), round(eff_speed, 4)))
     return out
 
@@ -118,19 +156,40 @@ def build_timeline_segments(
 
 
 def map_time_ms(segments: List[Dict[str, Any]], orig_ms: int) -> int:
-    """Monotonically map an original video timestamp (ms) to the rendered timeline (ms)."""
+    """Monotonically map an original video timestamp (ms) to the rendered timeline (ms) in O(log S)."""
     if not segments:
         return max(0, int(orig_ms))
     t = max(0, int(orig_ms))
-    for seg in segments:
-        os_ms = int(seg["orig_start_ms"])
+    # Binary search over segment orig_end_ms
+    n = len(segments)
+    if n <= 8:
+        for seg in segments:
+            oe_ms = int(seg["orig_end_ms"])
+            if t <= oe_ms:
+                os_ms = int(seg["orig_start_ms"])
+                if t <= os_ms or oe_ms <= os_ms:
+                    return int(seg["render_start_ms"])
+                frac = (t - os_ms) / float(oe_ms - os_ms)
+                r_span = int(seg["render_end_ms"]) - int(seg["render_start_ms"])
+                return int(round(int(seg["render_start_ms"]) + frac * r_span))
+    else:
+        lo, hi = 0, n - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if t <= int(segments[mid]["orig_end_ms"]):
+                hi = mid
+            else:
+                lo = mid + 1
+        seg = segments[lo]
         oe_ms = int(seg["orig_end_ms"])
         if t <= oe_ms:
+            os_ms = int(seg["orig_start_ms"])
             if t <= os_ms or oe_ms <= os_ms:
                 return int(seg["render_start_ms"])
             frac = (t - os_ms) / float(oe_ms - os_ms)
             r_span = int(seg["render_end_ms"]) - int(seg["render_start_ms"])
             return int(round(int(seg["render_start_ms"]) + frac * r_span))
+
     last = segments[-1]
     extra = t - int(last["orig_end_ms"])
     return int(last["render_end_ms"]) + max(0, extra)
@@ -196,7 +255,8 @@ def solve_pacing(
     config: Optional[PacingConfig] = None,
 ) -> Dict[str, Any]:
     """
-    Compute globally smoothed TTS speeds, bounded micro-shifts, and selective video slow-down segments.
+    Compute globally smoothed TTS speeds, minimal-drift bounded micro-shifts, and selective
+    video slow-down segments.
 
     Expects each active cue to have `index`, `start_ms`, `end_ms`, and `tts_raw_trimmed_ms`
     (falls back to `tts_duration_ms`). Preserves `orig_start_ms` / `orig_end_ms` non-destructively.
@@ -227,55 +287,86 @@ def solve_pacing(
     orig_ends = [int(c.get("orig_end_ms") if c.get("orig_end_ms") is not None else c["end_ms"]) for c in active]
     raw_durs = [int(c.get("tts_raw_trimmed_ms") or c.get("tts_duration_ms") or 0) for c in active]
 
-    # Pass 1: Bidirectional micro-shift within +/- max_drift_ms
+    # Pass 1: Minimal-drift 2-pass bidirectional micro-shift within +/- max_drift_ms
     shifted_starts = list(orig_starts)
-    for i in range(n):
-        next_start = shifted_starts[i + 1] if i + 1 < n else max(orig_ends[i] + 800, total_video_ms)
-        slot = max(350, next_start - shifted_starts[i] - cfg.min_cue_gap_ms)
-        needed = raw_durs[i] / float(slot)
-        if needed <= cfg.soft_cap:
-            continue
 
-        # Borrow leading silence if previous cue finishes early
-        if i > 0:
-            prev_est_end = shifted_starts[i - 1] + int(raw_durs[i - 1] / cfg.base_speed) + cfg.min_cue_gap_ms
-            lead_room = shifted_starts[i] - prev_est_end
-            if lead_room > 40:
-                lead = min(cfg.max_lead_ms, lead_room, cfg.max_drift_ms)
-                shifted_starts[i] = max(0, shifted_starts[i] - lead)
+    def _est_cue_dur(idx: int) -> int:
+        nxt = shifted_starts[idx + 1] if idx + 1 < n else max(orig_ends[idx] + 800, total_video_ms)
+        sl = max(350, nxt - shifted_starts[idx] - cfg.min_cue_gap_ms)
+        eff_spd = min(cfg.soft_cap, max(cfg.base_speed, raw_durs[idx] / float(sl)))
+        return int(raw_durs[idx] / eff_spd) + cfg.min_cue_gap_ms
 
-        # Borrow trailing silence by nudging next cue start slightly forward if next cue has slack
-        if i + 1 < n:
-            slot = max(350, shifted_starts[i + 1] - shifted_starts[i] - cfg.min_cue_gap_ms)
-            if raw_durs[i] / float(slot) > cfg.soft_cap:
+    for _pass in range(2):
+        for i in range(n):
+            next_start = shifted_starts[i + 1] if i + 1 < n else max(orig_ends[i] + 800, total_video_ms)
+            slot = max(350, next_start - shifted_starts[i] - cfg.min_cue_gap_ms)
+            target_slot = int(round(raw_durs[i] / float(cfg.soft_cap)))
+            deficit = target_slot - slot
+            if deficit <= 10:
+                continue
+
+            # 1A. Borrow ONLY needed leading silence if previous cue finishes early
+            if i > 0:
+                prev_est_end = shifted_starts[i - 1] + _est_cue_dur(i - 1)
+                lead_room = shifted_starts[i] - prev_est_end
+                already_led = orig_starts[i] - shifted_starts[i]
+                max_more_lead = max(0, min(cfg.max_lead_ms, cfg.max_drift_ms) - already_led)
+                if lead_room > 25 and max_more_lead > 0:
+                    lead = min(deficit, lead_room, max_more_lead)
+                    shifted_starts[i] = max(0, shifted_starts[i] - lead)
+                    deficit -= lead
+
+            # 1B. Borrow ONLY needed trailing silence by nudging next cue forward if it has slack
+            if deficit > 10 and i + 1 < n:
                 after_next = shifted_starts[i + 2] if i + 2 < n else max(orig_ends[i + 1] + 800, total_video_ms)
-                next_min_dur = int(raw_durs[i + 1] / cfg.base_speed) + cfg.min_cue_gap_ms
-                next_slack = (after_next - shifted_starts[i + 1]) - next_min_dur
-                already_shifted = shifted_starts[i + 1] - orig_starts[i + 1]
-                max_push = max(0, min(cfg.max_lag_ms, cfg.max_drift_ms - already_shifted))
-                if next_slack > 40 and max_push > 0:
-                    push = min(max_push, next_slack)
+                next_est = _est_cue_dur(i + 1)
+                next_slack = (after_next - shifted_starts[i + 1]) - next_est
+                already_pushed = shifted_starts[i + 1] - orig_starts[i + 1]
+                max_more_push = max(0, min(cfg.max_lag_ms, cfg.max_drift_ms) - already_pushed)
+                if next_slack > 25 and max_more_push > 0:
+                    push = min(deficit, next_slack, max_more_push)
                     shifted_starts[i + 1] += push
 
-    # Pass 2: Identify cues still exceeding soft_cap -> selective video slow-down intervals
+    # Guarantee strict monotonicity after shifting
+    for i in range(1, n):
+        min_next = shifted_starts[i - 1] + cfg.min_cue_gap_ms + 80
+        if shifted_starts[i] < min_next:
+            shifted_starts[i] = min_next
+
+    # Pass 2: Smooth proportional selective video slow-down for cues exceeding soft_cap
     slow_raw: List[Tuple[int, int, float]] = []
     if cfg.enable_video_slowdown:
         for i in range(n):
             seg_start = shifted_starts[i]
-            seg_end = shifted_starts[i + 1] if i + 1 < n else min(total_video_ms, max(orig_ends[i] + 400, seg_start + raw_durs[i]))
+            seg_end = (
+                shifted_starts[i + 1]
+                if i + 1 < n
+                else min(total_video_ms, max(orig_ends[i] + 400, seg_start + raw_durs[i]))
+            )
             slot = max(350, seg_end - seg_start - cfg.min_cue_gap_ms)
             needed = raw_durs[i] / float(slot)
-            if needed > cfg.soft_cap and seg_end > seg_start + 150:
-                desired_slot = raw_durs[i] / float(cfg.target_voice_on_slow)
+            if needed > cfg.soft_cap and seg_end > seg_start + 120:
+                # Smoothly transition voice target from soft_cap (mild overflow) -> target_voice_on_slow (heavy)
+                # so mild overflows don't unnecessarily over-slow video.
+                severity = min(1.0, max(0.0, (needed - cfg.soft_cap) / 0.25))
+                eff_voice_target = cfg.soft_cap - severity * (cfg.soft_cap - cfg.target_voice_on_slow)
+                desired_slot = raw_durs[i] / float(eff_voice_target)
                 v_speed = max(cfg.min_video_speed, min(0.96, slot / desired_slot))
                 slow_raw.append((seg_start, seg_end, v_speed))
 
-    coalesced = _coalesce_slow_intervals(slow_raw, cfg.coalesce_gap_ms, cfg.min_video_speed)
     bounded_end_ms = int(total_video_ms) if int(total_video_ms) > 0 else (orig_ends[-1] if orig_ends else 0)
+    coalesced = _coalesce_slow_intervals(
+        slow_raw,
+        cfg.coalesce_gap_ms,
+        cfg.min_video_speed,
+        min_slow_span_ms=cfg.min_slow_span_ms,
+        total_video_ms=bounded_end_ms,
+    )
     segments = build_timeline_segments(bounded_end_ms, coalesced)
 
-    # Pass 3: Compute final voice speeds on the rendered timeline + neighbor smoothing
+    # Pass 3: Compute required voice speeds on the rendered timeline
     voice_speeds: List[float] = []
+    min_required_speeds: List[float] = []
     render_starts: List[int] = []
     render_ends: List[int] = []
     over_speed_flags: List[bool] = []
@@ -290,12 +381,28 @@ def solve_pacing(
         render_starts.append(r_start)
         render_ends.append(map_time_ms(segments, orig_ends[i]))
         voice_speeds.append(round(v_spd, 3))
+        min_required_speeds.append(min(max_voice_cap, max(cfg.base_speed, needed)))
         over_speed_flags.append(needed > max_voice_cap + 0.02)
 
-    # Tier 4: Gentle neighbor smoothing so speed never drops abruptly from ~1.28x to 1.00x
+    # Pass 4: Bidirectional gap-aware speed smoothing (smooth ramp-up AND ramp-down, never reduces below needed)
+    max_jump = max(0.05, float(cfg.max_smooth_jump))
+    max_gap_smooth = int(cfg.smooth_neighbor_gap_ms)
+
+    # Forward pass (smooth ramp-down after a fast cue when close in time)
     for i in range(1, n):
-        if voice_speeds[i - 1] >= 1.22 and voice_speeds[i] <= cfg.base_speed + 0.01:
-            voice_speeds[i] = round(min(1.16, cfg.base_speed + 0.06), 3)
+        prev_est_end = render_starts[i - 1] + int(raw_durs[i - 1] / max(0.5, voice_speeds[i - 1]))
+        gap_ms = render_starts[i] - prev_est_end
+        if gap_ms <= max_gap_smooth and voice_speeds[i - 1] - voice_speeds[i] > max_jump:
+            floor_spd = voice_speeds[i - 1] - max_jump
+            voice_speeds[i] = round(min(max_voice_cap, max(min_required_speeds[i], floor_spd)), 3)
+
+    # Backward pass (smooth ramp-up entering a fast cue when close in time)
+    for i in range(n - 2, -1, -1):
+        curr_est_end = render_starts[i] + int(raw_durs[i] / max(0.5, voice_speeds[i]))
+        gap_ms = render_starts[i + 1] - curr_est_end
+        if gap_ms <= max_gap_smooth and voice_speeds[i + 1] - voice_speeds[i] > max_jump:
+            floor_spd = voice_speeds[i + 1] - max_jump
+            voice_speeds[i] = round(min(max_voice_cap, max(min_required_speeds[i], floor_spd)), 3)
 
     cue_plans: Dict[int, Dict[str, Any]] = {}
     for i, c in enumerate(active):
