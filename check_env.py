@@ -12,8 +12,7 @@ if str(BASE_DIR) not in sys.path:
 modules = [
     ("FastAPI & Server Host", "backend.main"),
     ("CapCut & Edge TTS Engine", "backend.capcut_service"),
-    ("Gemini AI Translation", "backend.gemini_service"),
-    ("Local AI Translation (Ollama)", "backend.local_llm_service"),
+    ("Gemini & DeepSeek cloud translation", "backend.gemini_service"),
     ("Knowledge TM (SQLite Watch & Learn)", "backend.knowledge_tm"),
     ("Knowledge Sync (GitHub Releases)", "backend.knowledge_sync"),
     ("FFmpeg Render Engine", "backend.render_service"),
@@ -50,15 +49,13 @@ if all_ok:
         if tm_entries > 0:
             print(f"  [OK] Kho Tri Thức (translation_memory.db: {tm_entries} câu, {tm_stats.get('size_mb', 0)} MB)")
         else:
-            print("  [LỖI] Thiếu Kho Tri Thức (translation_memory.db trống 0 câu) — Yêu cầu tải gấp knowledge_pack.zip!")
-            if "--allow-empty-tm" not in sys.argv:
-                all_ok = False
+            print("  [OK] Kho Tri Thức trống; vẫn có thể dịch bằng Gemini hoặc DeepSeek.")
     except Exception as exc:
         print(f"  [LỖI] Không đọc được Kho Tri Thức: {exc}")
         all_ok = False
 
 if all_ok:
-    print(f"[OK] {len(modules)}/{len(modules)} imports and HTTP runtime passed. --allow-empty-tm may allow a missing knowledge DB.")
+    print(f"[OK] {len(modules)}/{len(modules)} imports and HTTP runtime passed.")
     sys.exit(0)
 else:
     print("\n[CẢNH BÁO] Phát hiện module hoặc Kho Tri Thức chưa sẵn sàng. Vui lòng kiểm tra/tải lại.")

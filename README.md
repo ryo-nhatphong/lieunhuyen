@@ -1,6 +1,6 @@
-# CINEWEAVE STUDIO 3.3 (Liễu Như Yên)
+# CINEWEAVE STUDIO 3.3.3 (Liễu Như Yên)
 
-Phiên bản **v3.3** — xem [ghi chú phát hành](docs/RELEASE_3.3.md).
+Phiên bản **v3.3.3** — xem [ghi chú phát hành](docs/RELEASE_v3.3.3.md).
 
 **Một cửa sổ, nhiều workspace tab:** bấm + để tạo tab; mỗi tab có dữ liệu riêng và tiếp tục chạy khi chuyển tab. Cancel dừng worker lồng tiếng và FFmpeg của đúng workspace. Xem [kiến trúc workspace](docs/SINGLE_WINDOW.md).
 
@@ -20,7 +20,7 @@ Phiên bản **v3.3** — xem [ghi chú phát hành](docs/RELEASE_3.3.md).
    - 🔍 Tự động dò tìm Python (3.13 x64, bộ thư viện đã kiểm chứng) trên hệ điều hành / thư mục runtime.
    - 📦 Tự động khởi tạo môi trường ảo (`venv`) độc lập, không ảnh hưởng đến máy.
    - ⚡ Tự động tải và cài đặt trọn bộ thư viện cần thiết từ `requirements.txt`.
-   - 🧪 Chạy bộ test kiểm tra toàn vẹn 8/8 module lõi của hệ thống (`check_env.py`).
+   - 🧪 Chạy bộ test kiểm tra toàn vẹn các module lõi của hệ thống (`check_env.py`).
    - 🖥️ Tự động tạo Shortcut **CineWeave Studio** trên màn hình Desktop của bạn.
 
 ---
@@ -37,7 +37,7 @@ Sau khi cài đặt xong, bạn có thể chạy bằng một trong các cách s
 
 1. **Quy trình 3 Bước Chuẩn Hóa:**
    - **Bước 1:** Nhập Video & Phụ đề gốc (hoặc Quét Hardsub OCR tự động).
-   - **Bước 2:** Dịch AI chuyên ngữ (Gemini + Hán-Việt) & Tạo giọng đọc Thuyết minh (CapCut / Edge TTS).
+   - **Bước 2:** Dịch AI chuyên ngữ (Gemini hoặc DeepSeek · Hán-Việt) & Tạo giọng đọc Thuyết minh (CapCut / Edge TTS).
    - **Bước 3:** Xem trước trên Timeline thời gian thực & Xuất bản Video / Audio / Phụ đề.
 2. **Khử đè giọng & Chống trôi Timeline:** Thuật toán *Anchor-Leash Ripple Scheduling* độc quyền, tự động co giãn tốc độ thích ứng và chống lệch khẩu hình 100%.
 3. **Quét Hardsub OCR Ngoại Tuyến:** Sử dụng RapidOCR (PP-OCRv4 ONNX), lọc biến thiên frame và gộp câu chuẩn mốc thời gian ra `.srt`.
@@ -48,5 +48,5 @@ Sau khi cài đặt xong, bạn có thể chạy bằng một trong các cách s
 
 ## 📋 YÊU CẦU HỆ THỐNG
 - **Hệ điều hành:** Windows 10 / Windows 11 (64-bit).
-- **Python:** Khuyên dùng Python 3.10 trở lên (bộ cài sẽ báo nếu máy chưa có).
+- **Python:** Khuyên dùng Python 3.13 x64 cho bộ cài 1-click.
 - **Phần cứng:** Tối thiểu 4GB RAM (Khuyên dùng 8GB+ RAM để render mượt mà).

@@ -1,9 +1,14 @@
+import hashlib
 import os
+import sqlite3
+import time
+import uuid
 import re
 import shutil
 import subprocess
 import tempfile
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -60,7 +65,7 @@ class KnowledgeSyncService:
     """
     Implements Rule 13 (MASTER_SYSTEM_RULES.md):
     Syncs the local SQLite Translation Memory (`translation_memory.db`)
-    as a single `knowledge_pack.zip` asset on GitHub Releases tag `knowledge-latest`.
+    as verified versioned assets on GitHub Releases tag `knowledge-latest`.
     """
 
     @staticmethod
@@ -73,144 +78,169 @@ class KnowledgeSyncService:
             h["Authorization"] = f"Bearer {token}"
         return h
 
-    def pull_and_merge(self, token: Optional[str] = None) -> Dict[str, Any]:
-        repo, detected_tok = _detect_repo_and_token()
-        tok = token or detected_tok
-        headers = self._gh_headers(tok)
+    _versioned_pack = re.compile(r"knowledge_pack-(\d{20})-[a-f0-9]{32}\.zip")
 
-        api_url = f"https://api.github.com/repos/{repo}/releases/tags/{KNOWLEDGE_TAG}"
-        resp = requests.get(api_url, headers=headers, timeout=20)
-        if resp.status_code == 404:
-            return {
-                "ok": True,
-                "status": "empty_remote",
-                "message": f"Chưa có bản {ASSET_FILENAME} nào trên Release '{KNOWLEDGE_TAG}'.",
-                **knowledge_tm.get_stats(),
-            }
-        resp.raise_for_status()
-        rel = resp.json()
-        asset = next((a for a in (rel.get("assets") or []) if a.get("name") == ASSET_FILENAME), None)
-        if not asset:
-            return {
-                "ok": True,
-                "status": "no_asset",
-                "message": f"Release '{KNOWLEDGE_TAG}' chưa có file {ASSET_FILENAME}.",
-                **knowledge_tm.get_stats(),
-            }
+    @classmethod
+    def _latest_asset(cls, release):
+        assets = [a for a in release.get("assets") or [] if a.get("state", "uploaded") == "uploaded"]
+        versioned = [a for a in assets if cls._versioned_pack.fullmatch(a.get("name") or "")]
+        return max(versioned, key=lambda a: a["name"]) if versioned else next(
+            (a for a in assets if a.get("name") == ASSET_FILENAME), None
+        )
 
-        dl_headers = dict(headers)
-        dl_headers["Accept"] = "application/octet-stream"
-        dl_url = asset.get("url") or asset.get("browser_download_url")
-        tmp_dir = Path(tempfile.mkdtemp(prefix="cw_tm_pull_"))
+    @staticmethod
+    def _download(repo, asset, headers, path, expected_digest=None, expected_size=None):
+        asset_id = int(asset["id"])
+        dl_headers = {**headers, "Accept": "application/octet-stream"}
+        sha = hashlib.sha256()
+        size = 0
+        with requests.get(f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}",
+                          headers=dl_headers, stream=True, timeout=120) as response:
+            response.raise_for_status()
+            with path.open("wb") as f:
+                for chunk in response.iter_content(chunk_size=131072):
+                    if chunk:
+                        sha.update(chunk)
+                        size += len(chunk)
+                        f.write(chunk)
+        if expected_size is None:
+            expected_size = asset.get("size")
+        if expected_digest is None:
+            expected_digest = asset.get("digest")
+        if (expected_size is not None and size != expected_size) or (
+            expected_digest and f"sha256:{sha.hexdigest()}" != expected_digest
+        ):
+            raise RuntimeError("Gói Kho Tri Thức không khớp dung lượng hoặc SHA-256.")
+
+    @staticmethod
+    def _check_db(path):
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise RuntimeError("Bản sao Kho Tri Thức không vượt qua kiểm tra SQLite.")
+            db.execute("SELECT 1 FROM tm_entries LIMIT 1").fetchone()
+
+    @staticmethod
+    def _sha256(path):
+        sha = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(131072), b""):
+                sha.update(chunk)
+        return sha.hexdigest()
+
+    def _backup_local(self):
+        folder = Path(knowledge_tm.db_path).parent / "snapshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"knowledge-before-merge-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex}.db"
+        dest = folder / name
+        pending = folder / (name + ".pending")
+        pending_sum = folder / (name + ".sha256.pending")
         try:
-            zip_path = tmp_dir / ASSET_FILENAME
-            with requests.get(dl_url, headers=dl_headers, stream=True, timeout=120) as r:
-                r.raise_for_status()
-                with zip_path.open("wb") as f:
-                    for chunk in r.iter_content(chunk_size=131072):
-                        if chunk:
-                            f.write(chunk)
-
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                zf.extractall(tmp_dir)
-
-            db_cand = next(tmp_dir.glob("*.db"), None)
-            if not db_cand:
-                raise RuntimeError(f"Không tìm thấy file .db bên trong {ASSET_FILENAME}")
-            merged = knowledge_tm.merge_from_sqlite(db_cand)
-            return {
-                "ok": True,
-                "status": "merged",
-                "downloaded_mb": round(zip_path.stat().st_size / (1024 * 1024), 2),
-                **merged,
-                **knowledge_tm.get_stats(),
-            }
+            knowledge_tm.export_clean_snapshot(pending)
+            self._check_db(pending)
+            with pending_sum.open("w", encoding="ascii") as f:
+                f.write(f"{self._sha256(pending)}  {name}\n")
+            os.replace(pending, dest)
+            os.replace(pending_sum, folder / (name + ".sha256"))
+            return dest
         finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            pending.unlink(missing_ok=True)
+            pending_sum.unlink(missing_ok=True)
+
+    def _merge_release(self, repo, release, headers):
+        asset = self._latest_asset(release)
+        if not asset:
+            return {"ok": True, "status": "no_asset", "message": "Chưa có gói Kho Tri Thức.",
+                    **knowledge_tm.get_stats()}
+        with tempfile.TemporaryDirectory(prefix="cw_tm_pull_") as d:
+            zip_path = Path(d) / ASSET_FILENAME
+            self._download(repo, asset, headers, zip_path)
+            with zipfile.ZipFile(zip_path) as zf:
+                members = [m for m in zf.infolist() if not m.is_dir() and "/" not in m.filename
+                           and "\\" not in m.filename and m.filename.lower().endswith(".db")]
+                if len(members) != 1:
+                    raise RuntimeError("Gói Kho Tri Thức phải chứa đúng một tệp SQLite ở thư mục gốc.")
+                db_path = Path(d) / "incoming.db"
+                with zf.open(members[0]) as source, db_path.open("wb") as dest:
+                    shutil.copyfileobj(source, dest)
+            self._check_db(db_path)
+            backup = self._backup_local()
+            merged = knowledge_tm.merge_from_sqlite(db_path)
+            return {"ok": True, "status": "merged", "backup_name": backup.name,
+                    "downloaded_mb": round(zip_path.stat().st_size / (1024 * 1024), 2),
+                    **merged, **knowledge_tm.get_stats()}
+
+    def pull_and_merge(self, token: Optional[str] = None) -> Dict[str, Any]:
+        repo, detected_token = _detect_repo_and_token()
+        headers = self._gh_headers(token or detected_token)
+        url = f"https://api.github.com/repos/{repo}/releases/tags/{KNOWLEDGE_TAG}"
+        response = requests.get(url, headers=headers, timeout=20)
+        if response.status_code == 404:
+            return {"ok": True, "status": "empty_remote", "message": "Chưa có Kho Tri Thức trên GitHub.",
+                    **knowledge_tm.get_stats()}
+        response.raise_for_status()
+        return self._merge_release(repo, response.json(), headers)
 
     def sync_push(self, token: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Rule 13 flow:
-        1. Pull & Merge existing `knowledge_pack.zip` from `knowledge-latest` (prevent multi-machine data loss).
-        2. Compact & zip local `translation_memory.db` into `knowledge_pack.zip`.
-        3. Delete old asset on `knowledge-latest` and upload the new `.zip`.
-        """
-        repo, detected_tok = _detect_repo_and_token()
-        tok = (token or detected_tok or "").strip()
+        """Merge first; verify staged upload byte-for-byte before naming it as a usable version."""
+        repo, detected_token = _detect_repo_and_token()
+        tok = (token or detected_token or "").strip()
         if not tok:
-            raise RuntimeError(
-                "Thiếu GitHub Token (GITHUB_TOKEN) có quyền ghi Releases để đẩy Kho Tri Thức."
-            )
-
+            raise RuntimeError("Thiếu GitHub Token có quyền ghi Releases.")
         headers = self._gh_headers(tok)
+        base = f"https://api.github.com/repos/{repo}"
+        info = requests.get(base, headers=headers, timeout=20)
+        info.raise_for_status()
+        if info.json().get("private") is not True:
+            raise RuntimeError("Chỉ được đẩy kho cá nhân lên repo riêng tư. Chọn repo riêng tư rồi thử lại.")
 
-        # 1. Pull & Merge first if remote exists
-        # Never replace the remote pack if its latest contents could not be merged.
-        self.pull_and_merge(token=tok)
-
-        tmp_dir = Path(tempfile.mkdtemp(prefix="cw_tm_push_"))
-        try:
-            snap_db = tmp_dir / "translation_memory.db"
-            knowledge_tm.export_clean_snapshot(snap_db)
-
+        release_url = f"{base}/releases/tags/{KNOWLEDGE_TAG}"
+        rel = requests.get(release_url, headers=headers, timeout=20)
+        if rel.status_code == 404:
+            rel = requests.post(f"{base}/releases", headers=headers,
+                                json={"tag_name": KNOWLEDGE_TAG, "name": "CineWeave Knowledge Pack"}, timeout=20)
+        rel.raise_for_status()
+        release = rel.json()
+        previous = self._latest_asset(release)
+        merged = self._merge_release(repo, release, headers)
+        with tempfile.TemporaryDirectory(prefix="cw_tm_push_") as d:
+            tmp_dir = Path(d)
+            snap_db = knowledge_tm.export_clean_snapshot(tmp_dir / "translation_memory.db")
+            self._check_db(snap_db)
             zip_path = tmp_dir / ASSET_FILENAME
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
                 zf.write(snap_db, arcname="translation_memory.db")
-
-            # 2. Ensure Release `knowledge-latest` exists
-            rel_api = f"https://api.github.com/repos/{repo}/releases/tags/{KNOWLEDGE_TAG}"
-            r_rel = requests.get(rel_api, headers=headers, timeout=20)
-            if r_rel.status_code == 404:
-                r_create = requests.post(
-                    f"https://api.github.com/repos/{repo}/releases",
-                    headers=headers,
-                    json={
-                        "tag_name": KNOWLEDGE_TAG,
-                        "name": "CineWeave Knowledge Pack (Latest)",
-                        "body": "Kho Tri Thức Dịch Thuật tự động đồng bộ theo Điều 13 (knowledge_pack.zip).",
-                        "prerelease": False,
-                    },
-                    timeout=20,
-                )
-                r_create.raise_for_status()
-                rel_data = r_create.json()
-            else:
-                r_rel.raise_for_status()
-                rel_data = r_rel.json()
-
-            rel_id = rel_data["id"]
-
-            # 3. Delete old `knowledge_pack.zip` asset(s)
-            for asset in rel_data.get("assets") or []:
-                if asset.get("name") == ASSET_FILENAME:
-                    deleted = requests.delete(
-                        f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}",
-                        headers=headers,
-                        timeout=20,
-                    )
-                    deleted.raise_for_status()
-
-            # 4. Upload latest `knowledge_pack.zip`
-            upload_url = f"https://uploads.github.com/repos/{repo}/releases/{rel_id}/assets?name={ASSET_FILENAME}"
-            up_headers = {
-                **headers,
-                "Content-Type": "application/zip",
-            }
+            size = zip_path.stat().st_size
+            digest = "sha256:" + self._sha256(zip_path)
+            uid = uuid.uuid4().hex
+            stage = f"knowledge_pending-{uid}.zip"
+            upload_url = f"https://uploads.github.com/repos/{repo}/releases/{int(release['id'])}/assets"
             with zip_path.open("rb") as f:
-                r_up = requests.post(upload_url, headers=up_headers, data=f, timeout=300)
-                r_up.raise_for_status()
-                up_info = r_up.json()
+                uploaded = requests.post(upload_url, params={"name": stage},
+                                         headers={**headers, "Content-Type": "application/zip"},
+                                         data=f, timeout=300)
+            uploaded.raise_for_status()
+            asset = uploaded.json()
+            self._download(repo, asset, headers, tmp_dir / "verified.zip", digest, size)
 
-            return {
-                "ok": True,
-                "repo": repo,
-                "tag": KNOWLEDGE_TAG,
-                "asset_size_mb": round(zip_path.stat().st_size / (1024 * 1024), 2),
-                "download_url": up_info.get("browser_download_url"),
-                **knowledge_tm.get_stats(),
-            }
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+            # Recheck the base version before promoting so changed remote data is not knowingly missed.
+            rel = requests.get(release_url, headers=headers, timeout=20)
+            rel.raise_for_status()
+            current = self._latest_asset(rel.json())
+            if (current or {}).get("id") != (previous or {}).get("id"):
+                raise RuntimeError("Kho trên GitHub đã đổi khi đang đẩy. Hãy đồng bộ lại.")
+            m = self._versioned_pack.fullmatch((current or {}).get("name") or "")
+            version = max(time.time_ns(), int(m[1]) + 1 if m else 0)
+            name = f"knowledge_pack-{version:020d}-{uid}.zip"
+            promoted = requests.patch(f"{base}/releases/assets/{int(asset['id'])}", headers=headers,
+                                      json={"name": name}, timeout=20)
+            promoted.raise_for_status()
+            result = promoted.json()
+            if result.get("name") != name:
+                raise RuntimeError("Không xác nhận được tên gói mới trên GitHub.")
+            return {"ok": True, "repo": repo, "tag": KNOWLEDGE_TAG, "asset": name,
+                    "asset_size_mb": round(size / (1024 * 1024), 2),
+                    "backup_name": merged.get("backup_name"),
+                    "download_url": result.get("browser_download_url"), **knowledge_tm.get_stats()}
 
 
 knowledge_sync = KnowledgeSyncService()

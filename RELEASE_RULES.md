@@ -59,7 +59,10 @@ Kho tri thức không bao giờ vào lịch sử Git. Chỉ lưu dạng **1 file
 ### 13.3 Đẩy kho tri thức cùng phát hành — phải hỏi (SỬA)
 Kho chứa câu dịch của người dùng và repo là công khai → **chỉ chạy `knowledge_sync.sync_push()` khi người dùng xác nhận trong lượt phát hành đó** (vd "đẩy cả kho tri thức"). AI nhắc một câu, không tự đẩy.
 
-### 13.4 Chặn khởi chạy khi thiếu `.db` (giữ nguyên hành vi)
+### 13.4 Kho tùy chọn từ v3.3.3
+Từ v3.3.3, Gemini/DeepSeek không cần nhập kho trước khi cài, khởi chạy hoặc dịch. Không tự tải kho và không bật AI Local. Các tag đã phát hành giữ hành vi cũ.
+
+**Hành vi đến v3.3.2:**
 Cài đặt/khởi chạy (`Cai_Dat_Tat_Ca.bat`, `start_cineweave.bat`, `check_env.py`) kiểm `translation_memory.db` tồn tại và > 0 câu; thiếu → báo lỗi, hỏi tải `knowledge_pack.zip`, không tải được thì chặn (`exit /b 1`). Trong app: backend trả `HTTP 428 KNOWLEDGE_DB_MISSING` cho `/api/projects*`, `/api/downloader*`; frontend khóa bằng `#knowledgeMissingGateModal` đến khi tải xong.
 
 ---

@@ -89,6 +89,26 @@ def presentation_lengths(path):
     raise ValueError('Không có thời lượng của cả hai luồng')
 
 
+def verify_merged_video(path, cancelled):
+    """Check mandatory tracks and decode a short opening window, including on resume."""
+    from backend import cancellation
+
+    message = "Không xác minh được video gộp; các tập nguồn được giữ nguyên. Hãy tạo tác vụ gộp mới."
+    try:
+        presentation_lengths(path)
+        result = cancellation.run(
+            [FFMPEG_EXE, "-nostdin", "-v", "error", "-xerror", "-i", str(path),
+             "-map", "0:v:0", "-map", "0:a:0", "-t", "0.25", "-progress", "pipe:1", "-f", "null", "-"],
+            cancel_check=cancelled, capture_output=True, text=True, timeout=25,
+        )
+    except cancellation.TaskCancelled:
+        raise
+    except (OSError, ValueError, struct.error, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(message) from exc
+    if result.returncode or not any(int(n) > 0 for n in re.findall(r"^frame=(\d+)$", result.stdout, re.M)):
+        raise RuntimeError(message)
+
+
 def _probe_start_seconds(probe):
     match = re.search(r'start:\s*(-?\d+(?:\.\d+)?)', probe)
     return float(match.group(1)) if match else 0.0

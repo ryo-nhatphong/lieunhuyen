@@ -7,6 +7,7 @@ from collections.abc import MutableMapping
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi import HTTPException
 from backend.config import DATA_DIR
@@ -160,13 +161,9 @@ def migrate_legacy_tab_projects() -> dict:
                     shutil.move(str(pdir), str(dst))
                     migrated += 1
                 elif pdir.name != 'demo-cdrama-01':
-                    dst_pj = dst / 'project.json'
-                    src_mtime = pj.stat().st_mtime
-                    dst_mtime = dst_pj.stat().st_mtime if dst_pj.is_file() else 0.0
-                    if src_mtime > dst_mtime + 1.0:
-                        shutil.rmtree(dst, ignore_errors=True)
-                        shutil.move(str(pdir), str(dst))
-                        migrated += 1
+                    recovery = DATA_DIR / 'recovery'
+                    recovery.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(pdir), str(recovery / f'{pdir.name}-{uuid4().hex}'))
             except Exception:
                 pass
     return {'migrated': migrated}

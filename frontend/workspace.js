@@ -16,6 +16,8 @@ function applyWorkspaceHeader(){
 let projectList=[], current=null, draft=null, image=null, selection=-1, dirty=false, saving=false, entries=[], undoStack=[], redoStack=[];
 let noticeTimer, autosaveTimer, wsProgressHideTimer;
 let mergeSelection=[];
+let projectSelectSeq=0;
+let imageLoadSeq=0;
 function notice(text, error=false){$('notice').textContent=text;$('notice').className=error?'error':'';$('notice').style.display='block';clearTimeout(noticeTimer);if(!error)noticeTimer=setTimeout(()=>{$('notice').style.display='none';},10000);}
 function setWsProgress(title, pct=null, detail=''){
  clearTimeout(wsProgressHideTimer);
@@ -73,11 +75,24 @@ async function refreshProjects(){
  if(!current || current.id!==$('project').value)await selectProject();
 }
 async function selectProject(){
+ const seq=++projectSelectSeq;
  if(dirty)await saveDraft();
- current=projectList.find(p=>p.id===$('project').value)||null;if(!current){notice(T('ws.noProject'));return;}
- window.cineProject?.(current.id, current.name);
- if(mode==='download')return;
- draft=await api('/api/workspace/editorial/'+current.id);dirty=false;undoStack=[];redoStack=[];selection=draft.layers.length?0:-1;
+ if(seq!==projectSelectSeq)return;
+ const next=projectList.find(p=>p.id===$('project').value)||null;
+ if(!next){current=null;notice(T('ws.noProject'));return;}
+ if(next.id===current?.id)return;
+ const nextDraft=mode==='download'?null:await api('/api/workspace/editorial/'+next.id);
+ if(seq!==projectSelectSeq)return;
+ // The old draft remains editable while the next project is fetched.
+ if(dirty){
+  try{await saveDraft();}
+  catch(e){if(seq===projectSelectSeq)$('project').value=current?.id||'';throw e;}
+  if(seq!==projectSelectSeq)return;
+  if(dirty){$('project').value=current?.id||'';return;}
+ }
+ current=next;window.cineProject?.(current.id, current.name);
+ if(!nextDraft)return;
+ draft=nextDraft;dirty=false;undoStack=[];redoStack=[];selection=draft.layers.length?0:-1;
  if(mode==='editor'){fillEditor();await loadImage();}
  if(mode==='publish')fillPublish();
 }
@@ -107,7 +122,22 @@ function fillEditor(){
  $('editTitle').value=draft.title;$('editDescription').value=draft.description;$('editHashtags').value=draft.hashtags;$('width').value=draft.width;$('height').value=draft.height;
  $('sourceText').textContent=(draft.source?.title||'')+'\n\n'+(draft.source?.description||'');$('revision').textContent=T('ed.rev')+' '+draft.revision+(draft.approved_revision===draft.revision?' · '+T('ed.approved'):' · '+T('ed.draft'));$('titleCount').textContent=draft.title.length+' '+T('ed.chars');renderLayers();
 }
-async function loadImage(){image=null;try{if(draft.original_image){const img=new Image();await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(Error(T('ws.imageLoadErr')));img.src=`/api/workspace/editorial/${current.id}/image/${draft.original_image}`;});image=img;}}finally{draw();}}
+async function loadImage(){
+ const seq=++imageLoadSeq,pid=current?.id,source=draft?.original_image;
+ const isCurrent=()=>seq===imageLoadSeq&&pid===current?.id;
+ image=null;
+ try{
+  if(pid&&source){
+   const img=new Image();
+   await new Promise((resolve,reject)=>{
+    img.onload=resolve;img.onerror=()=>reject(Error(T('ws.imageLoadErr')));
+    img.src=`/api/workspace/editorial/${pid}/image/${source}`;
+   });
+   if(isCurrent())image=img;
+  }
+ }catch(e){if(isCurrent())throw e;}
+ finally{if(isCurrent())draw();}
+}
 function capture(){undoStack.push(JSON.stringify(draft));if(undoStack.length>50)undoStack.shift();redoStack=[];}
 function changed(){dirty=true;$('draftStatus').textContent=T('ed.unsaved');clearTimeout(autosaveTimer);autosaveTimer=setTimeout(()=>saveDraft().catch(e=>notice(e.message,true)),1500);draw();}
 function editorValues(){return{revision:draft.revision,title:$('editTitle').value,description:$('editDescription').value,hashtags:$('editHashtags').value,width:Number($('width').value),height:Number($('height').value),layers:draft.layers,crop:draft.crop||{x:0,y:0,w:100,h:100}};}

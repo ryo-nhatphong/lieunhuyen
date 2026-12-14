@@ -2,9 +2,9 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.3.2`
+> **Phiên bản hiện tại:** `v3.3.3`
 > **Cập nhật lần cuối:** 2026-12-14
-> **Trạng thái:** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
+> **Trạng thái v3.3.2 (lưu lịch sử):** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
 
 ---
 
@@ -30,6 +30,7 @@
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
 
+- **Phiên bản v3.3.3 (2026-12-14):** Cách dịch cũ cho Gemini/DeepSeek trên nền QA34, giữ bản dịch đã có. Không dùng AI Local, kho đã duyệt là tùy chọn. Giữ các bản vá dữ liệu, TTS, Timeline và xuất video.
 - **Phiên bản v3.3.2 (2026-12-14):**
   - **Cơ chế tách SRT chuẩn v3.2.1 (`capcut_service.py`, `main.py`):** Tách audio thô 16kHz 48k, cắt đoạn 10 phút song song 4 luồng (kèm jittered retry backoff), bỏ bộ lọc voice-clean & Hybrid OCR mặc định.
   - **Tự dò vùng Blur/Hardsub v2 (`hardsub_detector.py`):** Cắt ROI ngay trong FFmpeg (`-an -sn -dn -threads 1`), kết hợp Morphological White/Black Top-Hat + Vertical-Stroke `Gx`, lọc logo tĩnh/letterbox, bắt chuẩn phụ đề 2 dòng không liên tục và LRU cache (`~1ms` khi quét lại).

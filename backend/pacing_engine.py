@@ -327,9 +327,11 @@ def solve_pacing(
                     push = min(deficit, next_slack, max_more_push)
                     shifted_starts[i + 1] += push
 
-    # Guarantee strict monotonicity after shifting
+    # Preserve cue order, relaxing the preferred gap when it would exceed the drift budget.
+    max_lag = min(cfg.max_lag_ms, cfg.max_drift_ms)
     for i in range(1, n):
-        min_next = shifted_starts[i - 1] + cfg.min_cue_gap_ms + 80
+        min_next = min(shifted_starts[i - 1] + cfg.min_cue_gap_ms + 80,
+                       orig_starts[i] + max_lag)
         if shifted_starts[i] < min_next:
             shifted_starts[i] = min_next
 

@@ -74,10 +74,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(requests.post(path,json={'urls':['https://example.com']},timeout=10).status_code,403)
         self.assertEqual(requests.get(self.base+'/api/workspace/connections',headers={'Origin':'https://evil.example'},timeout=10).status_code,403)
 
-    def test_knowledge_gate_covers_new_actions(self):
+    def test_empty_knowledge_does_not_block_workspace_edits(self):
         with patch.object(main.knowledge_tm,'get_stats',return_value={'total_entries':0}):
-            r=self.request('POST','/api/workspace/download',json={'urls':['https://example.com/video']})
-            self.assertEqual(r.status_code,428)
+            r=self.request('PUT',f'/api/workspace/editorial/{self.pid}',json={
+                'revision':0,'title':'Không cần tải kho để sửa tiêu đề','description':'','hashtags':''})
+            self.assertEqual(r.status_code,200,r.text)
+            self.assertEqual(r.json()['revision'],1)
 
     def test_editor_save_and_approve(self):
         payload={'revision':0,'title':'Tiêu đề','description':'Mô tả','hashtags':'#test','layers':[],'width':1280,'height':720}

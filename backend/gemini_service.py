@@ -557,11 +557,24 @@ Transcript:
             format_story_bible_prompt,
         )
         from backend.knowledge_tm import knowledge_tm
-        from backend import film_names
-        from backend.local_llm_service import local_llm_svc
+        from backend import film_names, watch_learn
+        classic_cloud = bool(kwargs.get("classic_cloud"))
+        if not classic_cloud:
+            from backend.local_llm_service import local_llm_svc
 
         film = kwargs.get("name_scope") or ""
-        rules = knowledge_tm.name_rules(film) if film else []
+        scoped = bool(film and (classic_cloud or kwargs.get("watch_learn_enabled")))
+        scoped_prompt = scoped and not classic_cloud
+        main_genre = watch_learn.genre_id(genre, "")
+        secondary_genres = watch_learn.genre_tags(kwargs.get("genre_tags"), main_genre) if scoped else []
+        locked_terms = watch_learn.terms_for_film(knowledge_tm, film) if scoped else []
+        def active_rules():
+            names = knowledge_tm.name_rules(film) if film else []
+            if classic_cloud:
+                names = [name for name in names if name.get("locked")]
+            return watch_learn.effective_rules(locked_terms, names)
+
+        rules = active_rules()
         total_all = len(cues)
         target_cues = [
             c for c in cues if not (skip_translated and (c.get("translated_text") or "").strip())
@@ -579,6 +592,10 @@ Transcript:
             }
 
         norm_mode = (mode or "hybrid").strip().lower()
+        if classic_cloud:
+            if norm_mode == "local":
+                raise ValueError("AI Local đã tắt. Hãy chọn Gemini hoặc DeepSeek.")
+            norm_mode = "deepseek" if norm_mode in ("deepseek", "hybrid_deepseek") else "gemini"
         if norm_mode not in ("hybrid", "local", "gemini", "deepseek", "hybrid_deepseek"):
             norm_mode = "hybrid"
         use_deepseek = norm_mode in ("deepseek", "hybrid_deepseek")
@@ -611,15 +628,25 @@ Transcript:
                 temperature=0.1,
                 json_mode=True,
             )
-        elif local_llm_svc.is_available():
+        elif not classic_cloud and local_llm_svc.is_available():
             ai_bible_fn = lambda p: local_llm_svc.call_json_text(p, timeout=60.0)
 
+        if classic_cloud and not (
+            isinstance(auto_context_bible, dict) and (
+                auto_context_bible.get("source") == "user"
+                or auto_context_bible.get("cloud_engine") == norm_mode
+            )
+        ):
+            # Older projects cannot distinguish a local Story Bible from a cloud one.
+            auto_context_bible = None
         auto_bible = build_auto_story_bible(
             title=project_title,
             cues=cues,
             ai_call_fn=ai_bible_fn,
             existing_bible=auto_context_bible,
         )
+        if classic_cloud and auto_bible.get("source") == "ai":
+            auto_bible = dict(auto_bible, cloud_engine=norm_mode)
         candidates = list(auto_bible.get("key_characters") or [])
         if film:
             # A name can already be in the Story Bible, so the model need not repeat it in "names".
@@ -627,14 +654,14 @@ Transcript:
             readings = [{"zh": z, "vi": qt_engine.to_han_viet(z, title_case=True)}
                         for z in {ch.get("zh") for ch in candidates if ch.get("zh")}]
             knowledge_tm.learn_from_archive(film, candidates + readings, [c.get("source_text") for c in cues], auto_bible["bucket"])
-            rules = knowledge_tm.name_rules(film)
+            rules = active_rules()
 
         def learn_resolved(items):
             if film and candidates:
                 knowledge_tm.learn_names(film, ((ch["zh"], ch["vi"], c.get("source_text") or "",
                                                   c.get("translated_text") or "")
                                                  for c in items for ch in candidates if ch.get("zh") and ch.get("vi")))
-                rules[:] = knowledge_tm.name_rules(film)
+                rules[:] = active_rules()
 
         if rules:
             by_zh = {r["zh"]: r["vi"] for r in rules}
@@ -648,12 +675,64 @@ Transcript:
             except Exception:
                 pass
         auto_context_block = format_story_bible_prompt(auto_bible)
+        manual_note = watch_learn.genre_note(main_genre) if scoped_prompt else ""
+        genre_instructions = ""
+        if scoped_prompt:
+            genre_instructions = ("\nƯu tiên giọng cảnh theo trường giong_canh nếu có, rồi thể loại chính; "
+                                  "không chép xưng hô từ gợi ý khi vai nói/nghe khác. "
+                                  "Thuật ngữ đã khóa có ưu tiên cao hơn quy tắc phiên âm mặc định.")
+            if manual_note:
+                genre_instructions += "\nThể loại chính được chọn: " + manual_note
+            if secondary_genres:
+                genre_instructions += "\nNhãn phụ chỉ để định hướng: " + " ".join(
+                    watch_learn.genre_note(g) for g in secondary_genres)
+        auto_context_block += genre_instructions
+
+        def cue_context(cue):
+            return watch_learn.cue_prompt_fields(cue, main_genre, style_profile) if scoped_prompt else {}
+
+        def memory_hints(items):
+            if classic_cloud:
+                return {}  # No unapproved legacy/local examples in classic cloud requests.
+            if not scoped:
+                return knowledge_tm.lookup_fuzzy_hints(items, style_profile=style_profile, min_similarity=0.75)
+            clues = watch_learn.hints(knowledge_tm, film, main_genre, style_profile, items,
+                                     tuple(rule["zh"] for rule in rules))
+            # Old records lack film/role; only allow compatible same-genre hints, never exact fill.
+            inferred = watch_learn.AUTO_GENRES.get(style_profile)
+            eligible = [c for c in items if int(c["index"]) not in clues
+                        and not c.get("scene_genre") and (not main_genre or main_genre == inferred)]
+            if eligible:
+                by_index = {int(c["index"]): c for c in eligible}
+                for idx, hint in knowledge_tm.lookup_fuzzy_hints(
+                    eligible, style_profile=style_profile, min_similarity=0.75
+                ).items():
+                    example, vi, _ = hint
+                    src = by_index[idx].get("source_text") or ""
+                    if (watch_learn.compatible(src, example, (r["zh"] for r in rules))
+                        and not film_names.conflicts(rules, src, vi)):
+                        clues[idx] = hint
+            return clues
+
         if progress_callback:
             progress_callback(
                 already_done,
                 total_all,
                 f"🧭 Bối cảnh tự nhận diện: {format_badge_label(auto_bible)}",
             )
+
+        lookup_reasons = {}
+        local_hints_seen = set()
+        cloud_hints_seen = set()
+
+        def local_hints(items):
+            clues = memory_hints(items)
+            local_hints_seen.update(clues)
+            return clues
+
+        def mark_ai(cue, hints):
+            cue["translation_origin"] = "ai_with_hint" if int(cue["index"]) in hints else "ai_new"
+            cue["translation_reason"] = lookup_reasons.get(int(cue["index"]))
 
         tm_hit_count = 0
         local_hit_count = 0
@@ -663,13 +742,15 @@ Transcript:
 
         # TIER 1: Knowledge TM exact/normalized lookup (< 1 ms) — enabled for all modes
         if norm_mode in ("hybrid", "local", "gemini", "deepseek", "hybrid_deepseek"):
-            tm_hits, remaining_cues = knowledge_tm.lookup_batch(
-                remaining_cues, style_profile=style_profile
-            )
+            if scoped:
+                tm_hits, remaining_cues = watch_learn.lookup(knowledge_tm, film, main_genre, style_profile, remaining_cues, lookup_reasons)
+            else:
+                tm_hits, remaining_cues = knowledge_tm.lookup_batch(remaining_cues, style_profile=style_profile)
             for c in target_cues:
                 cid = int(c["index"])
                 if cid in tm_hits and film_names.conflicts(rules, c["source_text"], tm_hits[cid]):
                     del tm_hits[cid]
+                    lookup_reasons[cid] = "locked_term_mismatch"
                     remaining_cues.append(c)
             remaining_cues.sort(key=lambda c: int(c["index"]))
             if tm_hits:
@@ -677,13 +758,15 @@ Transcript:
                     cid = int(c["index"])
                     if cid in tm_hits:
                         c["translated_text"] = tm_hits[cid]
+                        c["translation_origin"] = "approved" if scoped else "legacy_memory"
+                        c["translation_reason"] = "same_context" if scoped else None
                 tm_hit_count = len(tm_hits)
                 done_so_far = min(total_all, done_so_far + tm_hit_count)
                 if progress_callback:
                     progress_callback(
                         done_so_far,
                         total_all,
-                        f"🧠 Kho Tri Thức khớp {tm_hit_count} câu (0ms) · Còn {len(remaining_cues)} câu",
+                        f"🧠 Kho Tri Thức khớp {tm_hit_count} câu · Còn {len(remaining_cues)} câu",
                     )
                 if checkpoint_callback:
                     checkpoint_callback(cues)
@@ -694,7 +777,7 @@ Transcript:
                     "glossary": glossary,
                     "auto_learned_count": 0,
                     "han_viet_fixes_count": 0,
-                    "engine": f"Knowledge TM ({tm_hit_count}/{len(target_cues)} câu, 0ms)",
+                    "engine": f"Knowledge TM ({tm_hit_count}/{len(target_cues)} câu)",
                     "quota_paused": False,
                     "style_profile": style_profile,
                     "auto_context_bible": auto_bible,
@@ -768,17 +851,19 @@ Transcript:
                         cid = int(c["index"])
                         if cid in resolved_map:
                             c["translated_text"] = resolved_map[cid]
+                            mark_ai(c, local_hints_seen)
                             saved_here.append(c)
                     if saved_here:
                         local_hit_count += len(saved_here)
                         done_so_far = min(total_all, done_so_far + len(saved_here))
                         learn_resolved(saved_here)
-                        knowledge_tm.save_batch(
-                            [c for c in saved_here if not film_names.review_cue(c, rules)],
-                            style_profile=style_profile,
-                            source_engine=f"local:{local_llm_svc.select_best_model() or 'ollama'}",
-                            quality_score=0.80,
-                        )
+                        if not scoped:
+                            knowledge_tm.save_batch(
+                                [c for c in saved_here if not film_names.review_cue(c, rules)],
+                                style_profile=style_profile,
+                                source_engine=f"local:{local_llm_svc.select_best_model() or 'ollama'}",
+                                quality_score=0.80,
+                            )
                         if checkpoint_callback:
                             checkpoint_callback(cues)
 
@@ -786,9 +871,9 @@ Transcript:
                     cues=remaining_cues,
                     style_profile=style_profile,
                     condense_for_dubbing=condense_for_dubbing,
-                    few_shot_fn=lambda b: knowledge_tm.get_contextual_few_shot(
-                        b, style_profile=style_profile, limit=5
-                    ),
+                    few_shot_fn=(lambda b: [] if scoped else knowledge_tm.get_contextual_few_shot(
+                        b, style_profile=style_profile, limit=5)),
+                    **({"cue_context_fn": cue_context, "hint_fn": local_hints} if scoped else {}),
                     glossary=glossary_clean,
                     all_cues=cues,
                     auto_context_block=auto_context_block,
@@ -835,7 +920,7 @@ Transcript:
 
         target_cues = remaining_cues
 
-        style_preset = auto_bible.get("setting_summary") or STYLE_PRESETS.get(
+        style_preset = manual_note or auto_bible.get("setting_summary") or STYLE_PRESETS.get(
             genre,
             "Tự động phân biệt bối cảnh (Cổ trang / Hiện đại / Mạt thế / Thuyết minh) theo mạch hội thoại và đổi ngôi xưng hô linh hoạt",
         )
@@ -881,6 +966,10 @@ Transcript:
             for pc in prev_slice:
                 p_src = (pc.get("source_text") or "").strip()
                 p_vi = (pc.get("translated_text") or "").strip()
+                if scoped_prompt and any(cue_context(pc) != cue_context(c)
+                                  or watch_learn.role(pc.get("speaker")) != watch_learn.role(c.get("speaker"))
+                                  for c in sub_batch):
+                    p_vi = ""  # The source is useful context; a different role's wording is not.
                 if not p_src and not p_vi:
                     continue
                 spk = pc.get("speaker") or "Nhân vật"
@@ -907,7 +996,7 @@ Transcript:
                 )
 
             # Contextual RAG Few-Shot from Knowledge TM (relevance-filtered top-3 examples)
-            ctx_examples = knowledge_tm.get_contextual_few_shot(
+            ctx_examples = [] if scoped or classic_cloud else knowledge_tm.get_contextual_few_shot(
                 sub_batch, style_profile=style_profile, limit=3, min_overlap=2, allow_fallback=False
             )
             if ctx_examples:
@@ -919,7 +1008,7 @@ Transcript:
 
             # Style-specific correction rules learned from user edits
             joined_zh = " ".join((c.get("source_text") or "") for c in sub_batch)
-            corr_rules = knowledge_tm.get_correction_rules(style_profile, batch_text=joined_zh, limit=6)
+            corr_rules = [] if scoped or classic_cloud else knowledge_tm.get_correction_rules(style_profile, batch_text=joined_zh, limit=6)
             if corr_rules:
                 corr_lines = [
                     (f'- "{r["zh"]}": TRÁNH "{r["bad_vi"]}" → NÊN "{r["good_vi"]}"'
@@ -942,7 +1031,7 @@ Transcript:
                 else "[]"
             )
 
-            fuzzy_hints = knowledge_tm.lookup_fuzzy_hints(sub_batch, style_profile=style_profile, min_similarity=0.75)
+            fuzzy_hints = memory_hints(sub_batch)
             batch_input = []
             for c in sub_batch:
                 cid = int(c["index"])
@@ -955,6 +1044,7 @@ Transcript:
                     ),
                     "text": (c.get("source_text") or "").strip(),
                 }
+                item.update(cue_context(c))
                 if cid in fuzzy_hints:
                     _, h_vi, _ = fuzzy_hints[cid]
                     item["tm_hint"] = h_vi
@@ -996,6 +1086,13 @@ Transcript:
                     json_mode=True,
                 )
             parsed = self._parse_gemini_json_output(raw_out, sub_batch)
+            with _tm_lock:
+                # Only record hints for cues whose answer came from this successful prompt.
+                for cid in parsed:
+                    if cid in fuzzy_hints:
+                        cloud_hints_seen.add(cid)
+                    else:
+                        cloud_hints_seen.discard(cid)
             if film:
                 candidates = film_names.names_in_response(raw_out)
                 evidence = []
@@ -1040,10 +1137,17 @@ Transcript:
             if retry_needed:
                 for m_start in range(0, len(retry_needed), 16):
                     retry_sub = retry_needed[m_start : m_start + 16]
+                    prior_hints = {int(c["index"]): int(c["index"]) in cloud_hints_seen for c in retry_sub}
                     retry_map = _translate_gemini_subbatch(retry_sub, strict_no_cjk=True, keys_override=rot_keys)
                     for r_idx, r_txt in retry_map.items():
                         if r_txt and (not _has_cjk(r_txt) or r_idx not in parsed_map):
                             parsed_map[r_idx] = r_txt
+                        elif prior_hints.get(r_idx):
+                            with _tm_lock:
+                                cloud_hints_seen.add(r_idx)
+                        else:
+                            with _tm_lock:
+                                cloud_hints_seen.discard(r_idx)
             return parsed_map
 
         wave_start = 0
@@ -1135,6 +1239,7 @@ Transcript:
                             val = _scrub_leftover_cjk(val)
                         val = _clean_translated_subtitle_text(val)
                         c["translated_text"] = val
+                        mark_ai(c, cloud_hints_seen)
                         saved_in_batch.append(c)
                         if film_names.conflicts(rules, c['source_text'], val):
                             c['name_review'] = True
@@ -1147,12 +1252,13 @@ Transcript:
                 if clean_for_tm:
                     learn_resolved(clean_for_tm)
                     clean_for_tm = [c for c in clean_for_tm if not film_names.review_cue(c, rules)]
-                    knowledge_tm.save_batch(
-                        clean_for_tm,
-                        style_profile=style_profile,
-                        source_engine=f"deepseek:{self.last_used_model}" if use_deepseek else f"gemini:{self.last_used_model}",
-                        quality_score=0.95,
-                    )
+                    if not scoped and not classic_cloud:
+                        knowledge_tm.save_batch(
+                            clean_for_tm,
+                            style_profile=style_profile,
+                            source_engine=f"deepseek:{self.last_used_model}" if use_deepseek else f"gemini:{self.last_used_model}",
+                            quality_score=0.95,
+                        )
                 consecutive_errors = 0
                 done_so_far = min(total_all, done_so_far + len(batch))
                 if progress_callback:

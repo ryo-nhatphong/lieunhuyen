@@ -71,7 +71,10 @@ def review_cue(cue, rules):
 
 
 def reset_voice(cue):
-    for key in ('tts_file', 'tts_audio_url', 'tts_duration_ms', 'tts_speed'):
+    for key in ('tts_file', 'tts_audio_url', 'tts_duration_ms', 'tts_speed',
+                'tts_raw_trimmed_ms', 'tts_baked_duration_ms', 'tts_baked_speed',
+                'tts_playback_rate', 'tts_engine', 'over_speed', 'tts_content_key',
+                'tts_timing_key', 'tts_legacy_edited', 'tts_retry'):
         cue.pop(key, None)
 
 

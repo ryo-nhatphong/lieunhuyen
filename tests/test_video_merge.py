@@ -56,9 +56,23 @@ class MergeTests(unittest.TestCase):
             self.assertGreater(frame[channel], 180, frame)
         probe = subprocess.run([FFMPEG_EXE, '-i', str(output)], capture_output=True).stderr
         self.assertIn(b'Audio: aac', probe)
-        # v3.3.2: merged source episode folders are automatically deleted after verifying output & project.json
-        self.assertTrue(all(not p.exists() for p in self.paths))
+        self.assertTrue(all(p.is_file() and (p.parent / "project.json").is_file() for p in self.paths))
         self.assertEqual(store.get_task(job['id'])['project_ids'], saved['project_ids'])
+
+    def test_resumed_merge_does_not_publish_a_nonempty_corrupt_mp4(self):
+        with patch.object(api, "enqueue"):
+            job = api.merge_projects(api.MergeInput(project_ids=["two", "one"], name="Interrupted"))
+        saved_path = self.root / ("merge-" + job["id"][:16]) / "source_video.mp4"
+        saved_path.parent.mkdir()
+        saved_path.write_bytes(b"incomplete container left after interruption")
+        before = [p.read_bytes() for p in self.paths]
+        api.execute(job["id"])
+        saved = store.get_task(job["id"])
+        self.assertEqual(saved["status"], "failed")
+        self.assertIn("video gộp", saved["error"])
+        self.assertFalse((saved_path.parent / "project.json").exists())
+        self.assertEqual([p.read_bytes() for p in self.paths], before)
+        self.assertEqual(saved_path.read_bytes(), b"incomplete container left after interruption")
 
     def test_cancel_preserves_sources_and_leaves_no_output(self):
         calls = [0]

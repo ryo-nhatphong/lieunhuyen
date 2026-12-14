@@ -55,6 +55,9 @@
         <span class="step-num" aria-hidden="true">3</span>
         <span data-i18n="st.step3">Voiceover</span>
       </button>
+      <button type="button" class="seg-btn name-review-shortcut" id="btnOpenNameReview" aria-haspopup="dialog">
+        <span data-i18n="fn.shortcut">Review names</span>
+      </button>
     </div>
 
     <!-- GROUP 3: PANEL TOGGLES, OVERFLOW MENU & PRIMARY EXPORT -->
@@ -131,6 +134,15 @@
     </div>
   </header>
 
+  <section class="name-review-notice" id="nameReviewNotice" hidden>
+    <div>
+      <strong data-i18n="fn.blockTitle">Voiceover paused: names need review</strong>
+      <p id="nameReviewNoticeText" role="alert"></p>
+    </div>
+    <button type="button" class="btn btn-primary" id="btnOpenBlockedNameReview" data-i18n="fn.openBlocked" aria-haspopup="dialog">Open review list</button>
+    <button type="button" class="btn btn-sm" id="btnDismissNameReviewNotice" data-i18n="fn.hide">Hide</button>
+  </section>
+
   <!-- UPPER 3-PANE WORKSPACE -->
   <main class="workspace-upper">
     <!-- LEFT PANEL: AI PIPELINE, SUBTITLES, CHARACTER GLOSSARY, CAPCUT VOICE BANK -->
@@ -178,26 +190,36 @@
                 <select id="translateModeSelect">
                   <option value="gemini" selected>Gemini + TM</option>
                   <option value="deepseek">DeepSeek + TM</option>
-                  <option value="local">Local (Ollama)</option>
                 </select>
               </div>
-              <details id="filmNamePanel" class="film-name-details">
-                <summary data-i18n="st.filmNames">Series glossary</summary>
-                <div class="film-name-body">
-                  <label><span data-i18n="st.filmScope">Series ID</span> <input id="filmScope" maxlength="160" data-i18n-placeholder="st.filmScopePh" placeholder="Shared across episodes"></label>
-                  <button type="button" class="btn btn-sm" id="saveFilmScope" data-i18n="st.saveScope">Save ID</button>
-                  <div class="film-name-grid">
-                    <label><span data-i18n="st.nameOrig">Source</span> <input id="filmZh" maxlength="16"></label>
-                    <label><span data-i18n="st.nameTarget">Translated</span> <input id="filmVi" maxlength="80"></label>
-                  </div>
+              <details class="film-name-details" id="tmContextPanel">
+                <summary data-i18n="tm.title">Watch &amp; Learn: genre and scene</summary>
+                <fieldset id="tmContextFields" class="film-name-body tm-context-fields" disabled>
+                  <label><span data-i18n="tm.primary">Primary genre</span> <select id="tmPrimaryGenre"></select></label>
+                  <label><span data-i18n="tm.secondary">Secondary genres (Ctrl/Shift for multiple)</span> <select id="tmSecondaryGenres" multiple size="4"></select></label>
+                  <label><span data-i18n="tm.terms">Locked terms and forms of address (one 中文=Việt per line)</span>
+                    <textarea id="tmLockedTerms" rows="4" maxlength="8000" disabled></textarea>
+                  </label>
                   <div class="film-name-actions">
-                    <button type="button" class="btn btn-sm" id="findFilmNames" data-i18n="st.findDb">Search DB</button>
-                    <button type="button" class="btn btn-sm btn-primary" id="lockFilmName" data-i18n="st.lockName">Lock name</button>
-                    <button type="button" class="btn btn-sm" id="reviewFilmNames" data-i18n="st.reviewAll">Review series</button>
+                    <button type="button" class="btn btn-sm" id="tmLoadTerms" data-i18n="tm.loadTerms">Reload terms</button>
+                    <button type="button" class="btn btn-sm" id="tmSaveTerms" data-i18n="tm.saveTerms" disabled>Save terms</button>
+                    <button type="button" class="btn btn-sm" id="tmViewConflicts" data-i18n="tm.conflicts">View conflicts</button>
                   </div>
-                  <div id="filmNameResults" aria-live="polite"></div>
-                </div>
+                  <div id="tmConflictResults" aria-live="polite"></div>
+                  <span id="tmSelectedCue" class="muted-note" aria-live="polite"></span>
+                  <label><span data-i18n="tm.speaker">Speaker</span> <input id="tmCueSpeaker" maxlength="80"></label>
+                  <label><span data-i18n="tm.listener">Listener</span> <input id="tmCueListener" maxlength="80"></label>
+                  <button type="button" class="btn btn-sm" id="tmApproveCue" data-i18n="tm.approve">Approve selected cue</button>
+                  <label><span data-i18n="tm.scene">Scene tone</span> <select id="tmSceneGenre"></select></label>
+                  <div class="film-name-grid">
+                    <label><span data-i18n="tm.first">From cue #</span> <input type="number" id="tmSceneFirst" min="1" step="1"></label>
+                    <label><span data-i18n="tm.last">To cue #</span> <input type="number" id="tmSceneLast" min="1" step="1"></label>
+                  </div>
+                  <button type="button" class="btn btn-sm" id="tmApplyScene" data-i18n="tm.apply">Apply scene tone to range</button>
+                </fieldset>
               </details>
+              <button type="button" class="btn btn-sm" id="btnOpenNameReviewSettings"
+                      data-i18n="fn.openBlocked" aria-haspopup="dialog">Open review list</button>
             </div>
           </details>
 
@@ -290,6 +312,14 @@
           </div>
         </div>
 
+        <div class="inline-action-row">
+          <button type="button" class="btn btn-sm" id="btnInspectTts">Kiểm tra giọng</button>
+          <button type="button" class="btn btn-sm" id="btnUpdateNeededTts">Chỉ cập nhật giọng cần thiết</button>
+          <button type="button" class="btn btn-sm" id="btnListenTtsSample">Nghe thử 3 câu đã có giọng</button>
+          <button type="button" class="btn btn-sm" id="btnRecoveryPoints">Điểm khôi phục dự án</button>
+        </div>
+        <div id="ttsInspection" role="status"></div>
+        <div id="projectRecoveryPoints" role="status"></div>
         <div id="voiceListContainer" class="cue-list"></div>
       </div>
 
@@ -712,6 +742,7 @@
           </select>
         </div>
 
+        <label class="chip-toggle"><input type="checkbox" id="exportCpuOnly" /> Chỉ dùng CPU khi mã hóa</label>
         <div id="exportGpuStatusBadge" class="muted-note" style="padding:6px 10px; border-radius:6px; background:rgba(255,255,255,0.03); border:1px solid var(--cw-border-subtle,#303030); font-size:11.5px;" data-i18n="mod.gpuDetecting">Detecting GPU encoder...</div>
 
         <div class="cluster-box modal-subcluster">
@@ -728,6 +759,7 @@
           </div>
         </div>
 
+        <div id="exportInspection" role="status"></div>
         <div id="exportResultBanner" class="export-success-banner" style="display:none;" role="status">
           <div class="state-banner-title" data-i18n="mod.exportDone">Export completed</div>
           <div id="exportResultPathText" class="export-result-path"></div>
@@ -737,8 +769,10 @@
           </div>
         </div>
       </div>
-      <div class="modal-footer">
+      <div class="modal-footer" style="flex-wrap:wrap">
         <button type="button" class="btn" id="btnCancelExportModal" data-i18n="shell.close">Close</button>
+        <button type="button" class="btn" id="btnInspectExport">Kiểm trước khi xuất</button>
+        <button type="button" class="btn" id="btnSampleExport">Xuất thử 45 giây</button>
         <button type="button" class="btn btn-primary" id="btnConfirmStartExport" style="padding:7px 16px;" data-i18n="mod.exportBtn">Export video</button>
       </div>
     </div>
@@ -917,25 +951,36 @@
   <!-- STATUS TOAST -->
   <div class="toast-banner" id="toastBanner" role="status" aria-live="polite"></div>
 
-  <!-- Mandatory Knowledge DB Gate Modal (Rule 17 / Điều 13 Mục 4) -->
-  <div id="knowledgeMissingGateModal" class="knowledge-gate-backdrop" style="display:none;" role="alertdialog" aria-modal="true" aria-labelledby="knowledgeGateTitle">
-    <div class="knowledge-gate-card">
-      <div class="knowledge-gate-badge" data-i18n="gate.badge">Required</div>
-      <h2 id="knowledgeGateTitle" class="knowledge-gate-title" data-i18n="gate.title">Knowledge Base required</h2>
-      <p class="knowledge-gate-desc" data-i18n="gate.desc">
-        Local Knowledge Base is not downloaded yet. Download it to get started.
-      </p>
-      <div id="knowledgeGateStatus" class="knowledge-gate-status" role="status" data-i18n="gate.status">
-        Click below to download the latest data pack.
+  <dialog id="filmNamePanel" class="name-review-dialog" aria-labelledby="nameReviewTitle">
+    <header class="name-review-dialog-header">
+      <div>
+        <p class="name-review-eyebrow" data-i18n="fn.reviewStage">BEFORE VOICEOVER</p>
+        <h2 id="nameReviewTitle" data-i18n="fn.dialogTitle">Review names</h2>
+        <p class="name-review-help" data-i18n="fn.dialogHelp">Edit the translation or approve it as written. Then start voiceover again.</p>
       </div>
-      <button type="button" id="btnGatePullKnowledge" class="btn btn-primary knowledge-gate-cta" data-i18n="gate.cta">
-        Download now
-      </button>
-      <div class="knowledge-gate-source">
-        <span data-i18n="gate.source">Source:</span> <a href="https://github.com/ryo-nhatphong/lieunhuyen/releases/tag/knowledge-latest" target="_blank" rel="noopener">GitHub Releases</a>
+      <form method="dialog">
+        <button class="btn btn-sm" id="btnCloseNameReview" data-i18n="fn.close">Close</button>
+      </form>
+    </header>
+    <div id="filmNameResults" class="name-review-results" aria-live="polite"></div>
+    <details class="film-name-details name-review-dictionary">
+      <summary data-i18n="st.filmNames">Series glossary</summary>
+      <div class="film-name-body">
+        <label><span data-i18n="st.filmScope">Series ID</span> <input id="filmScope" maxlength="160" data-i18n-placeholder="st.filmScopePh" placeholder="Shared across episodes"></label>
+        <button type="button" class="btn btn-sm" id="saveFilmScope" data-i18n="st.saveScope">Save ID</button>
+        <div class="film-name-grid">
+          <label><span data-i18n="st.nameOrig">Source</span> <input id="filmZh" maxlength="16"></label>
+          <label><span data-i18n="st.nameTarget">Translated</span> <input id="filmVi" maxlength="80"></label>
+        </div>
+        <div class="film-name-actions">
+          <button type="button" class="btn btn-sm" id="findFilmNames" data-i18n="st.findDb">Search DB</button>
+          <button type="button" class="btn btn-sm btn-primary" id="lockFilmName" data-i18n="st.lockName">Lock name</button>
+          <button type="button" class="btn btn-sm" id="reviewFilmNames" data-i18n="st.reviewAll">Review series</button>
+        </div>
+        <div id="filmNameDictionaryResults" class="name-review-dictionary-results" aria-live="polite"></div>
       </div>
-    </div>
-  </div>
+    </details>
+  </dialog>
 
   <audio id="ttsPreviewAudio"></audio>
   <audio id="bgmPreviewAudio" loop></audio>

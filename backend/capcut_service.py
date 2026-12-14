@@ -69,6 +69,14 @@ class TTSWorkerPool:
                     proc.wait(timeout=1.5)
         except Exception:
             pass
+        finally:
+            if proc.poll() is not None:
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except OSError:
+                            pass
 
     def _acquire(self) -> subprocess.Popen:
         while True:
@@ -403,21 +411,36 @@ def smart_merge_utterances(
 
 
 _ROMAN_VI_CONTEXT_RE = re.compile(
-    r"(?:chương|phần|tập|hồi|cấp|đời|thế\s+kỷ|quyển|mục|điều|loại|nhóm|hạng|bậc|vua|hoàng\s+đế|giáo\s+hoàng|phim|mùa|season|part|chapter|vol\.?|volume)\s+$",
+    r"(?<!\w)(?P<label>chương|phần|tập|hồi|cấp|đời|thế\s+kỷ|quyển|mục|điều|loại|nhóm|hạng|bậc|"
+    r"phim|mùa|season|part|chapter|vol\.?|volume)(?=\s|[:.–(])"
+    r"\s*(?P<number_word>số\s+)?(?:[:.–-]\s*)?\(?\s*\Z",
     re.IGNORECASE,
 )
-_STANDALONE_VI_RE = re.compile(r"(?<!\w)(Vi|VI)(?!\w)")
+_REGNAL_VI_CONTEXT_RE = re.compile(
+    r"(?i:(?<!\w)(?:vua|hoàng\s+đế|giáo\s+hoàng))\s+[^\W\d_]+\s+\Z",
+)
+_STANDALONE_VI_RE = re.compile(r"(?<!\w)vi(?!\w)", re.IGNORECASE)
 
 
 def sanitize_vietnamese_tts_text(text: str) -> str:
-    """Prevent Vietnamese TTS engines (CapCut/Edge) from reading 'Vi' as Roman numeral VI ('sáu')."""
-    if not text or ("Vi" not in text and "VI" not in text):
+    """Disambiguate spoken 'vi' without altering stored subtitle text."""
+    if not text or "vi" not in text.lower():
         return text
 
     def _replace(match: re.Match) -> str:
-        if _ROMAN_VI_CONTEXT_RE.search(text[: match.start()]):
-            return match.group(0)
-        return "Vy"
+        before = text[:match.start()]
+        token = match.group(0)
+        ordinal = _ROMAN_VI_CONTEXT_RE.search(before)
+        if ordinal:
+            # A lowercase token followed by another word can belong to phrases
+            # such as “loại vi khuẩn”, not to a numbered section.
+            phrase_continues = re.match(r"\s+\w", text[match.end():])
+            explicit_label = ordinal.group("label").casefold() in {"chương", "tập", "hồi", "chapter", "season"}
+            if token == "VI" or ordinal.group("number_word") or explicit_label or not phrase_continues:
+                return "VI"
+        if token == "VI" and _REGNAL_VI_CONTEXT_RE.search(before):
+            return "VI"
+        return "vy" if token.islower() else "Vy"
 
     return _STANDALONE_VI_RE.sub(_replace, text)
 

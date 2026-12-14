@@ -4,6 +4,7 @@ import copy
 import hashlib
 import io
 import json
+import logging
 import re
 import shutil
 import threading
@@ -26,6 +27,7 @@ PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
 from backend import workspace_store as store
 from backend import publishing_service as publishing
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/api/workspace')
 DOWNLOAD_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='download')
 UPLOAD_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix='publish')
@@ -216,7 +218,7 @@ def merge_source(pid):
 
 
 def run_merge(jid, project_ids, name=''):
-    from backend.video_merge import merge_videos
+    from backend.video_merge import merge_videos, verify_merged_video
     if len(project_ids) < 2 or len(set(project_ids)) != len(project_ids):
         raise ValueError('Cần ít nhất 2 video khác nhau để gộp.')
     main = main_module()
@@ -243,6 +245,7 @@ def run_merge(jid, project_ids, name=''):
         merge_videos(paths, output, cancelled, _merge_progress)
     if cancelled():
         raise InterruptedError('Đã dừng gộp video.')
+    verify_merged_video(output, cancelled)
     if not (folder / 'project.json').exists():
         dims = main.get_video_dimensions(output)
         episodes = [store.read_json(store.project_dir(pid) / 'project.json') for pid in project_ids]
@@ -261,25 +264,9 @@ def run_merge(jid, project_ids, name=''):
         main._auto_apply_hardsub_blur(project, output)
         main.save_project(merged_id, project)
 
-    # Auto-delete all merged source episode projects ONLY after verifying the merged video & project.json are intact
-    removed_sources = 0
-    if output.is_file() and output.stat().st_size > 0 and (folder / 'project.json').is_file():
-        for src_pid in project_ids:
-            if not src_pid or src_pid == merged_id:
-                continue
-            try:
-                src_dir = (PROJECTS_DIR / src_pid).resolve()
-                if src_dir.is_dir() and src_dir != folder.resolve():
-                    shutil.rmtree(src_dir, ignore_errors=True)
-                    removed_sources += 1
-            except Exception:
-                pass
-        try:
-            p_dir = store.partial_dir(jid)
-            if p_dir.exists():
-                shutil.rmtree(p_dir, ignore_errors=True)
-        except Exception:
-            pass
+    # Keep the original projects as the recovery path; no duplicate video data is created here.
+    if not output.is_file() or not output.stat().st_size or not (folder / 'project.json').is_file():
+        raise RuntimeError('Chưa xác minh được đầu ra của dự án gộp; đã giữ nguyên các tập nguồn.')
 
     store.update_task(
         jid,
@@ -287,7 +274,7 @@ def run_merge(jid, project_ids, name=''):
         percent=100,
         project_ids=[merged_id],
         source_project_ids=project_ids,
-        detail=f'Đã gộp {len(paths)} video thành 1 dự án và tự động xóa {removed_sources} tập lẻ.',
+        detail=f'Đã gộp {len(paths)} video thành 1 dự án. Các tập nguồn vẫn được giữ nguyên.',
     )
 
 def resolve_video(pid, export_id):
@@ -340,7 +327,14 @@ def projects():
     hidden = store.legacy_grouped_episodes()
     items = []
     for f in PROJECTS_DIR.glob('*/project.json'):
-        p = store.read_json(f)
+        try:
+            p = store.read_json(f)
+        except (json.JSONDecodeError, UnicodeDecodeError, FileNotFoundError):
+            logger.warning("Unreadable project record: %s", f)
+            continue
+        if not isinstance(p, dict) or not isinstance(p.get('id'), str) or not p['id']:
+            logger.warning("Project record is missing a valid ID: %s", f)
+            continue
         if p.get('episode_of') or p['id'] in hidden:
             continue
         e = store.read_json(f.parent / 'editorial.json', {})

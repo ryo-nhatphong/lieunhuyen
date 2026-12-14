@@ -139,36 +139,10 @@ if exist "%~dp0venv\Scripts\pythonw.exe" (
 )
 
 REM ----------------------------------------------------------------------
-REM 4. Kiem tra bat buoc Kho Tri Thuc (translation_memory.db) - Chan tu Buoc 1
+REM 4. Kho Tri Thuc tuy chon; khong tu dong tai khi khoi chay
 REM ----------------------------------------------------------------------
 :LAUNCH_APP
-set "PY_CLI=%PY_RUN:pythonw.exe=python.exe%"
 echo [OK] Moi truong hoat dong: "%PY_RUN%"
-echo [CineWeave] Dang kiem tra Kho Tri Thuc (translation_memory.db)...
-"%PY_CLI%" -m backend.knowledge_sync check
-if %errorlevel% equ 0 goto DB_READY
-
-echo.
-echo ======================================================================
-echo  [LOI NGHIEM TRONG] KHONG CO KHO TRI THUC (translation_memory.db)!
-echo  He thong CHAN HOAN TOAN khoi chay tu Buoc 1 cho den khi tai xong!
-echo ======================================================================
-set "DL_TM="
-set /p "DL_TM=Tai gap Kho Tri Thuc (knowledge_pack.zip) ngay bay gio? [Y/N]: "
-if /I not "%DL_TM%"=="Y" (
-    echo [CHAN KHOI CHAY] Bat buoc phai tai translation_memory.db moi duoc su dung!
-    pause
-    exit /b 1
-)
-"%PY_CLI%" -m backend.knowledge_sync pull
-if %errorlevel% neq 0 (
-    echo.
-    echo [LOI NGHIEM TRONG] Tai Kho Tri Thuc that bai! Vui long kiem tra mang va thu lai.
-    pause
-    exit /b 1
-)
-
-:DB_READY
 "%PY_RUN%" -c "import PyQt6" >nul 2>nul
 if errorlevel 1 goto LAUNCH_WEB
 echo [OK] Dang khoi chay CineWeave Studio - Desktop App...

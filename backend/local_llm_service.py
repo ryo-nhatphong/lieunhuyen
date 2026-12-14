@@ -113,6 +113,8 @@ class LocalLLMService:
         lookahead_lines: Optional[List[str]] = None,
         batch_glossary: Optional[List[Dict[str, str]]] = None,
         auto_context_block: str = "",
+        cue_context_fn=None,
+        batch_hints=None,
     ) -> str:
         if auto_context_block and auto_context_block.strip():
             style_note = auto_context_block.strip()
@@ -157,13 +159,16 @@ class LocalLLMService:
             for c in context_tail[-4:]:
                 lines.append(f"- {c}")
 
-        payload_items = [
-            {
-                "id": int(c.get("index", c.get("id", idx))),
-                "zh": str(c.get("source_text") or c.get("text_zh") or ""),
-            }
-            for idx, c in enumerate(batch)
-        ]
+        payload_items = []
+        for idx, cue in enumerate(batch):
+            cid = int(cue.get("index", cue.get("id", idx)))
+            item = {"id": cid, "zh": str(cue.get("source_text") or cue.get("text_zh") or "")}
+            if cue_context_fn:
+                item.update(cue_context_fn(cue))
+                item["nguoi_noi"] = str(cue.get("speaker") or "")[:120]
+            if batch_hints and cid in batch_hints:
+                item["tm_hint"] = batch_hints[cid][1]
+            payload_items.append(item)
         lines.append("\nDANH SÁCH CÂU CẦN DỊCH:")
         lines.append(json.dumps(payload_items, ensure_ascii=False))
 
@@ -232,6 +237,8 @@ class LocalLLMService:
         batch_glossary: Optional[List[Dict[str, str]]] = None,
         auto_context_block: str = "",
         model: Optional[str] = None,
+        cue_context_fn=None,
+        batch_hints=None,
     ) -> Tuple[Dict[int, str], List[Dict[str, Any]], str]:
         """
         Translate a batch of cues via local Ollama.
@@ -253,6 +260,8 @@ class LocalLLMService:
             lookahead_lines=lookahead_lines or [],
             batch_glossary=batch_glossary or [],
             auto_context_block=auto_context_block,
+            cue_context_fn=cue_context_fn,
+            batch_hints=batch_hints,
         )
         data = self._call_ollama_json(chosen_model, prompt)
         items = data.get("items")
@@ -302,6 +311,8 @@ class LocalLLMService:
         on_progress: Optional[Callable[[int, int, str], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         on_batch_resolved: Optional[Callable[[Dict[int, str], List[Dict[str, Any]]], None]] = None,
+        cue_context_fn=None,
+        hint_fn=None,
     ) -> Tuple[Dict[int, str], List[Dict[str, Any]], str]:
         """
         Translate a list of cues in batches via local Ollama with contextual few-shot,
@@ -315,6 +326,13 @@ class LocalLLMService:
         resolved_all: Dict[int, str] = {}
         escalated_all: List[Dict[str, Any]] = []
         context_tail: List[str] = []
+        last_voice_signature = None
+
+        def voice_signature(cue):
+            if cue_context_fn is None:
+                return None
+            return (str(cue.get("speaker") or ""), tuple(sorted(cue_context_fn(cue).items())))
+
         total = len(cues)
 
         full_cues = all_cues if all_cues is not None else cues
@@ -354,11 +372,13 @@ class LocalLLMService:
                     style_profile=style_profile,
                     condense_for_dubbing=condense_for_dubbing,
                     few_shot_examples=batch_few_shot,
-                    context_tail=context_tail,
+                    context_tail=(context_tail if all(voice_signature(c) == last_voice_signature for c in batch)
+                                  else []),
                     lookahead_lines=lookahead_lines,
                     batch_glossary=batch_glossary,
                     auto_context_block=auto_context_block,
                     model=chosen_model,
+                    **({"cue_context_fn": cue_context_fn, "batch_hints": hint_fn(batch)} if hint_fn else {}),
                 )
                 resolved_all.update(resolved)
                 escalated_all.extend(escalated)
@@ -367,6 +387,10 @@ class LocalLLMService:
                 for idx, cue in enumerate(batch):
                     cid = int(cue.get("index", cue.get("id", idx)))
                     if cid in resolved:
+                        signature = voice_signature(cue)
+                        if signature != last_voice_signature:
+                            context_tail = []
+                            last_voice_signature = signature
                         context_tail.append(resolved[cid])
                 context_tail = context_tail[-4:]
             except Exception:

@@ -203,12 +203,12 @@ def detect_best_encoder() -> str:
 
 def get_encoder_fallback_chain(preferred: Optional[str] = None) -> List[str]:
     """Return ordered list of all verified working encoders on this machine, ending in libx264."""
+    if preferred == "libx264":
+        return ["libx264"]
     chain = list(_ensure_encoder_discovery())
     if preferred and preferred in chain:
         chain.remove(preferred)
         chain.insert(0, preferred)
-    elif preferred == "libx264":
-        return ["libx264"]
     return chain
 
 
@@ -1399,7 +1399,7 @@ def _compute_video_signature(
         for c in (render_cues if show_subs else [])
     ]
     payload = {
-        "v": 2,
+        "v": 3,
         "src_name": video_path.name,
         "src_size": st.st_size,
         "src_mtime_ns": st.st_mtime_ns,
@@ -1542,7 +1542,7 @@ def _compute_chapter_hash(
         for c in ch_cues
     ]
     payload = {
-        "v": 2,
+        "v": 3,
         "src": [video_path.name, st.st_size, st.st_mtime_ns],
         "bounds": [orig_start_ms, orig_end_ms, render_start_ms, render_end_ms],
         "pacing": pacing_segs or [],
@@ -1605,7 +1605,7 @@ def _render_chapters_parallel(
     sub_style: Dict[str, Any],
     pacing_segments: Optional[List[Dict[str, Any]]],
     progress_callback: Optional[Callable[[int, int, str], None]],
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """Render video chapters with disk chapter-cache and controlled GPU parallelism + global tab semaphore."""
     from backend.pacing_engine import map_time_ms
 
@@ -1765,13 +1765,9 @@ def _render_chapters_parallel(
                 c.extend(["-filter_threads", "2"])
             if hw_dec:
                 c.extend(get_hwaccel_decode_args(encoder_name))
-            # Hybrid frame-exact seeking: fast keyframe jump 1.5s early + accurate post-input seek
+            # Input seek rebases timestamps before chapter-local filters run.
             orig_s = job["orig_start_ms"] / 1000.0
-            if orig_s > 2.0:
-                pre_s = orig_s - 1.5
-                c.extend(["-ss", f"{pre_s:.3f}", "-i", str(video_path), "-ss", "1.500", "-t", f"{job['orig_dur_s'] + 0.5:.3f}"])
-            else:
-                c.extend(["-ss", f"{orig_s:.3f}", "-t", f"{job['orig_dur_s'] + 0.5:.3f}", "-i", str(video_path)])
+            c.extend(["-ss", f"{orig_s:.3f}", "-t", f"{job['orig_dur_s'] + 0.5:.3f}", "-i", str(video_path)])
             if ch_filters:
                 c.extend(["-filter_complex", ";".join(ch_filters), "-map", cur_v])
             else:
@@ -1928,6 +1924,9 @@ def _render_chapters_parallel(
         "chapters_total": len(chapters_spec),
         "chapters_cached": cached_count,
         "workers_used": workers_used,
+        "video_method": "cache" if cached_count == len(chapters_spec) else "encode_chapters",
+        "encoder": None if cached_count == len(chapters_spec) else enc_cand,
+        "encoder_fallback": enc_cand != active_encoder,
     }
 
 
@@ -1945,10 +1944,10 @@ def export_project_video(
     cancel_check: Optional[Callable[[], bool]] = None,
 ) -> Dict[str, Any]:
     """Assemble MP4 and always clean up temporary render artifacts."""
-    cancel_token = cancellation.CHECK.set(cancel_check)
+    existed_before = output_mp4.exists()
     temp_dir = project_dir / f"_render_tmp_{int(time.time()*1000)}_{uuid.uuid4().hex[:6]}"
     temp_dir.mkdir(parents=True, exist_ok=True)
-    existed_before = output_mp4.exists()
+    cancel_token = cancellation.CHECK.set(cancel_check)
     try:
         return _export_project_video_impl(
             project=project,
@@ -2040,7 +2039,8 @@ def _export_project_video_impl(
     tracks_state: Dict[str, Any] = project.get("tracks_state") or {}
 
     show_blur = not tracks_state.get("blur_muted", False)
-    show_subs = not tracks_state.get("sub_muted", False) and sub_style.get("display_mode", "vi") != "hidden"
+    display_mode = sub_style.get("displayMode") or sub_style.get("display_mode") or "vi"
+    show_subs = not tracks_state.get("sub_muted", False) and display_mode != "hidden"
     play_tts = not tracks_state.get("tts_muted", False)
 
     # -------------------------------------------------------------------------
@@ -2151,6 +2151,7 @@ def _export_project_video_impl(
     orig_filters = [f"volume={orig_vol:.3f}"]
     if vocal_reduction and orig_vol > 0.01:
         orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
+    orig_filters.append(f"apad=whole_dur={total_dur_sec:.3f}")
     filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig_raw]")
 
     has_tts = bool(narration_track_path and narration_track_path.exists())
@@ -2229,15 +2230,14 @@ def _export_project_video_impl(
         if progress_callback:
             progress_callback(45, 100, "⚡ Đang đóng gói luồng Video Gốc 100% (-c:v copy) siêu tốc...")
         srt_path = temp_dir / "softsub.srt"
-        disp_mode = sub_style.get("display_mode", "vi")
         utts: List[Utterance] = []
         if show_subs:
             for c in cues:
                 zh = (c.get("source_text") or "").strip()
                 vi = (c.get("translated_text") or "").strip()
-                if disp_mode == "zh":
+                if display_mode == "zh":
                     txt = zh or vi
-                elif disp_mode == "bilingual":
+                elif display_mode == "bilingual":
                     txt = f"{vi}\n{zh}" if (vi and zh) else (vi or zh)
                 else:
                     txt = vi or zh
@@ -2299,6 +2299,7 @@ def _export_project_video_impl(
             "size_bytes": output_mp4.stat().st_size,
             "duration_sec": round(total_dur_sec, 2),
             "pacing_warning": pacing_warning,
+            "video_method": "copy",
         }
 
     # -------------------------------------------------------------------------
@@ -2354,6 +2355,7 @@ def _export_project_video_impl(
             "duration_sec": round(total_dur_sec, 2),
             "pacing_applied": use_pacing_slowdown,
             "video_cache_hit": True,
+            "video_method": "cache",
         }
 
     # -------------------------------------------------------------------------
@@ -2527,7 +2529,6 @@ def _export_project_video_impl(
                 )
             cur_v = next_v
 
-    display_mode = sub_style.get("display_mode", "vi")
     if show_subs and render_cues:
         ass_file = temp_dir / "subtitles_render.ass"
         write_ass_subtitles_for_long_video(ass_file, render_cues, sub_style, vw, vh, offset_ms=eff_offset_ms)
@@ -2562,6 +2563,7 @@ def _export_project_video_impl(
 
     # Atomic staging path on the same filesystem so cancelling mid-render never corrupts an existing destination MP4
     stage_target = final_render_target.with_name(f"{final_render_target.stem}.{uuid.uuid4().hex[:6]}.part.mp4")
+    actual_encoder = None
     try:
         # If no visual filters are active at all, we can even copy video stream 100% losslessly!
         if not v_filters:
@@ -2608,6 +2610,7 @@ def _export_project_video_impl(
                             span_pct=76,
                             cancel_check=cancel_check,
                         )
+                        actual_encoder = enc_cand
                         last_render_err = None
                         succeeded = True
                         break
@@ -2638,4 +2641,7 @@ def _export_project_video_impl(
         "size_bytes": final_render_target.stat().st_size,
         "duration_sec": round(total_dur_sec, 2),
         "pacing_applied": use_pacing_slowdown,
+        "video_method": "encode" if actual_encoder else "copy",
+        "encoder": actual_encoder,
+        "encoder_fallback": bool(actual_encoder and actual_encoder != best_encoder),
     }
