@@ -272,6 +272,7 @@ def run_parallel_hybrid(
     qt_engine: Any = None,
     seed_size: int = 36,
     max_local_ratio: float = 0.50,
+    api_workers: int = 1,
     local_takeover_on_quota: bool = True,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_status: Optional[Callable[[str], None]] = None,
@@ -422,11 +423,14 @@ def run_parallel_hybrid(
                     escalated_buf.clear()
             local_done_event.set()
 
+    num_api_workers = max(1, int(api_workers))
+    active_api_count = [num_api_workers]
+
     def _api_worker() -> None:
         try:
             if api_quota_event.is_set():
                 return
-            while not _is_cancelled():
+            while not _is_cancelled() and not api_quota_event.is_set():
                 chunk = None
                 with lock:
                     if hard_q:
@@ -453,7 +457,6 @@ def run_parallel_hybrid(
                 except quota_error_cls as qe:
                     with lock:
                         if local_takeover_on_quota:
-                            # Put failed chunk back so Local can take it over instead of stopping!
                             hard_q.appendleft(chunk)
                             if escalated_buf:
                                 hard_q.append(list(escalated_buf))
@@ -472,14 +475,22 @@ def run_parallel_hybrid(
                     stop_event.set()
                     break
         finally:
-            api_done_event.set()
+            with lock:
+                active_api_count[0] -= 1
+                if active_api_count[0] <= 0:
+                    api_done_event.set()
 
     t_local = threading.Thread(target=_local_worker, name="hybrid-local", daemon=True)
-    t_api = threading.Thread(target=_api_worker, name="hybrid-api", daemon=True)
+    api_threads = [
+        threading.Thread(target=_api_worker, name=f"hybrid-api-{i+1}", daemon=True)
+        for i in range(num_api_workers)
+    ]
     t_local.start()
-    t_api.start()
+    for t in api_threads:
+        t.start()
     t_local.join()
-    t_api.join()
+    for t in api_threads:
+        t.join()
 
     state["easy_ratio"] = split_stats["easy_ratio"]
     state["split_stats"] = split_stats
