@@ -3122,7 +3122,7 @@ function setupTopbarActions() {
   if (el("btnCloseExportModal")) el("btnCloseExportModal").addEventListener("click", closeExportModal);
   if (el("btnCancelExportModal")) el("btnCancelExportModal").addEventListener("click", closeExportModal);
 
-  // DeepSeek peak-hour warning (07:30-23:30 VN = x2 token; 23:30-07:30 VN = off-peak 50% off)
+  // DeepSeek official peak hours (Mon-Fri 01:00-04:00 & 06:00-10:00 UTC = 08:00-11:00 & 13:00-17:00 VN)
   const updateDeepSeekPeakWarning = () => {
     const sel = el("translateModeSelect");
     const box = el("deepseekPeakWarning");
@@ -3133,22 +3133,26 @@ function setupTopbarActions() {
       return;
     }
     const now = new Date();
+    const utcDay = now.getUTCDay(); // 0=Sun, 6=Sat
     const utcMins = now.getUTCHours() * 60 + now.getUTCMinutes();
-    const vnMins = (utcMins + 7 * 60) % (24 * 60);
-    const isPeak = vnMins >= 7 * 60 + 30 && vnMins < 23 * 60 + 30;
+    const isWeekday = utcDay >= 1 && utcDay <= 5;
+    const isPeak = isWeekday && (
+      (utcMins >= 1 * 60 && utcMins < 4 * 60) ||
+      (utcMins >= 6 * 60 && utcMins < 10 * 60)
+    );
     box.style.display = "block";
     if (isPeak) {
       box.style.background = "rgba(239, 68, 68, 0.14)";
       box.style.borderColor = "rgba(239, 68, 68, 0.65)";
       box.style.color = "#fca5a5";
       box.textContent =
-        "⚠️ CẢNH BÁO GIỜ CAO ĐIỂM DEEPSEEK (07:30–23:30 giờ VN): Chi phí tính x2 token! Khuyên dùng Gemini API (ưu tiên #1) hoặc chờ giờ thấp điểm 23:30–07:30 VN.";
+        "⚠️ CẢNH BÁO GIỜ CAO ĐIỂM DEEPSEEK (T2–T6: 08:00–11:00 & 13:00–17:00 giờ VN): Chi phí tính x2 token! Khuyên dùng Gemini API (#1) hoặc chờ giờ thấp điểm (trưa 11:00–13:00, tối/đêm 17:00–08:00, T7–CN).";
     } else {
       box.style.background = "rgba(245, 158, 11, 0.12)";
       box.style.borderColor = "rgba(245, 158, 11, 0.50)";
       box.style.color = "#fcd34d";
       box.textContent =
-        "ℹ️ DeepSeek đang ở giờ thấp điểm (23:30–07:30 VN, giảm 50%). Lưu ý: khung 07:30–23:30 VN sẽ bị tính x2 token.";
+        "ℹ️ DeepSeek đang ở giờ thấp điểm (giảm 50%). Lưu ý giờ cao điểm x2 token: T2–T6 khung 08:00–11:00 & 13:00–17:00 giờ VN.";
     }
   };
   if (el("translateModeSelect")) {
