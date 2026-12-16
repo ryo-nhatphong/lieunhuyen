@@ -112,6 +112,10 @@ class GeminiService:
 
     def __init__(self) -> None:
         self._key_idx = 0
+        self._key_bag: List[str] = []
+        self._key_bag_sig: Tuple[str, ...] = ()
+        self._last_picked_key: str = ""
+        self._key_lock = __import__("threading").Lock()
         self.last_used_model = "gemini-3.5-flash"
         self._exhausted_until: Dict[Tuple[str, str], float] = {}
         self._no_thinking_cfg_models: set[str] = set()
@@ -119,12 +123,25 @@ class GeminiService:
         self._dead_models: set[str] = set()
 
     def _pick_key(self, api_keys: List[str]) -> str:
-        clean_keys = [k.strip() for k in api_keys if k and k.strip()]
+        import random
+        clean_keys = list(dict.fromkeys(k.strip() for k in api_keys if k and k.strip()))
         if not clean_keys:
             raise ValueError("Chưa nhập Gemini API Key")
-        key = clean_keys[self._key_idx % len(clean_keys)]
-        self._key_idx += 1
-        return key
+        if len(clean_keys) == 1:
+            return clean_keys[0]
+        sig = tuple(sorted(clean_keys))
+        with self._key_lock:
+            if sig != self._key_bag_sig or not self._key_bag:
+                bag = list(clean_keys)
+                random.shuffle(bag)
+                if len(bag) > 1 and bag[-1] == self._last_picked_key:
+                    bag[0], bag[-1] = bag[-1], bag[0]
+                self._key_bag = bag
+                self._key_bag_sig = sig
+            key = self._key_bag.pop()
+            self._last_picked_key = key
+            self._key_idx += 1
+            return key
 
     @staticmethod
     def _parse_quota_reset_seconds(resp_text: str) -> Tuple[int, bool]:
