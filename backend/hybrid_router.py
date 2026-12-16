@@ -125,7 +125,7 @@ def classify_and_chunk_cues(
     cues: List[Dict[str, Any]],
     glossary: Optional[List[Dict[str, str]]] = None,
     qt_engine: Any = None,
-    max_local_ratio: float = 0.35,
+    max_local_ratio: float = 0.50,
     easy_chunk_size: int = 15,
     hard_chunk_size: int = 36,
     scene_gap_ms: int = 1800,
@@ -271,38 +271,53 @@ def run_parallel_hybrid(
     style_profile: str = "",
     qt_engine: Any = None,
     seed_size: int = 36,
-    max_local_ratio: float = 0.35,
+    max_local_ratio: float = 0.50,
+    local_takeover_on_quota: bool = True,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_status: Optional[Callable[[str], None]] = None,
     quota_error_cls: type = Exception,
 ) -> Dict[str, Any]:
     """
     Execute API-Seeded Parallel Smart Hybrid translation with work-stealing.
-    Returns summary dict with counts, escalation stats, and any QuotaExhaustedError.
+    - Up to 50/50 split (Local <=50% Easy || API >=50% Hard); API steals Easy chunks if it finishes first.
+    - If API hits QuotaExhaustedError mid-run and local_takeover_on_quota=True,
+      Local AI automatically takes over remaining chunks (in 15-cue sub-batches) instead of halting!
     """
     if not remaining_cues:
         return {
             "api_done": 0, "local_done": 0, "escalated": 0,
             "easy_ratio": 0.0, "quota_error": None, "fatal_error": None,
+            "local_takeover": False,
         }
 
     # --- STEP 1: API Seed (first batch establishes live tone, names & pronouns) ---
     seed_batch = remaining_cues[:seed_size]
     rest_cues = remaining_cues[seed_size:]
+    api_quota_hit = False
+    api_done = 0
+    seed_pairs: List[Tuple[str, str]] = []
     if on_status:
         on_status(f"🌱 Bước mồi API lượt đầu ({len(seed_batch)} câu) để chốt văn phong & xưng hô...")
     try:
         api_done, seed_pairs = api_translate_batch_fn(seed_batch)
     except quota_error_cls as qe:
-        return {
-            "api_done": 0, "local_done": 0, "escalated": 0,
-            "easy_ratio": 0.0, "quota_error": qe, "fatal_error": None,
-        }
+        if not local_takeover_on_quota:
+            return {
+                "api_done": 0, "local_done": 0, "escalated": 0,
+                "easy_ratio": 0.0, "quota_error": qe, "fatal_error": None,
+                "local_takeover": False,
+            }
+        # API exhausted right at seed -> let Local take over the entire job
+        api_quota_hit = True
+        rest_cues = remaining_cues
+        if on_status:
+            on_status("⚠️ API chạm Quota ngay lượt đầu — Local AI tự động gánh toàn bộ!")
 
     if not rest_cues or (cancel_check and cancel_check()):
         return {
             "api_done": api_done, "local_done": 0, "escalated": 0,
             "easy_ratio": 0.0, "quota_error": None, "fatal_error": None,
+            "local_takeover": api_quota_hit,
         }
 
     # Pick up to 4 clean medium-length pairs from API seed as live style anchor
@@ -310,16 +325,16 @@ def run_parallel_hybrid(
         (z, v) for z, v in seed_pairs if 5 <= len(z) <= 28 and v and not _CJK_RE.search(v)
     ][:4]
 
-    # --- STEP 2: CPU Difficulty Router (0%..35% Easy for Local, 65%..100% Hard for API) ---
+    # --- STEP 2: CPU Difficulty Router (up to 50% Easy for Local, >=50% Hard for API) ---
     easy_chunks, hard_chunks, split_stats = classify_and_chunk_cues(
         rest_cues,
         glossary=glossary,
         qt_engine=qt_engine,
         max_local_ratio=max_local_ratio,
     )
-    if on_status:
+    if on_status and not api_quota_hit:
         on_status(
-            f"⚡ Hybrid song song: Local {split_stats['easy_cues']} câu dễ "
+            f"⚡ Hybrid song song 50/50: Local {split_stats['easy_cues']} câu dễ "
             f"({int(split_stats['easy_ratio']*100)}%) || API {split_stats['hard_cues']} câu khó"
         )
 
@@ -330,6 +345,9 @@ def run_parallel_hybrid(
     api_batch_cap = max(seed_size, 36)
     stop_event = threading.Event()
     local_done_event = threading.Event()
+    api_quota_event = threading.Event()
+    if api_quota_hit:
+        api_quota_event.set()
 
     state: Dict[str, Any] = {
         "api_done": api_done,
@@ -337,6 +355,7 @@ def run_parallel_hybrid(
         "escalated": 0,
         "quota_error": None,
         "fatal_error": None,
+        "local_takeover": api_quota_hit,
     }
 
     def _is_cancelled() -> bool:
@@ -345,8 +364,19 @@ def run_parallel_hybrid(
     def _local_worker() -> None:
         try:
             while not _is_cancelled():
+                takeover_mode = False
                 with lock:
-                    chunk = easy_q.popleft() if easy_q else None
+                    if easy_q:
+                        chunk = easy_q.popleft()
+                    elif api_quota_event.is_set() and local_takeover_on_quota and hard_q:
+                        # API hit quota -> Local takes over Hard chunks in 15-cue slices so job finishes!
+                        big = hard_q.popleft()
+                        chunk = big[:15]
+                        if len(big) > 15:
+                            hard_q.appendleft(big[15:])
+                        takeover_mode = True
+                    else:
+                        chunk = None
                 if chunk is None:
                     break
                 try:
@@ -354,6 +384,14 @@ def run_parallel_hybrid(
                     accepted, rejected = passes_hybrid_quality_gate(
                         chunk, raw_map, style_profile=style_profile, glossary_items=glossary
                     )
+                    # In quota takeover mode (API is dead), accept any non-empty CJK-free translation so cues aren't lost
+                    if takeover_mode and rejected:
+                        for c in list(rejected):
+                            cid = int(c["index"])
+                            val = (raw_map.get(cid) or "").strip()
+                            if val and not _CJK_RE.search(val):
+                                accepted[cid] = val
+                                rejected.remove(c)
                 except Exception:
                     accepted, rejected = {}, list(chunk)
 
@@ -361,22 +399,23 @@ def run_parallel_hybrid(
                     on_local_accepted_fn(accepted, chunk)
                     with lock:
                         state["local_done"] += len(accepted)
-                if rejected:
+                if rejected and not api_quota_event.is_set():
                     with lock:
                         state["escalated"] += len(rejected)
                         escalated_buf.extend(rejected)
-                        # Only flush escalated cues as full API batches (avoids 1-2 cue API call overhead!)
                         while len(escalated_buf) >= api_batch_cap:
                             hard_q.append(escalated_buf[:api_batch_cap])
                             del escalated_buf[:api_batch_cap]
         finally:
             with lock:
-                if escalated_buf:
+                if escalated_buf and not api_quota_event.is_set():
                     hard_q.append(list(escalated_buf))
                     escalated_buf.clear()
             local_done_event.set()
 
     def _api_worker() -> None:
+        if api_quota_event.is_set():
+            return
         while not _is_cancelled():
             chunk = None
             with lock:
@@ -390,7 +429,6 @@ def run_parallel_hybrid(
                     if not chunk and easy_q:
                         chunk = easy_q.pop()
             if chunk is None:
-                # Wait briefly in case Local worker flushes remaining escalated cues at exit
                 if local_done_event.is_set():
                     with lock:
                         if not hard_q and not easy_q:
@@ -404,8 +442,19 @@ def run_parallel_hybrid(
                     state["api_done"] += cnt
             except quota_error_cls as qe:
                 with lock:
-                    state["quota_error"] = qe
-                stop_event.set()
+                    if local_takeover_on_quota:
+                        # Put failed chunk back so Local can take it over instead of stopping!
+                        hard_q.appendleft(chunk)
+                        if escalated_buf:
+                            hard_q.append(list(escalated_buf))
+                            escalated_buf.clear()
+                        state["local_takeover"] = True
+                        api_quota_event.set()
+                        if on_status:
+                            on_status("⚠️ API chạm Quota giữa chừng — Local AI tự động gánh nốt phần còn lại!")
+                    else:
+                        state["quota_error"] = qe
+                        stop_event.set()
                 break
             except Exception as err:
                 with lock:
