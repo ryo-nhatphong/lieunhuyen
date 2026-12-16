@@ -2671,7 +2671,11 @@ function setupTopbarActions() {
     btn.textContent = "⏳ Đang dịch...";
     const selectedMode = el("translateModeSelect") ? el("translateModeSelect").value : "gemini";
     const startMsg =
-      selectedMode === "deepseek"
+      selectedMode === "hybrid"
+        ? "⚡ Đang dịch Hybrid Song Song 50/50 (Local + Gemini)..."
+        : selectedMode === "hybrid_deepseek"
+        ? "⚡🐋 Đang dịch Hybrid Song Song 50/50 (Local + DeepSeek)..."
+        : selectedMode === "deepseek"
         ? "🐋 Đang dịch phim bằng DeepSeek AI + Kho TM (Chuẩn Hán-Việt)..."
         : selectedMode === "local"
         ? "🖥️ Đang dịch phim bằng Local AI (Ollama 0đ)..."
@@ -3117,6 +3121,40 @@ function setupTopbarActions() {
   if (el("btnRenderFull")) el("btnRenderFull").addEventListener("click", openExportModal);
   if (el("btnCloseExportModal")) el("btnCloseExportModal").addEventListener("click", closeExportModal);
   if (el("btnCancelExportModal")) el("btnCancelExportModal").addEventListener("click", closeExportModal);
+
+  // DeepSeek peak-hour warning (07:30-23:30 VN = x2 token; 23:30-07:30 VN = off-peak 50% off)
+  const updateDeepSeekPeakWarning = () => {
+    const sel = el("translateModeSelect");
+    const box = el("deepseekPeakWarning");
+    if (!sel || !box) return;
+    const isDs = sel.value === "deepseek" || sel.value === "hybrid_deepseek";
+    if (!isDs) {
+      box.style.display = "none";
+      return;
+    }
+    const now = new Date();
+    const utcMins = now.getUTCHours() * 60 + now.getUTCMinutes();
+    const vnMins = (utcMins + 7 * 60) % (24 * 60);
+    const isPeak = vnMins >= 7 * 60 + 30 && vnMins < 23 * 60 + 30;
+    box.style.display = "block";
+    if (isPeak) {
+      box.style.background = "rgba(239, 68, 68, 0.14)";
+      box.style.borderColor = "rgba(239, 68, 68, 0.65)";
+      box.style.color = "#fca5a5";
+      box.textContent =
+        "⚠️ CẢNH BÁO GIỜ CAO ĐIỂM DEEPSEEK (07:30–23:30 giờ VN): Chi phí tính x2 token! Khuyên dùng Gemini API (ưu tiên #1) hoặc chờ giờ thấp điểm 23:30–07:30 VN.";
+    } else {
+      box.style.background = "rgba(245, 158, 11, 0.12)";
+      box.style.borderColor = "rgba(245, 158, 11, 0.50)";
+      box.style.color = "#fcd34d";
+      box.textContent =
+        "ℹ️ DeepSeek đang ở giờ thấp điểm (23:30–07:30 VN, giảm 50%). Lưu ý: khung 07:30–23:30 VN sẽ bị tính x2 token.";
+    }
+  };
+  if (el("translateModeSelect")) {
+    el("translateModeSelect").addEventListener("change", updateDeepSeekPeakWarning);
+    updateDeepSeekPeakWarning();
+  }
 
   // Unified Multi-Platform & Playlist Fast Downloader Modal bindings
   let probedEntries = [];

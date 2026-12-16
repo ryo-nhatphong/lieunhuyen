@@ -115,12 +115,15 @@
             </div>
           </div>
           <div class="compact-field" style="margin-top: 6px;">
-            <label>🧠 Chế độ dịch AI (Tự khớp Kho TM 0ms)</label>
-            <select id="translateModeSelect" title="Chọn nguồn dịch: Gemini, DeepSeek hoặc Local AI">
-              <option value="gemini" selected>✨ Gemini AI + Kho TM (Khuyên dùng)</option>
-              <option value="deepseek">🐋 DeepSeek AI + Kho TM (Chuyên Trung-Việt)</option>
+            <label>🧠 Chế độ dịch AI (Mặc định Full Gemini API)</label>
+            <select id="translateModeSelect" title="Ưu tiên Gemini API -> DeepSeek API -> Hybrid Song Song (tùy chọn)">
+              <option value="gemini" selected>✨ Gemini API — Mặc định (Ưu tiên #1)</option>
+              <option value="deepseek">🐋 DeepSeek API (Chuyên Trung-Việt)</option>
+              <option value="hybrid">⚡ Hybrid Song Song 50/50 (Local + Gemini — Tùy chọn)</option>
+              <option value="hybrid_deepseek">⚡🐋 Hybrid Song Song 50/50 (Local + DeepSeek — Tùy chọn)</option>
               <option value="local">🖥️ Local AI (Ollama 0đ — Offline)</option>
             </select>
+            <div id="deepseekPeakWarning" style="display:none; margin-top:5px; padding:6px 8px; border-radius:6px; font-size:11.5px; line-height:1.4; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.55); color:#fbbf24;"></div>
           </div>
 
           <!-- Row 2: Quick Unified Narrator Voice Strip (Single Narrator Mode) -->

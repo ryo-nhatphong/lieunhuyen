@@ -210,7 +210,7 @@ class TranslatePayload(BaseModel):
     genre: str = "tien_hiep"
     style_profile: str = ""
     condense_for_dubbing: bool = True
-    mode: str = "hybrid"
+    mode: str = "gemini"
     skip_translated: bool = False
     stop_on_quota_exhausted: bool = True
 
