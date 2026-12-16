@@ -1141,8 +1141,8 @@ Transcript:
         active_cloud_icon = "🐋 DeepSeek" if use_deepseek else "✨ Gemini"
         active_key_pool = ds_keys if use_deepseek else [k.strip() for k in (api_keys or []) if k and k.strip()]
         all_batches = [target_cues[s : s + batch_size] for s in range(0, len(target_cues), batch_size)]
-        # Parallel wave execution when >= 2 API keys are provided (up to 3 concurrent batches)
-        wave_size = min(3, len(active_key_pool)) if len(active_key_pool) >= 2 else 1
+        # Gemini always runs 5-thread parallel waves (capped by key count); DeepSeek stays strictly 1-thread
+        wave_size = 1 if use_deepseek else min(5, max(1, len(active_key_pool)))
 
         def _exec_single_batch(batch_items: List[Dict[str, Any]], slot_idx: int) -> Dict[int, str]:
             rot_keys = (
@@ -1266,6 +1266,7 @@ Transcript:
                 qt_engine=qt_engine,
                 seed_size=batch_size,
                 max_local_ratio=0.50,
+                api_workers=wave_size,
                 local_takeover_on_quota=True,
                 cancel_check=cancel_check,
                 on_status=lambda m: progress_callback(done_so_far, total_all, m) if progress_callback else None,
