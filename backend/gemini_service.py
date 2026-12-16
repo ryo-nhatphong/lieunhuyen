@@ -664,9 +664,16 @@ Transcript:
                     entry["pronouns"] = g["pronouns"]
                 glossary_clean.append(entry)
 
-        # TIER 2: Local AI (Ollama) fast pass with Contextual RAG Few-Shot & Meaning Guard
+        # TIER 2: Local-only mode runs sequential Local pass;
+        # Hybrid modes (hybrid / hybrid_deepseek) now use Parallel API-Seeded Smart Hybrid below!
         local_model_used = ""
-        if norm_mode in ("hybrid", "hybrid_deepseek", "local") and remaining_cues:
+        use_parallel_hybrid = (
+            norm_mode in ("hybrid", "hybrid_deepseek")
+            and remaining_cues
+            and local_llm_svc.is_available()
+            and ((norm_mode == "hybrid_deepseek" and bool(ds_keys)) or (norm_mode == "hybrid" and bool(api_keys)))
+        )
+        if (norm_mode == "local" or (norm_mode in ("hybrid", "hybrid_deepseek") and not use_parallel_hybrid)) and remaining_cues:
             if cancel_check and cancel_check():
                 if checkpoint_callback:
                     checkpoint_callback(cues)
@@ -893,6 +900,165 @@ Transcript:
         consecutive_errors = 0
         active_cloud_model = ds_model if use_deepseek else model
         active_cloud_icon = "🐋 DeepSeek" if use_deepseek else "✨ Gemini"
+
+        # --- v2.2 PARALLEL API-SEEDED SMART HYBRID (Local <=35% Easy || API >=65% Hard + Work-Stealing) ---
+        if use_parallel_hybrid and target_cues:
+            import threading
+            from backend.hybrid_router import run_parallel_hybrid
+
+            state_lock = threading.Lock()
+            local_model_used = local_llm_svc.select_best_model() or "ollama"
+
+            def _api_batch_runner(batch: List[Dict[str, Any]]) -> Tuple[int, List[Tuple[str, str]]]:
+                nonlocal gemini_hit_count, done_so_far
+                parsed_map = _translate_gemini_subbatch(batch)
+                retry_needed = [
+                    c for c in batch
+                    if int(c["index"]) not in parsed_map or _has_cjk(parsed_map.get(int(c["index"]), ""))
+                ]
+                if retry_needed:
+                    for m_start in range(0, len(retry_needed), 16):
+                        retry_sub = retry_needed[m_start : m_start + 16]
+                        retry_map = _translate_gemini_subbatch(retry_sub, strict_no_cjk=True)
+                        for r_idx, r_txt in retry_map.items():
+                            if r_txt and (not _has_cjk(r_txt) or r_idx not in parsed_map):
+                                parsed_map[r_idx] = r_txt
+
+                saved_in_batch: List[Dict[str, Any]] = []
+                clean_for_tm: List[Dict[str, Any]] = []
+                pairs: List[Tuple[str, str]] = []
+                with state_lock:
+                    for c in batch:
+                        idx = int(c["index"])
+                        if idx in parsed_map:
+                            val = parsed_map[idx]
+                            had_cjk = _has_cjk(val)
+                            if had_cjk:
+                                val = _scrub_leftover_cjk(val)
+                            c["translated_text"] = val
+                            saved_in_batch.append(c)
+                            pairs.append(((c.get("source_text") or "").strip(), val))
+                            if not had_cjk and val and not _has_cjk(val):
+                                clean_for_tm.append(c)
+                    gemini_hit_count += len(saved_in_batch)
+                    done_so_far = min(total_all, done_so_far + len(saved_in_batch))
+                    if clean_for_tm:
+                        knowledge_tm.save_batch(
+                            clean_for_tm,
+                            style_profile=style_profile,
+                            source_engine=f"deepseek:{self.last_used_model}" if use_deepseek else f"gemini:{self.last_used_model}",
+                            quality_score=0.95,
+                        )
+                    if progress_callback:
+                        progress_callback(
+                            done_so_far, total_all,
+                            f"⚡ Hybrid song song ({active_cloud_icon}: {gemini_hit_count} · Local: {local_hit_count} / {total_all})",
+                        )
+                    if checkpoint_callback:
+                        checkpoint_callback(cues)
+                return len(saved_in_batch), pairs
+
+            def _local_chunk_runner(chunk: List[Dict[str, Any]], seed_pairs: List[Tuple[str, str]]) -> Dict[int, str]:
+                return local_llm_svc.translate_chunk_json(
+                    chunk=chunk,
+                    all_cues=cues,
+                    seed_examples=seed_pairs,
+                    style_profile=style_profile,
+                    glossary=glossary_clean,
+                    auto_context_block=auto_context_block,
+                    model=local_model_used,
+                )
+
+            def _on_local_ok(accepted_map: Dict[int, str], chunk: List[Dict[str, Any]]) -> None:
+                nonlocal local_hit_count, done_so_far
+                saved_here: List[Dict[str, Any]] = []
+                with state_lock:
+                    for c in chunk:
+                        cid = int(c["index"])
+                        if cid in accepted_map:
+                            c["translated_text"] = accepted_map[cid]
+                            saved_here.append(c)
+                    if saved_here:
+                        local_hit_count += len(saved_here)
+                        done_so_far = min(total_all, done_so_far + len(saved_here))
+                        knowledge_tm.save_batch(
+                            saved_here,
+                            style_profile=style_profile,
+                            source_engine=f"local:{local_model_used}",
+                            quality_score=0.85,
+                        )
+                        if progress_callback:
+                            progress_callback(
+                                done_so_far, total_all,
+                                f"⚡ Hybrid song song ({active_cloud_icon}: {gemini_hit_count} · Local: {local_hit_count} / {total_all})",
+                            )
+                        if checkpoint_callback:
+                            checkpoint_callback(cues)
+
+            hyb = run_parallel_hybrid(
+                remaining_cues=target_cues,
+                all_cues=cues,
+                api_translate_batch_fn=_api_batch_runner,
+                local_translate_chunk_fn=_local_chunk_runner,
+                on_local_accepted_fn=_on_local_ok,
+                glossary=glossary_clean,
+                style_profile=style_profile,
+                qt_engine=qt_engine,
+                seed_size=batch_size,
+                max_local_ratio=0.35,
+                cancel_check=cancel_check,
+                on_status=lambda m: progress_callback(done_so_far, total_all, m) if progress_callback else None,
+                quota_error_cls=QuotaExhaustedError,
+            )
+            if hyb.get("quota_error") is not None:
+                q_err = hyb["quota_error"]
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "engine": f"Tạm dừng Hybrid do chạm Quota ({done_so_far}/{total_all} câu)",
+                    "quota_paused": True,
+                    "quota_reset_seconds": q_err.reset_seconds,
+                    "quota_is_daily": q_err.is_daily,
+                    "quota_message": str(q_err),
+                    "completed_cues": done_so_far,
+                    "total_cues": total_all,
+                    "failed_batches": failed_batches,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+            if hyb.get("fatal_error") is not None:
+                raise hyb["fatal_error"]
+            if cancel_check and cancel_check():
+                if checkpoint_callback:
+                    checkpoint_callback(cues)
+                return {
+                    "cues": cues,
+                    "glossary": glossary,
+                    "engine": "Đã tạm dừng theo yêu cầu",
+                    "cancelled": True,
+                    "failed_batches": failed_batches,
+                    "style_profile": style_profile,
+                    "auto_context_bible": auto_bible,
+                }
+            esc = int(hyb.get("escalated", 0))
+            engine_label = (
+                f"Hybrid Song Song v2.2 (TM {tm_hit_count} · Local {local_hit_count} [{local_model_used}] · "
+                f"{'DeepSeek' if use_deepseek else 'Gemini'} {gemini_hit_count} · Đẩy lên API: {esc})"
+            )
+            return {
+                "cues": cues,
+                "glossary": glossary,
+                "auto_learned_count": local_hit_count + gemini_hit_count,
+                "han_viet_fixes_count": 0,
+                "failed_batches": failed_batches,
+                "engine": engine_label,
+                "quota_paused": False,
+                "style_profile": style_profile,
+                "auto_context_bible": auto_bible,
+            }
+
         for b_idx, start_i in enumerate(range(0, len(target_cues), batch_size)):
             if cancel_check and cancel_check():
                 if checkpoint_callback:

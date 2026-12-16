@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 DEFAULT_OLLAMA_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
 PREFERRED_MODELS = [
+    "qwen3.5:9b",         # Fast Chinese->Vietnamese parallel Hybrid (~6.6 GB VRAM, ~2.2s/10 cues)
     "qwen3:14b",          # Best Chinese->Vietnamese movie prose (~9.3 GB VRAM < 10.5 GB, think=false)
     "qwen2.5:14b",        # General Chinese->Vietnamese prose (~9.0 GB VRAM < 10.5 GB)
     "qwen2.5-coder:14b",  # Fallback 14B (~9.0 GB VRAM)
@@ -381,6 +382,133 @@ class LocalLLMService:
                 )
 
         return resolved_all, escalated_all, chosen_model
+
+
+    def translate_chunk_json(
+        self,
+        chunk: List[Dict[str, Any]],
+        all_cues: List[Dict[str, Any]],
+        seed_examples: List[Tuple[str, str]],
+        style_profile: str = "",
+        glossary: Optional[List[Dict[str, str]]] = None,
+        auto_context_block: str = "",
+        model: Optional[str] = None,
+        timeout: float = 90.0,
+    ) -> Dict[int, str]:
+        """
+        Fast JSON-locked translation for one Easy chunk in Parallel Smart Hybrid mode.
+        Keeps total prompt < 2.5 KB: API-seeded live style anchor + per-batch glossary +
+        3-line previous context + 2-line lookahead + automatic [CHUYỂN CẢNH] markers.
+        """
+        chosen_model = model or self.select_best_model()
+        if not chosen_model or not chunk:
+            return {}
+
+        pos_by_idx = {int(c.get("index", i)): i for i, c in enumerate(all_cues)}
+        first_pos = pos_by_idx.get(int(chunk[0].get("index", 0)), 0)
+        last_pos = pos_by_idx.get(int(chunk[-1].get("index", 0)), first_pos)
+
+        # Previous 3 cues (prefer already-translated pairs)
+        prev_lines: List[str] = []
+        for pc in all_cues[max(0, first_pos - 3) : first_pos]:
+            ps = (pc.get("source_text") or "").strip()
+            pv = (pc.get("translated_text") or "").strip()
+            if ps and pv:
+                prev_lines.append(f"- {ps} => {pv}")
+            elif ps:
+                prev_lines.append(f"- {ps}")
+
+        # 2-line lookahead
+        next_lines = [
+            (nc.get("source_text") or "").strip()
+            for nc in all_cues[last_pos + 1 : last_pos + 3]
+            if (nc.get("source_text") or "").strip()
+        ]
+
+        # Per-batch filtered glossary (only terms appearing in this chunk)
+        joined_zh = " ".join((c.get("source_text") or "") for c in chunk)
+        active_gloss = [
+            f"{g['zh']} = {g['vi']}"
+            for g in (glossary or [])
+            if g.get("zh") and g.get("vi") and g["zh"] in joined_zh
+        ][:15]
+
+        # Build JSON input map keyed by real cue index, annotating scene shifts (>2.5s gap)
+        inp_map: Dict[str, str] = {}
+        for i, c in enumerate(chunk):
+            cid = str(int(c["index"]))
+            txt = (c.get("source_text") or "").strip()
+            if i > 0:
+                gap = int(c.get("start_ms", 0)) - int(chunk[i - 1].get("end_ms", 0))
+                if gap >= 2500:
+                    txt = f"[CHUYỂN CẢNH] {txt}"
+            inp_map[cid] = txt
+
+        is_ancient = any(
+            k in (style_profile or "").lower()
+            for k in ("co_trang", "tien_hiep", "huyen_huyen", "mat_the_quy_di")
+        )
+        tone_rule = (
+            "Thể loại cổ trang/tiên hiệp: dùng Hán Việt tự nhiên (Sơ kỳ/Viên mãn, kiến hôi, dập đầu, Đa tạ), "
+            "xưng hô ta/bản tọa/ngươi/tiền bối/hắn/nàng, KHÔNG dùng tôi/bạn/anh ấy/cô ấy."
+            if is_ancient
+            else "Dịch tiếng Việt tự nhiên, gọn gàng, đúng giọng hội thoại của bộ phim."
+        )
+        sys_parts = [
+            "Bạn là biên dịch phụ đề phim Trung-Việt chuyên nghiệp.",
+            auto_context_block.strip()[:600] if auto_context_block else tone_rule,
+            tone_rule,
+        ]
+        if active_gloss:
+            sys_parts.append("Glossary bắt buộc trong đoạn này: " + " | ".join(active_gloss))
+        if seed_examples:
+            ex_obj = {
+                "input": {str(i + 1): z for i, (z, _) in enumerate(seed_examples[:4])},
+                "output": {str(i + 1): v for i, (_, v) in enumerate(seed_examples[:4])},
+            }
+            sys_parts.append("Mẫu văn phong chuẩn của chính bộ phim này (JSON): " + json.dumps(ex_obj, ensure_ascii=False))
+        sys_parts.append(
+            f"YÊU CẦU: Trả về DUY NHẤT 1 JSON object có đúng {len(inp_map)} khóa như đầu vào. "
+            "Mỗi giá trị CHỈ chứa bản dịch tiếng Việt thuần (bỏ thẻ [CHUYỂN CẢNH]), "
+            "KHÔNG sót chữ Hán, KHÔNG gộp dòng, KHÔNG bỏ trống."
+        )
+
+        usr_parts: List[str] = []
+        if prev_lines:
+            usr_parts.append("3 câu liền trước (chỉ đọc để nối mạch):\n" + "\n".join(prev_lines))
+        if next_lines:
+            usr_parts.append("2 câu kế tiếp (chỉ đọc để nối câu lửng): " + " | ".join(next_lines))
+        usr_parts.append("Dịch JSON sau:\n" + json.dumps(inp_map, ensure_ascii=False))
+
+        payload = {
+            "model": chosen_model,
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {"temperature": 0.15, "num_ctx": 4096},
+            "messages": [
+                {"role": "system", "content": "\n".join(sys_parts)},
+                {"role": "user", "content": "\n\n".join(usr_parts)},
+            ],
+        }
+        req = urllib.request.Request(
+            f"{self.base_url}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw = (data.get("message", {}).get("content") or "").strip()
+        parsed = json.loads(raw) if raw else {}
+        out: Dict[int, str] = {}
+        if isinstance(parsed, dict):
+            for cid_str in inp_map:
+                val = str(parsed.get(cid_str, "") or "").replace("[CHUYỂN CẢNH]", "").strip()
+                if val:
+                    out[int(cid_str)] = val
+        return out
 
 
 local_llm_svc = LocalLLMService()
