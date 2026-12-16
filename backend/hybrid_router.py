@@ -345,9 +345,11 @@ def run_parallel_hybrid(
     api_batch_cap = max(seed_size, 36)
     stop_event = threading.Event()
     local_done_event = threading.Event()
+    api_done_event = threading.Event()
     api_quota_event = threading.Event()
     if api_quota_hit:
         api_quota_event.set()
+        api_done_event.set()
 
     state: Dict[str, Any] = {
         "api_done": api_done,
@@ -378,6 +380,13 @@ def run_parallel_hybrid(
                     else:
                         chunk = None
                 if chunk is None:
+                    # Wait briefly if API is still running (in case API hits quota later and needs Local takeover!)
+                    if local_takeover_on_quota and not api_done_event.is_set():
+                        api_done_event.wait(timeout=0.25)
+                        continue
+                    with lock:
+                        if api_quota_event.is_set() and (hard_q or easy_q):
+                            continue
                     break
                 try:
                     raw_map = local_translate_chunk_fn(chunk, live_seed_anchor)
@@ -414,53 +423,56 @@ def run_parallel_hybrid(
             local_done_event.set()
 
     def _api_worker() -> None:
-        if api_quota_event.is_set():
-            return
-        while not _is_cancelled():
-            chunk = None
-            with lock:
-                if hard_q:
-                    chunk = hard_q.popleft()
-                elif easy_q:
-                    # Work-stealing: merge multiple small Easy chunks up to api_batch_cap (36) into 1 API call!
-                    chunk = []
-                    while easy_q and len(chunk) + len(easy_q[-1]) <= api_batch_cap:
-                        chunk.extend(easy_q.pop())
-                    if not chunk and easy_q:
-                        chunk = easy_q.pop()
-            if chunk is None:
-                if local_done_event.is_set():
-                    with lock:
-                        if not hard_q and not easy_q:
-                            break
-                else:
-                    local_done_event.wait(timeout=0.25)
-                continue
-            try:
-                cnt, _ = api_translate_batch_fn(chunk)
+        try:
+            if api_quota_event.is_set():
+                return
+            while not _is_cancelled():
+                chunk = None
                 with lock:
-                    state["api_done"] += cnt
-            except quota_error_cls as qe:
-                with lock:
-                    if local_takeover_on_quota:
-                        # Put failed chunk back so Local can take it over instead of stopping!
-                        hard_q.appendleft(chunk)
-                        if escalated_buf:
-                            hard_q.append(list(escalated_buf))
-                            escalated_buf.clear()
-                        state["local_takeover"] = True
-                        api_quota_event.set()
-                        if on_status:
-                            on_status("⚠️ API chạm Quota giữa chừng — Local AI tự động gánh nốt phần còn lại!")
+                    if hard_q:
+                        chunk = hard_q.popleft()
+                    elif easy_q:
+                        # Work-stealing: merge multiple small Easy chunks up to api_batch_cap (36) into 1 API call!
+                        chunk = []
+                        while easy_q and len(chunk) + len(easy_q[-1]) <= api_batch_cap:
+                            chunk.extend(easy_q.pop())
+                        if not chunk and easy_q:
+                            chunk = easy_q.pop()
+                if chunk is None:
+                    if local_done_event.is_set() or (not easy_q and not hard_q and not escalated_buf):
+                        with lock:
+                            if not hard_q and not easy_q and not escalated_buf:
+                                break
                     else:
-                        state["quota_error"] = qe
-                        stop_event.set()
-                break
-            except Exception as err:
-                with lock:
-                    state["fatal_error"] = err
-                stop_event.set()
-                break
+                        local_done_event.wait(timeout=0.25)
+                    continue
+                try:
+                    cnt, _ = api_translate_batch_fn(chunk)
+                    with lock:
+                        state["api_done"] += cnt
+                except quota_error_cls as qe:
+                    with lock:
+                        if local_takeover_on_quota:
+                            # Put failed chunk back so Local can take it over instead of stopping!
+                            hard_q.appendleft(chunk)
+                            if escalated_buf:
+                                hard_q.append(list(escalated_buf))
+                                escalated_buf.clear()
+                            state["local_takeover"] = True
+                            api_quota_event.set()
+                            if on_status:
+                                on_status("⚠️ API chạm Quota giữa chừng — Local AI tự động gánh nốt phần còn lại!")
+                        else:
+                            state["quota_error"] = qe
+                            stop_event.set()
+                    break
+                except Exception as err:
+                    with lock:
+                        state["fatal_error"] = err
+                    stop_event.set()
+                    break
+        finally:
+            api_done_event.set()
 
     t_local = threading.Thread(target=_local_worker, name="hybrid-local", daemon=True)
     t_api = threading.Thread(target=_api_worker, name="hybrid-api", daemon=True)
