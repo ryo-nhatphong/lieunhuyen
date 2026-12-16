@@ -23,8 +23,8 @@ _CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
 _MODERN_PRONOUN_RE = re.compile(
     r"\b(tôi|bạn|anh ấy|cô ấy|anh ta|cô ta|chúng tôi)\b", re.IGNORECASE
 )
-# Common ASR homophone / noisy patterns in cultivation/ancient dramas that API handles better
-_ASR_NOISE_HINTS = ("在网上", "咸鱼", "许愿", "笑看", "仙村")
+# Common ASR homophone / noisy patterns or heavy slang that API handles better
+_ASR_NOISE_HINTS = ("在网上", "咸鱼", "许愿", "笑看", "仙村", "时精", "我去", "卧槽", "我靠")
 
 
 def _score_cue_easiness(

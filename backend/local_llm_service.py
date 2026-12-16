@@ -425,13 +425,32 @@ class LocalLLMService:
             if (nc.get("source_text") or "").strip()
         ]
 
-        # Per-batch filtered glossary (only terms appearing in this chunk)
+        # Per-batch filtered glossary (series glossary + dynamic VietPhrase/Names terms from qt_engine)
         joined_zh = " ".join((c.get("source_text") or "") for c in chunk)
-        active_gloss = [
-            f"{g['zh']} = {g['vi']}"
-            for g in (glossary or [])
-            if g.get("zh") and g.get("vi") and g["zh"] in joined_zh
-        ][:15]
+        seen_zh = set()
+        active_gloss: List[str] = []
+        for g in (glossary or []):
+            zh_k = (g.get("zh") or "").strip()
+            vi_v = (g.get("vi") or "").strip()
+            if zh_k and vi_v and zh_k in joined_zh and zh_k not in seen_zh:
+                seen_zh.add(zh_k)
+                active_gloss.append(f"{zh_k} = {vi_v}")
+        # Dynamic VietPhrase.txt / Names.txt lookup (~2ms in RAM, adds 0 GB to prompt!)
+        try:
+            from backend.qt_dictionary import qt_engine
+            if getattr(qt_engine, "loaded", False):
+                qt_terms = qt_engine.extract_names_and_terms_from_cues(chunk, max_terms=10)
+                for qt_item in (qt_terms or []):
+                    zh_k = (qt_item.get("zh_name") or qt_item.get("zh") or "").strip()
+                    vi_v = (qt_item.get("vi_name") or qt_item.get("vi") or "").strip()
+                    if 2 <= len(zh_k) <= 6 and vi_v and zh_k in joined_zh and zh_k not in seen_zh:
+                        seen_zh.add(zh_k)
+                        active_gloss.append(f"{zh_k} = {vi_v}")
+                        if len(active_gloss) >= 18:
+                            break
+        except Exception:
+            pass
+        active_gloss = active_gloss[:18]
 
         # Build JSON input map keyed by real cue index, annotating scene shifts (>2.5s gap)
         inp_map: Dict[str, str] = {}
@@ -452,7 +471,9 @@ class LocalLLMService:
             "Thể loại cổ trang/tiên hiệp: dùng Hán Việt tự nhiên (Sơ kỳ/Viên mãn, kiến hôi, dập đầu, Đa tạ), "
             "xưng hô ta/bản tọa/ngươi/tiền bối/hắn/nàng, KHÔNG dùng tôi/bạn/anh ấy/cô ấy."
             if is_ancient
-            else "Dịch tiếng Việt tự nhiên, gọn gàng, đúng giọng hội thoại của bộ phim."
+            else "Dịch tiếng Việt tự nhiên, gọn gàng, đúng giọng hội thoại hiện đại của bộ phim. "
+                 "Khẩu ngữ hay gặp: 我去/我靠/卧槽 = Vãi thật/Trời đất | 好家伙 = Trời ạ/Ghê thật | "
+                 "咸鱼 = cá ươn/lười biếng | 白手起家 = tay trắng dựng nghiệp | 半斤八两 = kẻ tám lạng người nửa cân."
         )
         sys_parts = [
             "Bạn là biên dịch phụ đề phim Trung-Việt chuyên nghiệp.",
@@ -480,34 +501,58 @@ class LocalLLMService:
             usr_parts.append("2 câu kế tiếp (chỉ đọc để nối câu lửng): " + " | ".join(next_lines))
         usr_parts.append("Dịch JSON sau:\n" + json.dumps(inp_map, ensure_ascii=False))
 
-        payload = {
-            "model": chosen_model,
-            "stream": False,
-            "think": False,
-            "format": "json",
-            "options": {"temperature": 0.15, "num_ctx": 4096},
-            "messages": [
-                {"role": "system", "content": "\n".join(sys_parts)},
-                {"role": "user", "content": "\n\n".join(usr_parts)},
-            ],
-        }
-        req = urllib.request.Request(
-            f"{self.base_url}/api/chat",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        raw = (data.get("message", {}).get("content") or "").strip()
-        parsed = json.loads(raw) if raw else {}
+        def _call_once(sys_text: str, usr_text: str) -> Dict[str, Any]:
+            payload = {
+                "model": chosen_model,
+                "stream": False,
+                "think": False,
+                "format": "json",
+                "options": {"temperature": 0.15, "num_ctx": 4096},
+                "messages": [
+                    {"role": "system", "content": sys_text},
+                    {"role": "user", "content": usr_text},
+                ],
+            }
+            req = urllib.request.Request(
+                f"{self.base_url}/api/chat",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw = (data.get("message", {}).get("content") or "").strip()
+            parsed_obj = json.loads(raw) if raw else {}
+            return parsed_obj if isinstance(parsed_obj, dict) else {}
+
+        sys_str = "\n".join(sys_parts)
+        parsed = _call_once(sys_str, "\n\n".join(usr_parts))
         out: Dict[int, str] = {}
-        if isinstance(parsed, dict):
-            for cid_str in inp_map:
-                val = str(parsed.get(cid_str, "") or "").replace("[CHUYỂN CẢNH]", "").strip()
-                if val:
-                    out[int(cid_str)] = val
+        for cid_str in inp_map:
+            val = str(parsed.get(cid_str, "") or "").replace("[CHUYỂN CẢNH]", "").strip()
+            if val:
+                out[int(cid_str)] = val
+
+        # Fast 1-shot micro-retry if only 1-3 cues in the chunk missed or leaked CJK (<0.5s)
+        bad_cids = [
+            cid_str for cid_str in inp_map
+            if int(cid_str) not in out or contains_cjk(out[int(cid_str)])
+        ]
+        if 0 < len(bad_cids) <= 3:
+            retry_map = {k: inp_map[k].replace("[CHUYỂN CẢNH] ", "") for k in bad_cids}
+            try:
+                fixed = _call_once(
+                    sys_str + "\nCẢNH BÁO: Tuyệt đối KHÔNG để sót bất kỳ chữ Hán nào!",
+                    "Dịch lại chính xác các câu sau sang tiếng Việt thuần (JSON):\n"
+                    + json.dumps(retry_map, ensure_ascii=False),
+                )
+                for k in bad_cids:
+                    v = str(fixed.get(k, "") or "").replace("[CHUYỂN CẢNH]", "").strip()
+                    if v and not contains_cjk(v):
+                        out[int(k)] = v
+            except Exception:
+                pass
         return out
 
 
