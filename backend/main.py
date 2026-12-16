@@ -633,7 +633,8 @@ def review_names(project_id: str, zh: str = ''):
             missing, _ = film_names.pending(cue, rules)
             if missing:
                 affected.append(dict(project_id=proj['id'], title=proj.get('name'), cue_id=cue['id'],
-                                     index=cue['index'], source=cue.get('source_text') or '',
+                                     index=cue['index'], start_ms=cue.get('start_ms'), end_ms=cue.get('end_ms'),
+                                     source=cue.get('source_text') or '',
                                      text=cue.get('translated_text') or '', expected=[r['vi'] for r in missing]))
         unreadable_projects += int(malformed_cue)
     history = knowledge_tm.historical_names(zh) if re.fullmatch(r'[\u3400-\u9fff]{2,16}', zh) else []
