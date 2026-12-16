@@ -981,12 +981,7 @@ Transcript:
                     if saved_here:
                         local_hit_count += len(saved_here)
                         done_so_far = min(total_all, done_so_far + len(saved_here))
-                        knowledge_tm.save_batch(
-                            saved_here,
-                            style_profile=style_profile,
-                            source_engine=f"local:{local_model_used}",
-                            quality_score=0.85,
-                        )
+                        # Keep main translation_memory.db strictly clean (DeepSeek & Gemini only, no Local drafts)
                         if progress_callback:
                             progress_callback(
                                 done_so_far, total_all,
