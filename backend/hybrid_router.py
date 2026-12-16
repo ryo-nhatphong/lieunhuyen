@@ -25,6 +25,47 @@ _MODERN_PRONOUN_RE = re.compile(
 )
 # Common ASR homophone / noisy patterns or heavy slang that API handles better
 _ASR_NOISE_HINTS = ("在网上", "咸鱼", "许愿", "笑看", "仙村", "时精", "我去", "卧槽", "我靠")
+# Honorifics/titles verified from translation_memory.db (safe for Local, NOT unknown character names)
+_KNOWN_HONORIFICS = {
+    "陛下", "殿下", "前辈", "晚辈", "老祖", "本座", "本尊", "师尊", "师父",
+    "师兄", "师姐", "师弟", "师妹", "宗主", "长老", "阁主", "家主", "圣女",
+    "圣子", "道友", "公子", "姑娘", "小姐", "少爷", "大人", "领主", "主公",
+    "属下", "在下", "阁下", "兄弟", "老板", "队长", "教授", "博士",
+}
+
+
+def _has_unknown_character_name(
+    src: str,
+    glossary_zh: Set[str],
+    qt_engine: Any = None,
+) -> bool:
+    """Detect probable new/unconfirmed character names so they route safely to Cloud API."""
+    if not src or len(src) < 2:
+        return False
+    # 1. Check qt_engine known proper-name dictionaries (Names.txt / Names2.txt)
+    if qt_engine is not None and getattr(qt_engine, "loaded", False):
+        names_dict = getattr(qt_engine, "names", None) or {}
+        names2_dict = getattr(qt_engine, "names2", None) or {}
+        for L in (4, 3, 2):
+            for i in range(0, len(src) - L + 1):
+                sub = src[i : i + L]
+                if sub in glossary_zh or sub in _KNOWN_HONORIFICS:
+                    continue
+                if sub in names_dict or sub in names2_dict:
+                    return True
+    # 2. Check compound Chinese surnames (e.g. 慕容, 上官, 欧阳...) followed by 1-2 CJK chars
+    try:
+        from backend.qt_dictionary import COMPOUND_ZH_SURNAMES
+        for sur in COMPOUND_ZH_SURNAMES:
+            pos = src.find(sur)
+            if pos >= 0 and pos + len(sur) < len(src):
+                cand3 = src[pos : pos + len(sur) + 1]
+                cand4 = src[pos : pos + len(sur) + 2]
+                if cand3 not in glossary_zh and cand4 not in glossary_zh:
+                    return True
+    except Exception:
+        pass
+    return False
 
 
 def _score_cue_easiness(
@@ -62,10 +103,10 @@ def _score_cue_easiness(
             score -= 0.50
             break
 
-    # 4. Unfamiliar proper nouns / heavy terminology check via qt_engine
-    if qt_engine is not None and hasattr(qt_engine, "lookup_phrase"):
-        # Quick heuristic: if cue has many rare chars not in glossary, slight penalty
-        pass
+    # 4. New / unconfirmed character name -> route safely to Cloud API!
+    if _has_unknown_character_name(src, glossary_zh, qt_engine=qt_engine):
+        score -= 0.55
+
     # Tight rapid-fire banter (both prev and next < 120ms away) -> slightly harder
     if prev_cue is not None and next_cue is not None:
         g1 = int(cue.get("start_ms", 0)) - int(prev_cue.get("end_ms", 0))

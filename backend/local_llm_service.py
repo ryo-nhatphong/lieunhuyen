@@ -425,7 +425,21 @@ class LocalLLMService:
             if (nc.get("source_text") or "").strip()
         ]
 
-        # Per-batch filtered glossary (series glossary + dynamic VietPhrase/Names terms from qt_engine)
+        # Per-batch filtered glossary:
+        # 1) Confirmed series glossary
+        # 2) Verified honorifics/titles (danh xưng) mined from translation_memory.db
+        # 3) Dynamic VietPhrase.txt / Names.txt terms (~2ms in RAM)
+        _TM_HONORIFICS = (
+            ("陛下", "Bệ hạ"), ("殿下", "Điện hạ"), ("前辈", "tiền bối"), ("晚辈", "vãn bối"),
+            ("老祖", "Lão tổ"), ("本座", "bản tọa"), ("本尊", "bản tôn"), ("师尊", "Sư tôn"),
+            ("师父", "sư phụ"), ("师兄", "sư huynh"), ("师姐", "sư tỷ"), ("师弟", "sư đệ"),
+            ("师妹", "sư muội"), ("宗主", "Tông chủ"), ("长老", "Trưởng lão"), ("阁主", "Các chủ"),
+            ("家主", "Gia chủ"), ("圣女", "Thánh nữ"), ("圣子", "Thánh tử"), ("道友", "đạo hữu"),
+            ("公子", "công tử"), ("姑娘", "cô nương"), ("小姐", "tiểu thư"), ("少爷", "thiếu gia"),
+            ("大人", "đại nhân"), ("领主", "Lãnh chúa"), ("主公", "chủ công"), ("属下", "thuộc hạ"),
+            ("在下", "tại hạ"), ("阁下", "các hạ"), ("兄弟", "huynh đệ"), ("老板", "ông chủ"),
+            ("队长", "đội trưởng"), ("教授", "giáo sư"), ("博士", "tiến sĩ"),
+        )
         joined_zh = " ".join((c.get("source_text") or "") for c in chunk)
         seen_zh = set()
         active_gloss: List[str] = []
@@ -433,6 +447,10 @@ class LocalLLMService:
             zh_k = (g.get("zh") or "").strip()
             vi_v = (g.get("vi") or "").strip()
             if zh_k and vi_v and zh_k in joined_zh and zh_k not in seen_zh:
+                seen_zh.add(zh_k)
+                active_gloss.append(f"{zh_k} = {vi_v}")
+        for zh_k, vi_v in _TM_HONORIFICS:
+            if zh_k in joined_zh and zh_k not in seen_zh:
                 seen_zh.add(zh_k)
                 active_gloss.append(f"{zh_k} = {vi_v}")
         # Dynamic VietPhrase.txt / Names.txt lookup (~2ms in RAM, adds 0 GB to prompt!)
