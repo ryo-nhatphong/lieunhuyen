@@ -188,9 +188,12 @@
               <div class="compact-field">
                 <label for="translateModeSelect" data-i18n="st.transSource">Engine</label>
                 <select id="translateModeSelect">
-                  <option value="gemini" selected>Gemini + TM</option>
-                  <option value="deepseek">DeepSeek + TM</option>
+                  <option value="gemini" selected>✨ Gemini API — Mặc định (Ưu tiên #1)</option>
+                  <option value="deepseek">🐋 DeepSeek API (Chuyên Trung-Việt)</option>
+                  <option value="hybrid">⚡ Hybrid Song Song 50/50 (Local + Gemini — Tùy chọn)</option>
+                  <option value="hybrid_deepseek">⚡🐋 Hybrid Song Song 50/50 (Local + DeepSeek — Tùy chọn)</option>
                 </select>
+                <div id="deepseekPeakWarning" style="display:none; margin-top:5px; padding:6px 8px; border-radius:6px; font-size:11.5px; line-height:1.4; background:rgba(245,158,11,0.14); border:1px solid rgba(245,158,11,0.55); color:#fbbf24;"></div>
               </div>
               <details class="film-name-details" id="tmContextPanel">
                 <summary data-i18n="tm.title">Watch &amp; Learn: genre and scene</summary>

@@ -602,8 +602,34 @@ window.cinePrepareClose = async () => {
 // ---------------------------------------------------------------------------
 function updateTranslationModelField() {
   const mode = el("translateModeSelect").value;
-  el("geminiModelField").style.display = mode === "gemini" ? "" : "none";
-  el("deepseekModelField").style.display = mode === "deepseek" ? "" : "none";
+  const isGemini = mode === "gemini" || mode === "hybrid";
+  const isDeepSeek = mode === "deepseek" || mode === "hybrid_deepseek";
+  el("geminiModelField").style.display = isGemini ? "" : "none";
+  el("deepseekModelField").style.display = isDeepSeek ? "" : "none";
+  const box = el("deepseekPeakWarning");
+  if (!box) return;
+  if (!isDeepSeek) {
+    box.style.display = "none";
+    return;
+  }
+  const now = new Date();
+  const utcMins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const vnMins = (utcMins + 7 * 60) % (24 * 60);
+  const isPeak = vnMins >= 7 * 60 + 30 && vnMins < 23 * 60 + 30;
+  box.style.display = "block";
+  if (isPeak) {
+    box.style.background = "rgba(239, 68, 68, 0.14)";
+    box.style.borderColor = "rgba(239, 68, 68, 0.65)";
+    box.style.color = "#fca5a5";
+    box.textContent =
+      "⚠️ CẢNH BÁO GIỜ CAO ĐIỂM DEEPSEEK (07:30–23:30 giờ VN): Chi phí tính x2 token! Khuyên dùng Gemini API (ưu tiên #1) hoặc chờ giờ thấp điểm 23:30–07:30 VN.";
+  } else {
+    box.style.background = "rgba(245, 158, 11, 0.12)";
+    box.style.borderColor = "rgba(245, 158, 11, 0.50)";
+    box.style.color = "#fcd34d";
+    box.textContent =
+      "ℹ️ DeepSeek đang ở giờ thấp điểm (23:30–07:30 VN, giảm 50%). Lưu ý: khung 07:30–23:30 VN sẽ bị tính x2 token.";
+  }
 }
 
 const TM_GENRES = [
