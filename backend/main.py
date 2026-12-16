@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from backend.bilibili_service import bili_svc
 from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
-from backend.config import BASE_DIR, DATA_DIR, PROJECTS_DIR
+from backend.config import BASE_DIR, DATA_DIR, EXPORT_DIR, PROJECTS_DIR
 from backend import tab_context, cancellation, film_names, workspace_store
 from backend.capcut_service import generate_tts_cancellable
 PROJECTS_DIR = tab_context.ProjectRoots(PROJECTS_DIR)
@@ -292,6 +292,37 @@ class RenderPayload(BaseModel):
     fast_softsub: bool = False
     quality_mode: str = "original_crf16"  # "original_crf16" or "original_stream_copy"
     custom_output_path: Optional[str] = None
+
+
+# Exported videos live OUTSIDE working copies (temp), each in its own
+# "YYYYMMDD_HHMMSS_<name>" folder, so temp can be cleaned safely.
+EXPORT_ROOT = EXPORT_DIR
+_VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".avi")
+
+
+def _safe_export_name(name: str) -> str:
+    import re as _re
+    cleaned = _re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name or "")).strip(" .")
+    return (cleaned or "cineweave_video")[:80]
+
+
+def _dated_export_target(proj: Dict[str, Any], custom_output_path: Optional[str], stamp: int) -> Path:
+    """<base>/<YYYYMMDD_HHMMSS>_<name>/<name>.mp4 — base = chosen folder (or chosen file's folder) or EXPORT_ROOT."""
+    raw = (custom_output_path or "").strip()
+    name = _safe_export_name(proj.get("name") or proj.get("id"))
+    base = EXPORT_ROOT
+    if raw:
+        chosen = Path(raw)
+        if chosen.suffix.lower() in _VIDEO_EXTS:
+            base, name = chosen.parent, _safe_export_name(chosen.stem)
+        else:
+            base = chosen
+    folder = base / f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(stamp))}_{name}"
+    n = 2
+    while folder.exists():
+        folder = folder.with_name(f"{time.strftime('%Y%m%d_%H%M%S', time.localtime(stamp))}_{name}_{n}")
+        n += 1
+    return folder / f"{name}.mp4"
 
 
 class SaveDialogPayload(BaseModel):
@@ -2316,6 +2347,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
 
     export_rel = f"exports/cineweave_{project_id}_{suffix}_{stamp}.mp4"
     out_mp4 = proj_dir / export_rel
+    dated_target = None if payload.preview_seconds else _dated_export_target(proj, payload.custom_output_path, stamp)
 
     _start_job(project_id, "render", f"🚀 {kind_label}...", 100)
     try:
@@ -2328,7 +2360,7 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             end_sec=payload.end_sec,
             fast_softsub=payload.fast_softsub,
             quality_mode=payload.quality_mode,
-            custom_output_path=payload.custom_output_path,
+            custom_output_path=None if payload.preview_seconds else str(dated_target),
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
         )
