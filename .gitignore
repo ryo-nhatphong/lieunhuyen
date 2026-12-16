@@ -29,6 +29,7 @@ wheels/
 # Cache, logs and exports
 cache/
 exports/
+temp/
 *.log
 data/settings.json
 data/cookies/
