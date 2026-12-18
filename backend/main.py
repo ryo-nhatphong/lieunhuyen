@@ -2677,56 +2677,213 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     done_count = 0
     try:
         if tasks:
-            with TTSWorkerPool(max_workers=max_workers, cancel_check=lambda: _is_job_cancelled(project_id)) as tts_pool:
-                with ThreadPoolExecutor(max_workers=max_workers) as pool:
-                    task_iter = iter(tasks)
-                    in_flight = set()
-                    # Keep a continuous pipeline of up to max_workers * 2 futures so slow cues never stall fast ones
-                    for _ in range(min(len(tasks), max_workers * 2)):
-                        in_flight.add(pool.submit(_run_one_tts, tts_pool, next(task_iter)))
+            from backend.capcut_service import (
+                TTSWorkerPool as _RealTTSWorkerPool,
+                sanitize_vietnamese_tts_text,
+            )
+            from backend.capcut_tts_native import DEFAULT_BATCH_SIZE, fetch_batch_recursive
 
-                    while in_flight:
+            use_multicue_batch = (
+                len(tasks) >= 2
+                and TTSWorkerPool is _RealTTSWorkerPool
+                and getattr(TTSWorkerPool.submit, "__qualname__", "") == "TTSWorkerPool.submit"
+                and isinstance(cancellation.subprocess.Popen, type)
+                and os.environ.get("CW_DISABLE_MULTICUE_TTS", "").strip() not in {"1", "true", "yes"}
+            )
+
+            if use_multicue_batch:
+                # Group tasks by voice so each CapCut SSML batch uses a single consistent voice & cached resource_id
+                cancel_fn = lambda: _is_job_cancelled(project_id)
+                batch_size = max(1, min(25, int(os.environ.get("CW_TTS_BATCH_SIZE", str(DEFAULT_BATCH_SIZE)))))
+                voice_groups: Dict[str, List[Any]] = {}
+                for t in tasks:
+                    voice_groups.setdefault(str(t[3]), []).append(t)
+
+                def _build_patch(task_tuple, res_dict):
+                    idx_t, c_t, txt_t, v_t, _, rel_t, _ = task_tuple
+                    engine_t = res_dict.get("engine", "capcut-tts-api")
+                    p_t: Dict[str, Any] = {
+                        "tts_file": rel_t,
+                        "tts_audio_url": f"/api/projects/{project_id}/media/{rel_t}",
+                        "tts_duration_ms": res_dict["duration_ms"],
+                        "tts_raw_trimmed_ms": res_dict["duration_ms"] if use_global_pacing else res_dict.get("raw_duration_ms", res_dict["duration_ms"]),
+                        "tts_baked_duration_ms": res_dict["duration_ms"],
+                        "tts_speed": res_dict["applied_speed"],
+                        "tts_baked_speed": res_dict["applied_speed"],
+                        "tts_playback_rate": 1.0,
+                        "tts_engine": engine_t,
+                        "voice_type": v_t,
+                        "tts_content_key": tts_freshness.content_key(txt_t, v_t),
+                        "tts_timing_key": tts_freshness.timing_key(c_t, next_starts[idx_t], payload.auto_speed_fit),
+                        "tts_legacy_edited": False,
+                        "tts_retry": False,
+                    }
+                    if c_t.get("orig_start_ms") is None:
+                        p_t["orig_start_ms"] = int(c_t["start_ms"])
+                    if c_t.get("orig_end_ms") is None:
+                        p_t["orig_end_ms"] = int(c_t["end_ms"])
+                    return p_t
+
+                with ThreadPoolExecutor(max_workers=max_workers) as dl_pool:
+                    for v_key, v_tasks in voice_groups.items():
                         if _is_job_cancelled(project_id):
-                            for future in in_flight:
-                                future.cancel()
                             break
-                        done_futs, in_flight = wait(in_flight, timeout=.15, return_when=FIRST_COMPLETED)
-                        if not done_futs:
-                            continue
-                        for fut in done_futs:
-                            status, cue_ref, cue_patch = fut.result()
-                            if cue_patch:
-                                cue_ref.update(cue_patch)
-                            done_count += 1
-                            if status == "ok":
-                                generated_count += 1
-                            elif status == "fallback":
-                                generated_count += 1
-                                fallback_count += 1
-                            elif status == "failed":
-                                cue_ref["tts_retry"] = True
-                                failed_cues.append({"id": cue_ref["id"], "index": cue_ref.get("index")})
-                                failed_count += 1
+                        resolved_voice, resolved_res_id = capcut_svc._resolve_voice_cached(v_key)
+                        # Deduplicate identical spoken texts before sending to CapCut
+                        unique_items: List[Dict[str, Any]] = []
+                        dup_map: Dict[Tuple[str, str], List[Any]] = {}
+                        for t in v_tasks:
+                            idx_t, c_t, txt_t, v_t, out_t, rel_t, slot_t = t
+                            spoken_key = tts_freshness.spoken(txt_t)
+                            dkey = (spoken_key, v_t)
+                            if use_global_pacing and spoken_key and dkey in dup_map:
+                                dup_map[dkey].append(t)
+                                continue
+                            clean_t = sanitize_vietnamese_tts_text(re.sub(r"\s+", " ", txt_t).strip())
+                            if not clean_t:
+                                continue
+                            if use_global_pacing and spoken_key:
+                                dup_map[dkey] = [t]
+                            unique_items.append({"task": t, "clean_text": clean_t, "dedup_key": dkey})
 
-                            if not _is_job_cancelled(project_id):
-                                nxt = next(task_iter, None)
-                                if nxt is not None:
-                                    in_flight.add(pool.submit(_run_one_tts, tts_pool, nxt))
+                        for start_i in range(0, len(unique_items), batch_size):
+                            if _is_job_cancelled(project_id):
+                                break
+                            chunk = unique_items[start_i : start_i + batch_size]
+                            pairs = fetch_batch_recursive(
+                                chunk,
+                                resolved_voice,
+                                resolved_res_id,
+                                cancel_check=cancel_fn,
+                            )
+                            matched_ids = {id(it["task"][1]) for it, _ in pairs}
+                            missing_items = [it for it in chunk if id(it["task"][1]) not in matched_ids]
 
-                        err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
-                        fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
-                        tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
-                        _update_job(
-                            project_id,
-                            tts_pct,
-                            100,
-                            f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
-                        )
-                        if done_count % 80 == 0:
+                            def _dl_one(it_art):
+                                it_x, art_x = it_art
+                                t_x = it_x["task"]
+                                _, c_x, _, _, out_x, rel_x, slot_x = t_x
+                                try:
+                                    cancellation.check_cancelled(cancel_fn)
+                                    r_x = capcut_svc.process_multicue_artifact(
+                                        art_x,
+                                        out_x,
+                                        target_slot_ms=slot_x,
+                                        auto_speed_fit=payload.auto_speed_fit,
+                                        max_speed=1.38,
+                                        trim_silence=True,
+                                        raw_only=use_global_pacing,
+                                    )
+                                    if not tts_freshness.audio_present(proj_dir, rel_x) or int(r_x["duration_ms"]) <= 0:
+                                        raise RuntimeError("File giọng đọc vừa tạo trống hoặc không hợp lệ.")
+                                    return (it_x, r_x, None)
+                                except cancellation.TaskCancelled:
+                                    out_x.unlink(missing_ok=True)
+                                    return (it_x, None, "cancelled")
+                                except Exception as ex_x:
+                                    out_x.unlink(missing_ok=True)
+                                    return (it_x, None, str(ex_x))
+
+                            dl_futs = [dl_pool.submit(_dl_one, p) for p in pairs]
+                            for f in dl_futs:
+                                it_x, r_x, err_x = f.result()
+                                t_x = it_x["task"]
+                                c_x = t_x[1]
+                                dkey_x = it_x["dedup_key"]
+                                siblings = dup_map.get(dkey_x, [t_x]) if (use_global_pacing and dkey_x[0]) else [t_x]
+                                if r_x is not None:
+                                    c_x.update(_build_patch(t_x, r_x))
+                                    generated_count += 1
+                                    done_count += 1
+                                    # Copy cached audio to duplicate cues in the same batch
+                                    src_wav = t_x[4]
+                                    for sib in siblings[1:]:
+                                        _, sib_c, _, _, sib_out, _, _ = sib
+                                        sib_out.parent.mkdir(parents=True, exist_ok=True)
+                                        shutil.copy2(src_wav, sib_out)
+                                        sib_res = dict(r_x, audio_path=str(sib_out), engine=f"{r_x['engine']} (cache)")
+                                        sib_c.update(_build_patch(sib, sib_res))
+                                        generated_count += 1
+                                        done_count += 1
+                                elif err_x != "cancelled":
+                                    for sib in siblings:
+                                        sib_c = sib[1]
+                                        sib_c["tts_retry"] = True
+                                        failed_cues.append({"id": sib_c["id"], "index": sib_c.get("index")})
+                                        failed_count += 1
+                                        done_count += 1
+
+                            for m_it in missing_items:
+                                t_m = m_it["task"]
+                                dkey_m = m_it["dedup_key"]
+                                siblings = dup_map.get(dkey_m, [t_m]) if (use_global_pacing and dkey_m[0]) else [t_m]
+                                for sib in siblings:
+                                    sib_c = sib[1]
+                                    sib_c["tts_retry"] = True
+                                    failed_cues.append({"id": sib_c["id"], "index": sib_c.get("index")})
+                                    failed_count += 1
+                                    done_count += 1
+
+                            err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
+                            tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
+                            _update_job(
+                                project_id,
+                                tts_pct,
+                                100,
+                                f"🎙️ Đang lồng tiếng (Multi-Cue 20 câu/lượt · {max_workers} luồng): {generated_count}/{total_tasks} câu{err_note}...",
+                            )
                             publish_progress()
+            else:
+                with TTSWorkerPool(max_workers=max_workers, cancel_check=lambda: _is_job_cancelled(project_id)) as tts_pool:
+                    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                        task_iter = iter(tasks)
+                        in_flight = set()
+                        # Keep a continuous pipeline of up to max_workers * 2 futures so slow cues never stall fast ones
+                        for _ in range(min(len(tasks), max_workers * 2)):
+                            in_flight.add(pool.submit(_run_one_tts, tts_pool, next(task_iter)))
 
-                        if _is_job_cancelled(project_id):
-                            break
+                        while in_flight:
+                            if _is_job_cancelled(project_id):
+                                for future in in_flight:
+                                    future.cancel()
+                                break
+                            done_futs, in_flight = wait(in_flight, timeout=.15, return_when=FIRST_COMPLETED)
+                            if not done_futs:
+                                continue
+                            for fut in done_futs:
+                                status, cue_ref, cue_patch = fut.result()
+                                if cue_patch:
+                                    cue_ref.update(cue_patch)
+                                done_count += 1
+                                if status == "ok":
+                                    generated_count += 1
+                                elif status == "fallback":
+                                    generated_count += 1
+                                    fallback_count += 1
+                                elif status == "failed":
+                                    cue_ref["tts_retry"] = True
+                                    failed_cues.append({"id": cue_ref["id"], "index": cue_ref.get("index")})
+                                    failed_count += 1
+
+                                if not _is_job_cancelled(project_id):
+                                    nxt = next(task_iter, None)
+                                    if nxt is not None:
+                                        in_flight.add(pool.submit(_run_one_tts, tts_pool, nxt))
+
+                            err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
+                            fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
+                            tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
+                            _update_job(
+                                project_id,
+                                tts_pct,
+                                100,
+                                f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
+                            )
+                            if done_count % 80 == 0:
+                                publish_progress()
+
+                            if _is_job_cancelled(project_id):
+                                break
 
         overlaps_fixed_count = 0
         pacing_summary: Optional[Dict[str, Any]] = None

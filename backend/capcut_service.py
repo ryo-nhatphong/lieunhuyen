@@ -742,6 +742,7 @@ class CapCutService:
         used_engine = "capcut-tts-api"
         resolved_voice, resolved_res_id = self._resolve_voice_cached(voice_type)
         thread_client = self._get_thread_client()
+        from backend.capcut_tts_native import is_rate_limit_error, make_fresh_capcut_client
         capcut_err: Optional[Exception] = None
         for attempt in range(3):
             try:
@@ -757,7 +758,11 @@ class CapCutService:
             except Exception as exc:
                 capcut_err = exc
                 if attempt < 2:
-                    time.sleep(1.0 * (attempt + 1) * (attempt + 1))
+                    if is_rate_limit_error(exc):
+                        thread_client = make_fresh_capcut_client(timeout=60.0)
+                        time.sleep(8.0 * (attempt + 1))
+                    else:
+                        time.sleep(1.0 * (attempt + 1) * (attempt + 1))
 
         if capcut_err is not None:
             if not allow_edge_fallback:
@@ -837,6 +842,94 @@ class CapCutService:
             "applied_speed": round(applied_speed, 2),
             "engine": used_engine,
         }
+
+    def process_multicue_artifact(
+        self,
+        artifact: Dict[str, Any],
+        output_path: Path,
+        *,
+        target_slot_ms: Optional[int] = None,
+        auto_speed_fit: bool = True,
+        max_speed: float = 1.38,
+        trim_silence: bool = True,
+        raw_only: bool = True,
+    ) -> Dict[str, Any]:
+        """Download and normalize a single MP3 artifact returned by CapCut Multi-Cue SSML batch."""
+        import requests
+
+        url = artifact.get("speech_url") or artifact.get("audio_url") or artifact.get("url")
+        if not url:
+            raise RuntimeError("Artifact CapCut TTS không có URL tải xuống.")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_path = output_path.with_name(f"{output_path.stem}_raw.mp3")
+        trimmed_tmp: Optional[Path] = None
+        try:
+            resp = requests.get(url, timeout=45.0, allow_redirects=True)
+            resp.raise_for_status()
+            if not resp.content:
+                raise RuntimeError("File MP3 tải từ CapCut trống.")
+            raw_path.write_bytes(resp.content)
+            raw_duration_ms = get_media_duration_ms(raw_path) or int(artifact.get("duration") or 1000)
+            applied_speed = 1.0
+            src_for_final = raw_path
+            effective_trim_silence = trim_silence
+
+            if (
+                not raw_only
+                and auto_speed_fit
+                and target_slot_ms
+                and target_slot_ms > 350
+                and raw_duration_ms > target_slot_ms + 30
+            ):
+                eff_speech_ms = raw_duration_ms
+                if trim_silence:
+                    cand_trim = output_path.with_name(f"{output_path.stem}_trim.wav")
+                    try:
+                        self._normalize_and_resample_audio(
+                            in_path=raw_path,
+                            out_path=cand_trim,
+                            speed=1.0,
+                            sample_rate=24000,
+                            raw_duration_ms=raw_duration_ms,
+                            trim_silence=True,
+                            normalize=True,
+                        )
+                        if cand_trim.exists() and cand_trim.stat().st_size > 100:
+                            trimmed_tmp = cand_trim
+                            src_for_final = cand_trim
+                            effective_trim_silence = False
+                            eff_speech_ms = get_media_duration_ms(cand_trim) or raw_duration_ms
+                    except Exception:
+                        pass
+                if eff_speech_ms > target_slot_ms + 30:
+                    ratio = eff_speech_ms / float(target_slot_ms)
+                    effective_max_speed = min(max(max_speed, 1.42), 1.55) if target_slot_ms <= 3000 else max(1.38, max_speed)
+                    applied_speed = min(max(ratio, 1.02), effective_max_speed)
+
+            self._normalize_and_resample_audio(
+                in_path=src_for_final,
+                out_path=output_path,
+                speed=applied_speed,
+                sample_rate=24000,
+                raw_duration_ms=raw_duration_ms,
+                trim_silence=effective_trim_silence,
+                normalize=(trimmed_tmp is None),
+            )
+            final_duration_ms = get_media_duration_ms(output_path) or int(raw_duration_ms / applied_speed)
+            return {
+                "audio_path": str(output_path),
+                "raw_duration_ms": raw_duration_ms,
+                "duration_ms": final_duration_ms,
+                "applied_speed": round(applied_speed, 2),
+                "engine": "capcut-tts-api",
+            }
+        finally:
+            for p_tmp in (raw_path, trimmed_tmp):
+                if p_tmp is not None and p_tmp.exists():
+                    try:
+                        p_tmp.unlink()
+                    except Exception:
+                        pass
 
     def preview_voice(self, voice_type: str, sample_text: Optional[str] = None) -> Path:
         text = sample_text or "Xin chào, đây là giọng thuyết minh phim Trung Quốc từ kho giọng CapCut."
