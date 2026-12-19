@@ -34,6 +34,44 @@ class BatchTTSRegression(unittest.TestCase):
         path.write_bytes(b"synthetic audio")
         return {"duration_ms":500,"raw_duration_ms":500,"applied_speed":1.0}
 
+    def test_auto_resume_after_first_twenty_and_retry_only_missing(self):
+        from backend import cancellation
+        self.episode([self.row(i) for i in range(1, 32)])
+        calls = []
+        def submit(texts, voice, resource_id, **kw):
+            calls.append((texts, voice))
+            if len(calls) == 2:
+                raise cancellation.TaskCancelled()
+            return [{"text": t, "url": t} for j, t in enumerate(texts)
+                    if len(texts) != 11 or j != 3]
+
+        def download(art, out_path, **kw):
+            return self.success_audio(output_path=out_path)
+
+        args = main.BatchTTSPayload(only_needed=True, auto_speed_fit=False)
+        with patch("backend.capcut_tts_native.submit_and_query_multicue", side_effect=submit), \
+             patch.object(main.capcut_svc, "process_multicue_artifact", side_effect=download), \
+             patch.object(main.capcut_svc, "_resolve_voice_cached", return_value=("BV074_streaming","RID")):
+            first = main.synthesize_batch_cues("batch-qa", args)
+            self.assertTrue(first["cancelled"])
+            self.assertEqual(first["generated_count"], 20)
+            second = main.synthesize_batch_cues("batch-qa", args)
+            self.assertEqual(second["generated_count"], 11)
+            self.assertEqual(second["skipped_existing_count"], 20)
+            self.assertEqual(second["failed_count"], 0)
+            self.assertEqual([len(t) for t,v in calls], [20,11,11,1])
+            self.assertEqual({v for t,v in calls}, {"BV074_streaming"})
+            self.assertEqual(calls[-1][0], [calls[2][0][3]])
+            again = main.synthesize_batch_cues("batch-qa", args)
+            self.assertEqual(again["skipped_existing_count"], 31)
+            self.assertEqual(len(calls),4)
+
+    def test_batch_never_changes_narrator(self):
+        self.episode([self.row(1)])
+        with patch("backend.capcut_service.TTSWorkerPool.submit", side_effect=self.success_audio) as submit:
+            main.synthesize_batch_cues("batch-qa", main.BatchTTSPayload(auto_speed_fit=False))
+            self.assertFalse(submit.call_args.kwargs["allow_edge_fallback"])
+
     def test_concurrent_subtitle_edit_is_not_replaced_by_batch_checkpoint(self):
         self.episode([self.row(1, tts_file="tts/old.mp3")])
         original = self.projects / "batch-qa" / "tts/old.mp3"

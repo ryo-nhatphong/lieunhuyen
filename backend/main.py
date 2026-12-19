@@ -38,7 +38,7 @@ from backend.render_service import export_project_video, FFMPEG_EXE
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(version="3.4.0-beta", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+app = FastAPI(version="3.4.0-beta.2", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -2424,7 +2424,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             auto_speed_fit=payload.auto_speed_fit,
             max_speed=1.38,
             hard_limit_slot=False,
-            allow_edge_fallback=not (proj.get("studio") or {}).get("lockVoice"),
+            allow_edge_fallback=not (proj.get("studio") or {}).get("lockVoice", True),
         )
         if not tts_freshness.audio_present(proj_dir, rel_file) or int(res["duration_ms"]) <= 0:
             raise RuntimeError("File giọng đọc vừa tạo trống hoặc không hợp lệ.")
@@ -2502,8 +2502,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     cues = proj.get("cues") or []
     glossary = proj.get("glossary") or []
     cfg=proj.get('studio') or {}
-    if cfg.get('lockVoice'):
-        payload.allow_edge_fallback=False
+    # Keep the selected narrator throughout batch synthesis and pacing.
+    payload = payload.model_copy(update={"allow_edge_fallback": False})
     started=time.monotonic()
     batch_fields = ("cues", "glossary", "narration_mode", "default_voice", "auto_speed_fit", "pacing_plan")
 
@@ -2623,7 +2623,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     total_tasks = max(1, len(tasks))
     max_workers = 6
     use_global_pacing = bool(payload.auto_speed_fit)
-    _start_job(project_id, "tts", f"🎙️ Đang lồng tiếng {len(tasks)} câu bằng CapCut TTS ({max_workers} luồng bền vững)...", total_tasks)
+    _start_job(project_id, "tts", f"🎙️ Đang chuẩn bị lồng tiếng tự động · {len(tasks)} câu...", total_tasks)
 
     from backend.capcut_service import TTSWorkerPool
     from backend.pacing_engine import PacingConfig, solve_pacing
@@ -2735,6 +2735,23 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 and os.environ.get("CW_DISABLE_MULTICUE_TTS", "").strip() not in {"1", "true", "yes"}
             )
 
+            wave_label = "Từng câu"
+
+            def show_progress():
+                elapsed = max(1, time.monotonic() - started)
+                pct = round(done_count / total_tasks * (85 if payload.auto_speed_fit else 100))
+                eta = (total_tasks - done_count) * elapsed / max(1, done_count)
+                speed = f" · {60 * done_count / elapsed:.1f} câu/phút · còn {eta:.0f}s" if done_count else ""
+                _update_job(
+                    project_id, pct, 100,
+                    f"🎙️ {wave_label} · {generated_count}/{total_tasks} câu{speed} · {failed_count} lỗi",
+                )
+
+            def report_wave(width, count):
+                nonlocal wave_label
+                wave_label = "Từng câu" if count == 1 and width == 1 else f"{width}/3 batch · tối đa {count} câu/lượt"
+                show_progress()
+
             if use_multicue_batch:
                 # Group tasks by voice so each CapCut SSML batch uses a single consistent voice & cached resource_id
                 cancel_fn = lambda: _is_job_cancelled(project_id)
@@ -2790,7 +2807,10 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                 dup_map[dkey] = [t]
                             unique_items.append({"task": t, "clean_text": clean_t, "dedup_key": dkey})
 
-                        for chunk,pairs in batches(unique_items,batch_size,int(cfg.get("batch",1)),resolved_voice,resolved_res_id,cancel_fn,cfg.get("sami")):
+                        for chunk, pairs in batches(
+                            unique_items, batch_size, None, resolved_voice, resolved_res_id,
+                            cancel_fn, cfg.get("sami"), on_wave=report_wave,
+                        ):
                             if _is_job_cancelled(project_id):
                                 break
                             matched_ids = {id(it["task"][1]) for it, _ in pairs}
@@ -2819,9 +2839,21 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                     return (it_x, None, "cancelled")
                                 except Exception as ex_x:
                                     out_x.unlink(missing_ok=True)
+                                    from backend.capcut_tts_native import is_rate_limit_error, defer_requests
+                                    if is_rate_limit_error(ex_x):
+                                        defer_requests(ex_x, 0)
+                                        return (it_x, None, "limited")
                                     return (it_x, None, str(ex_x))
 
-                            dl_futs = [dl_pool.submit(_dl_one, p) for p in pairs]
+                            # Retry a failed transfer once, using the same audio URL.
+                            def download(pair):
+                                result = _dl_one(pair)
+                                if result[1] is None and result[2] not in ("cancelled", "limited"):
+                                    cancellation.check_cancelled(cancel_fn)
+                                    return _dl_one(pair)
+                                return result
+
+                            dl_futs = [dl_pool.submit(download, p) for p in pairs]
                             for f in dl_futs:
                                 it_x, r_x, err_x = f.result()
                                 t_x = it_x["task"]
@@ -2861,14 +2893,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                     failed_count += 1
                                     done_count += 1
 
-                            err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
-                            tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
-                            _update_job(
-                                project_id,
-                                tts_pct,
-                                100,
-                                f"🎙️ Đang lồng tiếng ({batch_size} câu/lượt · {60*done_count/max(1,time.monotonic()-started):.1f} câu/phút · còn {(total_tasks-done_count)*(time.monotonic()-started)/max(1,done_count):.0f}s): {generated_count}/{total_tasks} câu{err_note}...",
-                            )
+                            show_progress()
                             publish_progress()
             else:
                 with TTSWorkerPool(max_workers=max_workers, cancel_check=lambda: _is_job_cancelled(project_id)) as tts_pool:
@@ -2907,16 +2932,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                     if nxt is not None:
                                         in_flight.add(pool.submit(_run_one_tts, tts_pool, nxt))
 
-                            err_note = f" · ⚠️ {failed_count} lỗi" if failed_count else ""
-                            fb_note = f" · 🔄 {fallback_count} dự phòng" if fallback_count else ""
-                            tts_pct = int(round((done_count / max(1, total_tasks)) * (85 if payload.auto_speed_fit else 100)))
-                            _update_job(
-                                project_id,
-                                tts_pct,
-                                100,
-                                f"🎙️ Đang lồng tiếng: {generated_count}/{total_tasks} câu{fb_note}{err_note}...",
-                            )
-                            if done_count % 80 == 0:
+                            show_progress()
+                            if len(tasks) <= 5 or done_count % 20 == 0:
                                 publish_progress()
 
                             if _is_job_cancelled(project_id):
@@ -3192,7 +3209,7 @@ def _fix_tts_overlaps_inplace(project_id: str, proj: Dict[str, Any], *,
                 auto_speed_fit=True,
                 max_speed=1.38,
                 hard_limit_slot=False,
-                allow_edge_fallback=not (proj.get("studio") or {}).get("lockVoice"),
+                allow_edge_fallback=False,
             )
             if not keep_previous and old_path and old_path != out_path and old_path.exists():
                 try:

@@ -760,10 +760,11 @@ class CapCutService:
         used_engine = "capcut-tts-api"
         resolved_voice, resolved_res_id = self._resolve_voice_cached(voice_type)
         thread_client = self._get_thread_client()
-        from backend.capcut_tts_native import is_rate_limit_error, make_fresh_capcut_client
+        from backend.capcut_tts_native import defer_requests, is_rate_limit_error, wait_ready
         capcut_err: Optional[Exception] = None
         for attempt in range(3):
             try:
+                wait_ready()
                 tts_res = thread_client.generate_speech(
                     clean_text,
                     voice=resolved_voice,
@@ -775,12 +776,12 @@ class CapCutService:
                 break
             except Exception as exc:
                 capcut_err = exc
-                if attempt < 2:
-                    if is_rate_limit_error(exc):
-                        thread_client = make_fresh_capcut_client(timeout=60.0)
-                        time.sleep(8.0 * (attempt + 1))
-                    else:
-                        time.sleep(1.0 * (attempt + 1) * (attempt + 1))
+                if isinstance(exc, cancellation.TaskCancelled):
+                    raise
+                if is_rate_limit_error(exc):
+                    defer_requests(exc, attempt)
+                elif attempt < 2:
+                    time.sleep(1.0 * (attempt + 1) * (attempt + 1))
 
         if capcut_err is not None:
             if not allow_edge_fallback:

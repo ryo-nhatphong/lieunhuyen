@@ -70,7 +70,7 @@ def inspect(project, folder: Path, *, start=None, end=None, fast=False, custom_p
             spoken = normalize(original, project, cue)
             status = tts_freshness.status(
                 cue, folder, spoken, voice, timing=timing,
-                allow_edge=not (project.get("studio") or {}).get("lockVoice"),
+                allow_edge=not tts_batch_view and not (project.get("studio") or {}).get("lockVoice", True),
             )
             if status == "unverified" and spoken != original:
                 status = "stale"

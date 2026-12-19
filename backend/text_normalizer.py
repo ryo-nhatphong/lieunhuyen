@@ -110,7 +110,15 @@ def number(n, old=False, full=False):
 
 def normalize(text, p, c=None):
     cfg = p.get("studio") or {}
-    if not cfg.get("normalize") or not text:
+    if (
+        not cfg.get(
+            "normalize",
+            bool(
+                p.get("genre") or p.get("style_profile") or (c or {}).get("scene_genre")
+            ),
+        )
+        or not text
+    ):
         return text
     c = c or {}
     old = ancient(p, c)

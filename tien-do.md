@@ -171,3 +171,7 @@ Gộp nhiều tập thành một dự án, nối nhanh MP4 tương thích, dọn
 ## v3.4.0-beta
 
 Phát hành thử nghiệm từ eac8d5c trên nền 3.3.6 Hotfix. [Ghi chú và giới hạn](docs/RELEASE_v3.4.0-beta.md).
+
+## v3.4.0-beta.2
+
+Tự điều tiết lồng tiếng, khôi phục câu thiếu, giữ giọng và kiểm thử chạy tiếp. [Ghi chú phát hành](docs/RELEASE_v3.4.0-beta.2.md).

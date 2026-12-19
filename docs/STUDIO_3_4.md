@@ -1,4 +1,4 @@
-# CineWeave Studio 3.4.0 beta
+# CineWeave Studio 3.4.0-beta.2
 
 Bản mã nguồn chạy trên Cloud Linux, phát triển từ hotfix 3.3.6 tại commit 405ef20. Giữ một bản sao dự án trước khi thử các tính năng thay đổi phụ đề hoặc giọng đọc.
 
@@ -31,7 +31,7 @@ Demucs cần tải trọng số htdemucs. Dùng CW_WHISPER_MODEL để trỏ đ�
 2. Mở Studio trên thanh công cụ. Trong Audio Studio, quét nhanh để tìm vùng nghi có nhạc hoặc dùng Demucs để tách giọng và nền. Chọn vùng, giảm âm lượng hoặc lọc rồi nghe lại. Có thể dùng vocals.wav khi tách lời và cleaned_audio.wav khi xuất. Kiểm tra tiếng động nền trước khi giữ kết quả.
 3. C6 chia đoạn 60–600 giây theo khoảng lặng FFmpeg, chồng biên và quy đổi thời gian về nguồn. Kiểm tra vùng thiếu thoại và gợi ý OCR, chạy lại đoạn nghi lỗi. Dữ liệu phục hồi nằm trong .stt của dự án, gồm before.json. Tránh dọn cache khi còn cần khôi phục.
 4. Dịch phim rồi bật chuẩn hóa giọng đọc C5 và để chế độ số tự động. Thể loại của cảnh được ưu tiên trước thể loại phim. Với cổ trang và tiên hiệp, 10.000 linh thạch được đọc là “một vạn linh thạch”. Phim hiện đại đọc “mười nghìn linh thạch”. Phụ đề giữ nguyên. Kiểm tra tên riêng, từ điển và cách đọc trong bảng xem trước trước khi tạo lại giọng.
-5. Lồng tiếng dùng mặc định một batch API tại một thời điểm, có thể nâng lên ba. Khi bị giới hạn, hệ thống chờ và tránh chia nhỏ batch để gửi tiếp. Bật khóa giọng nếu cần giữ giọng đã chọn. Kiểm tra lại file giọng cũ thiếu thông tin khi nội dung chuẩn hóa thay đổi.
+5. Chọn giọng rồi bấm Lồng tiếng. Ứng dụng tự điều chỉnh từ một đến ba nhóm API, giữ giọng và lưu tiến trình. Giữ tùy chọn bỏ qua câu đã có để tiếp tục. Xem [quy tắc tự động](RELEASE_v3.4.0-beta.2.md).
 6. C4 có 18 kiểu chữ thuộc 7 họ font cùng giấy phép trong assets/font-licenses. Có thể thêm TTF/OTF, đánh dấu yêu thích, tạo lớp chữ hoặc logo, kéo, căn chỉnh, khóa và đổi thứ tự lớp.
 7. C1 bổ sung cấu hình chất lượng và bitrate cho bộ xuất. Trong tab Xuất video, mở Studio Clip để tạo highlight, chia tập hoặc ghép trailer từ dự án hiện tại. Không cần xuất cả phim trước. Rà lại thứ tự, mốc cắt và tỷ lệ. File clip nằm trong thư mục studio của dự án.
 8. Studio hiển thị CPU, RAM, ổ đĩa và điều phối tác vụ nặng. Tạm dừng có hiệu lực tại lần cập nhật tiến độ tiếp theo.

@@ -815,7 +815,7 @@
     $("Project").textContent = p.name;
     const cfg = p.studio || {};
     for (const n of dialog.querySelectorAll("[data-pref]")) {
-      if (n.type === "checkbox") n.checked = !!cfg[n.dataset.pref];
+      if (n.type === "checkbox") n.checked = cfg[n.dataset.pref] ?? n.defaultChecked;
       else
         n.value =
           cfg[n.dataset.pref] ??

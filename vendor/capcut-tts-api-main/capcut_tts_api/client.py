@@ -131,7 +131,12 @@ class CapCutClient:
             timeout=self.timeout,
             allow_redirects=False,
         )
-        return _checked_json_response(response, label)
+        try:
+            return _checked_json_response(response, label)
+        except CapCutAPIError as exc:
+            # Preserve server cooldown information for the TTS scheduler.
+            exc.retry_after = getattr(response, "headers", {}).get("Retry-After")
+            raise
 
     # -------------------------------------------------------------------------
     # Voice Resolution Helper

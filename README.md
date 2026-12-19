@@ -1,4 +1,6 @@
-# CineWeave Studio 3.4.0 beta (Liễu Như Yên)
+# CineWeave Studio 3.4.0-beta.2 (Liễu Như Yên)
+
+[Cập nhật lồng tiếng tự động](docs/RELEASE_v3.4.0-beta.2.md)
 
 [Hướng dẫn Cloud và thay đổi](docs/STUDIO_3_4.md) · [Kiểm thử và giới hạn](docs/QA_3_4.md)
 

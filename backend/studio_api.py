@@ -46,12 +46,12 @@ class Layer(Input):
 
 
 class Settings(Input):
-    normalize: bool = False
+    normalize: bool = True
     count: Literal["auto", "old", "modern"] = "auto"
     game: bool = False
     short: bool = False
     dictionary: dict[str, str] = Field(default_factory=dict, max_length=500)
-    lockVoice: bool = False
+    lockVoice: bool = True
     sami: bool = False
     batch: int = Field(1, ge=1, le=3)
     stt: Literal["", "fast", "balanced", "accurate"] = ""

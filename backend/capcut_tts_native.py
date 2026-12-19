@@ -19,6 +19,61 @@ QUERY_OK = {"success", "succeed", "succeeded", "completed", "done"}
 DEFAULT_BATCH_SIZE = 20
 _gate = threading.Lock()
 _resume = 0.0
+_epoch = 0
+_api_slots = threading.BoundedSemaphore(3)
+
+
+def defer_requests(exc, attempt):
+    """Honor the provider's cooldown, including a Retry-After HTTP date."""
+    global _resume, _epoch
+    delay = min(65, 12 * (attempt + 1))
+    header = getattr(exc, "retry_after", None) or getattr(
+        getattr(exc, "response", None), "headers", {}
+    ).get("Retry-After")
+    if header:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            seconds = (
+                int(header)
+                if str(header).isdigit()
+                else parsedate_to_datetime(header).timestamp() - time.time()
+            )
+            delay = max(delay, seconds)
+        except (ValueError, TypeError, OverflowError):
+            pass
+    with _gate:
+        _resume = max(_resume, time.monotonic() + delay)
+        _epoch += 1
+    return delay
+
+
+def wait_ready(cancel_check=None):
+    while True:
+        cancellation.check_cancelled(cancel_check)
+        with _gate:
+            delay = _resume - time.monotonic()
+        if delay <= 0:
+            return
+        _sleep_cancelable(delay, cancel_check)
+
+
+class BatchWindow:
+    """Increase after two clean waves. Any throttle resets the window."""
+
+    def __init__(self, total):
+        self.limit = 3 if total > 100 else 1
+        self.width = 1
+        self.streak = 0
+
+    def finish(self, clean):
+        if not clean:
+            self.width, self.streak = 1, 0
+        else:
+            self.streak += 1
+            if self.streak >= 2:
+                self.width = min(self.limit, self.width + 1)
+                self.streak = 0
 
 
 def make_fresh_capcut_client(timeout: float = 60.0) -> CapCutClient:
@@ -67,33 +122,35 @@ def submit_and_query_multicue(
     max_attempts: int = 6,
 ) -> List[Dict[str, Any]]:
     """Submit multiple cues in 1 CapCut SSML task (need_merge_voice=False) and return per-cue artifacts."""
-    global _resume
     waiter = sleep_fn or (lambda sec: _sleep_cancelable(sec, cancel_check))
+    job = None
+    client = None
     for attempt in range(max_attempts):
         cancellation.check_cancelled(cancel_check)
-        while not sleep_fn:
-            with _gate:
-                delay = _resume - time.monotonic()
-            if delay <= 0:
-                break
-            waiter(delay)
-        client = client_factory()
+        if not sleep_fn:
+            wait_ready(cancel_check)
         try:
-            create_res = client.create_tts_task(
-                texts, voice=voice, resource_id=resource_id
-            )
-            tasks = (create_res.get("data") or {}).get("tasks") or []
-            if not tasks or not tasks[0].get("id") or not tasks[0].get("token"):
-                raise RuntimeError("CapCut không trả mã tác vụ TTS")
-            job = tasks[0]
-            bind = (
-                job.get("bind_id")
-                or (create_res.get("data") or {}).get("bind_id")
-                or ""
-            )
-            waiter(4.5 if len(texts) <= 5 else 6.0)
+            if job is None:
+                client = client_factory()
+                create_res = client.create_tts_task(
+                    texts[0] if len(texts) == 1 else texts,
+                    voice=voice,
+                    resource_id=resource_id,
+                )
+                tasks = (create_res.get("data") or {}).get("tasks") or []
+                if not tasks or not tasks[0].get("id") or not tasks[0].get("token"):
+                    raise RuntimeError("CapCut không trả mã tác vụ TTS")
+                job = tasks[0]
+                bind = (
+                    job.get("bind_id")
+                    or (create_res.get("data") or {}).get("bind_id")
+                    or ""
+                )
+                waiter(4.5 if len(texts) <= 5 else 6.0)
             for _ in range(30):
                 cancellation.check_cancelled(cancel_check)
+                if not sleep_fn:
+                    wait_ready(cancel_check)
                 q = client.query_tts_task(job["id"], job["token"], bind_id=bind)
                 entries = (q.get("data") or {}).get("tasks") or []
                 if entries:
@@ -101,6 +158,7 @@ def submit_and_query_multicue(
                     if st in QUERY_OK:
                         return client.extract_tts_artifacts(q)
                     if st in {"failed", "cancelled", "canceled"}:
+                        job = None
                         raise RuntimeError(f"Tác vụ TTS CapCut thất bại (status={st}).")
                 waiter(2.5)
             raise RuntimeError("Tác vụ TTS CapCut quá thời gian chờ.")
@@ -108,15 +166,11 @@ def submit_and_query_multicue(
             raise
         except Exception as exc:
             if is_rate_limit_error(exc):
-                wait_s = min(65, 12 * (attempt + 1))
-                header = getattr(getattr(exc, "response", None), "headers", {}).get(
-                    "Retry-After", ""
+                wait_s = (
+                    defer_requests(exc, attempt)
+                    if not sleep_fn
+                    else min(65, 12 * (attempt + 1))
                 )
-                if str(header).isdigit():
-                    wait_s = max(wait_s, int(header))
-                if not sleep_fn:
-                    with _gate:
-                        _resume = max(_resume, time.monotonic() + wait_s)
                 if attempt + 1 >= max_attempts:
                     raise
                 logger.warning(
@@ -126,7 +180,9 @@ def submit_and_query_multicue(
                 )
                 waiter(wait_s)
                 continue
-            if attempt < 2:
+            if getattr(exc, "status_code", None) in (401, 403):
+                raise
+            if attempt < min(2, max_attempts - 1):
                 waiter(3 * (attempt + 1))
                 continue
             raise
@@ -151,10 +207,48 @@ def fetch_batch_recursive(
     texts = [it["clean_text"] for it in items]
     try:
         arts = caller(texts, voice, resource_id, cancel_check=cancel_check)
+        # A shortened, unlabelled list is ambiguous. Never shift speech to
+        # another cue by assuming all omissions were at the end.
+        valid = [
+            a
+            for a in arts
+            if isinstance(a, dict)
+            and any(a.get(k) for k in ("speech_url", "audio_url", "url"))
+        ]
         if len(arts) == len(items) and all(
-            (a.get("speech_url") or a.get("audio_url") or a.get("url")) for a in arts
+            not isinstance(a, dict) or not a.get("text") or a["text"] == t
+            for a, t in zip(arts, texts)
         ):
-            return list(zip(items, arts))
+            ordered = arts
+        elif (
+            valid
+            and len(set(texts)) == len(texts)
+            and all(
+                isinstance(a.get("text"), str) and a["text"] in texts for a in valid
+            )
+            and len({a["text"] for a in valid}) == len(valid)
+        ):
+            by_text = {a["text"]: a for a in valid}
+            ordered = [by_text.get(t) for t in texts]
+        else:
+            ordered = []
+        if valid and ordered:
+            good = {id(a) for a in valid}
+            result = []
+            for item, art in zip(items, ordered):
+                if id(art) in good:
+                    result.append((item, art))
+                else:
+                    result.extend(
+                        fetch_batch_recursive(
+                            [item],
+                            voice,
+                            resource_id,
+                            cancel_check=cancel_check,
+                            submit_fn=caller,
+                        )
+                    )
+            return result
         logger.warning(
             "[CapCut Multi-Cue] Lệch số artifact (%d != %d), tự chia đôi batch...",
             len(arts),
@@ -163,7 +257,7 @@ def fetch_batch_recursive(
     except cancellation.TaskCancelled:
         raise
     except Exception as exc:
-        if is_rate_limit_error(exc):
+        if is_rate_limit_error(exc) or getattr(exc, "status_code", None) in (401, 403):
             raise
         if len(items) == 1:
             logger.error("[CapCut Multi-Cue] Câu đơn lỗi: %s", exc)
@@ -184,9 +278,10 @@ def fetch_batch_recursive(
     return left + right
 
 
-def batches(items, size, workers, voice, resource_id, cancel_check, sami=False):
-    """Keep at most workers outstanding. Publish in source order."""
-    from collections import deque
+def batches(
+    items, size, workers, voice, resource_id, cancel_check, sami=False, on_wave=None
+):
+    """workers=None selects automatic scheduling. Preserve source order."""
     from backend.tab_context import ContextPool
     from backend.sami import synthesize
     from threading import Event
@@ -194,7 +289,15 @@ def batches(items, size, workers, voice, resource_id, cancel_check, sami=False):
     offline = Event()
 
     def fetch(chunk):
-        cancellation.check_cancelled(cancel_check)
+        while not _api_slots.acquire(timeout=0.2):
+            cancellation.check_cancelled(cancel_check)
+        try:
+            return fetch_locked(chunk)
+        finally:
+            _api_slots.release()
+
+    def fetch_locked(chunk):
+        wait_ready(cancel_check)
         if sami and not offline.is_set():
             try:
                 return [(item, synthesize(item["clean_text"], voice)) for item in chunk]
@@ -207,13 +310,30 @@ def batches(items, size, workers, voice, resource_id, cancel_check, sami=False):
             chunk, voice, resource_id, cancel_check=cancel_check
         )
 
-    queue = deque()
-    with ContextPool(max_workers=workers) as pool:
-        for i in range(0, len(items), size):
-            if len(queue) == workers:
-                chunk, future = queue.popleft()
-                yield chunk, future.result()
-            part = items[i : i + size]
-            queue.append((part, pool.submit(fetch, part)))
-        for chunk, future in queue:
-            yield chunk, future.result()
+    auto = workers is None
+    window = BatchWindow(len(items))
+    if size < 1:
+        raise ValueError("Số câu mỗi lượt phải lớn hơn 0")
+    if auto and len(items) <= 5:
+        size = 1
+    capacity = window.limit if auto else max(1, min(3, workers))
+    offset = 0
+    with ContextPool(max_workers=capacity) as pool:
+        while offset < len(items):
+            cancellation.check_cancelled(cancel_check)
+            before = _epoch
+            width = window.width if auto else capacity
+            wave = [
+                items[i : i + size]
+                for i in range(offset, min(len(items), offset + width * size), size)
+            ]
+            if on_wave:
+                on_wave(len(wave), len(wave[0]))
+            futures = [pool.submit(fetch, part) for part in wave]
+            clean = True
+            for part, future in zip(wave, futures):
+                pairs = future.result()
+                clean = clean and len(pairs) == len(part)
+                yield part, pairs
+                offset += len(part)
+            window.finish(clean and before == _epoch)
