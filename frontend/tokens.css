@@ -1,3 +1,5 @@
+@font-face{font-family:"Be Vietnam Pro";src:url(/studio-font/regular);font-weight:400;font-display:swap}
+@font-face{font-family:"Be Vietnam Pro";src:url(/studio-font/bold);font-weight:700;font-display:swap}
 /* CineWeave Studio — UI/UX Pro Max (v2.15) × Premiere Pro Spectrum 2 Design Tokens
  * Crisp 3-tier dark studio depth + Accessible Spectrum Blue (#2563EB / #3B82F6)
  * + Harmonious NLE timeline track palette + WCAG 2.1 AA contrast (>= 4.5:1).
@@ -71,7 +73,7 @@
   --cw-track-a1-text: #D1FAE5;
 
   /* Typography & Radii (unified studio geometry) */
-  --cw-font-sans: "Segoe UI Variable Text", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+  --cw-font-sans: "Be Vietnam Pro", "Segoe UI Variable Text", "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
   --cw-font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   --cw-radius-sm: 4px;
   --cw-radius-md: 6px;

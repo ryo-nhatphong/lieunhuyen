@@ -3779,7 +3779,7 @@ function setupTopbarActions() {
       const res = await fetch(`/api/projects/${state.project.id}/capcut-stt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language: "zh-CN", smart_merge: true }),
+        body: JSON.stringify({ language: state.project.studio?.language || "zh-CN", smart_merge: true }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Lỗi CapCut STT");
@@ -4576,7 +4576,17 @@ function setupTopbarActions() {
       span.style.cssText = "flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;";
       span.textContent = `${i + 1}. [${item.extractor || "Web"}] ${item.title}${durTxt ? " · " + durTxt : ""}`;
       span.title = item.title;
-      row.append(chk, span);
+      row.append(chk);
+      if (item.thumbnail?.startsWith("https://")) {
+        const thumbnail = new Image(64,36);
+        thumbnail.referrerPolicy = "no-referrer";
+        thumbnail.loading = "lazy";
+        thumbnail.alt = "";
+        thumbnail.style.objectFit = "cover";
+        thumbnail.src = item.thumbnail;
+        row.append(thumbnail);
+      }
+      row.append(span);
       list.appendChild(row);
     });
   };
@@ -4839,7 +4849,7 @@ function setupTopbarActions() {
       triggerRender({
         startSec: sample ? (el("mainVideo")?.currentTime || 0) : startSec,
         endSec: sample ? null : endSec,
-        qualityMode: qMode,
+        qualityMode: qMode === "custom" ? "custom_"+Math.round(Math.max(500,Math.min(30000,Number(el("cwBitrate").value))))+"_"+ Math.round(Math.max(14,Math.min(29,Number(el("cwCrf").value)))) : qMode,
         fastSoftsub: qMode === "original_stream_copy",
         customOutputPath: customPath || null,
         btnEl: btn, sample, inspectOnly, useGpu: !el("exportCpuOnly")?.checked,

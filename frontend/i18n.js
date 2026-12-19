@@ -1,4 +1,4 @@
-/* CineWeave Studio — Lightweight EN (default) / VI Internationalization */
+/* CineWeave Studio — Lightweight VI (default) / EN Internationalization */
 (() => {
   const STORAGE_KEY = "cw-ui-lang";
 
@@ -86,7 +86,7 @@
       "dl.eyebrow": "01 · DOWNLOAD",
       "dl.title": "Download & merge video",
       "dl.source": "Video links",
-      "dl.urlsPlaceholder": "One link per line (Bilibili, YouTube, BV code...)",
+      "dl.urlsPlaceholder": "One link per line (Bilibili, Douyin, YouTube, BV code...)",
       "dl.probe": "Scan links",
       "dl.quality": "Quality",
       "dl.best": "Best",
@@ -640,7 +640,7 @@
       "dl.eyebrow": "01 · TẢI",
       "dl.title": "Tải & gộp video",
       "dl.source": "Nguồn video",
-      "dl.urlsPlaceholder": "Mỗi dòng 1 link (Bilibili, YouTube, mã BV...)",
+      "dl.urlsPlaceholder": "Mỗi dòng 1 link (Bilibili, Douyin, YouTube, mã BV...)",
       "dl.probe": "Quét link",
       "dl.quality": "Chất lượng",
       "dl.best": "Tốt nhất",
@@ -1116,7 +1116,7 @@
 
   function getLang() {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return saved === "vi" ? "vi" : "en";
+    return saved === "en" ? "en" : "vi";
   }
 
   function t(key) {

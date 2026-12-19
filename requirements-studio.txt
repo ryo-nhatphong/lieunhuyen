@@ -1,0 +1,6 @@
+# Optional local models and recognition providers
+faster-whisper>=1.1
+rapidocr-onnxruntime>=1.2.3,<2
+demucs>=4.0.1
+shazamio>=0.8
+scenedetect[opencv]>=0.6,<0.7

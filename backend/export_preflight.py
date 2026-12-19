@@ -65,7 +65,15 @@ def inspect(project, folder: Path, *, start=None, end=None, fast=False, custom_p
                      or project.get("default_voice") or "BV074_streaming")
             timing = tts_freshness.timing_key(cue, following, project.get("auto_speed_fit", True)
                                             if auto_fit is None else auto_fit)
-            status = tts_freshness.status(cue, folder, tts_freshness.cue_text(cue), voice, timing=timing)
+            from backend.text_normalizer import normalize
+            original = tts_freshness.cue_text(cue)
+            spoken = normalize(original, project, cue)
+            status = tts_freshness.status(
+                cue, folder, spoken, voice, timing=timing,
+                allow_edge=not (project.get("studio") or {}).get("lockVoice"),
+            )
+            if status == "unverified" and spoken != original:
+                status = "stale"
             if status != "current":
                 cue_issues.append({"id": cue.get("id"), "index": cue.get("index"), "status": status})
             if cue.get("over_speed"):

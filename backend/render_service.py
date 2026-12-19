@@ -1,6 +1,6 @@
 from concurrent.futures import as_completed
 from backend.tab_context import ContextPool as ThreadPoolExecutor
-from backend import cancellation
+from backend import cancellation,font_manager
 import hashlib
 import json
 import os
@@ -279,6 +279,10 @@ def get_hwaccel_decode_args(encoder: str) -> List[str]:
 def _compute_adaptive_bitrate(src_kbps: int, vw: int, vh: int, quality_mode: str) -> Tuple[int, int, str]:
     """Compute anti-bloat adaptive (target_kbps, maxrate_kbps, crf_val) scaled to source bitrate."""
     is_hd1080 = max(vw, vh) >= 1080
+    custom=re.fullmatch(r'custom_(\d{3,5})_([12]\d)',quality_mode)
+    if custom:
+        kbps=max(500,min(30000,int(custom[1])))
+        return kbps,int(kbps*1.35),str(max(14,min(29,int(custom[2]))))
     if quality_mode == "original_crf16":
         target_kbps = min(8500 if is_hd1080 else 5000, max(2800 if is_hd1080 else 1800, int(src_kbps * 1.25)))
         crf_val = "19"
@@ -360,7 +364,7 @@ WINDOWS_FONT_CANDIDATES: Dict[str, List[str]] = {
 }
 
 
-_FONT_CACHE: Dict[Tuple[str, int], Any] = {}
+_FONT_CACHE: Dict[Tuple[str, int, int, bool], Any] = {}
 
 
 def _ass_filter_arg(ass_filename: str) -> str:
@@ -371,18 +375,19 @@ def _ass_filter_arg(ass_filename: str) -> str:
     return f"ass={ass_filename}"
 
 
-def resolve_font(font_family: str, size: int) -> ImageFont.FreeTypeFont:
-    cache_key = (font_family or "Segoe UI", int(size))
+def resolve_font(font_family: str, size: int, weight=400, italic=False) -> ImageFont.FreeTypeFont:
+    cache_key = (font_family or "Segoe UI", int(size),weight,italic)
     cached = _FONT_CACHE.get(cache_key)
     if cached is not None:
         return cached
     fam = (font_family or "Segoe UI").strip()
-    matched_custom = list(FONTS_DIR.glob(f"*{fam}*.ttf")) + list(FONTS_DIR.glob(f"*{fam}*.otf")) if FONTS_DIR.exists() else []
+    match = font_manager.pick(fam,weight=weight,italic=italic)
+    matched_custom = [match] if match else []
     paths = [str(p) for p in matched_custom] + WINDOWS_FONT_CANDIDATES.get(
         fam, WINDOWS_FONT_CANDIDATES["Segoe UI"]
     )
     if FONTS_DIR.exists():
-        paths += [str(p) for p in FONTS_DIR.glob("*.ttf") if str(p) not in paths]
+        paths.append(str(FONTS_DIR/"BeVietnamPro-Regular.ttf"))
     for p in paths:
         if Path(p).exists():
             try:
@@ -436,9 +441,10 @@ def _wrap_ass_lines(
     px_size: int,
     max_width_px: float,
     letter_spacing: float = 0.0,
+    weight=400, italic=False,
 ) -> List[str]:
     """Wrap long subtitle lines (including unspaced CJK) using real Pillow font metrics."""
-    pil_font = resolve_font(font_family, px_size)
+    pil_font = resolve_font(font_family, px_size,weight,italic)
 
     def _measure(s: str) -> float:
         try:
@@ -521,9 +527,10 @@ def _estimate_ass_text_box(
     line_height: float,
     sec_lines: Optional[List[str]] = None,
     sec_px_size: int = 16,
+    weight=400, italic=False,
 ) -> Tuple[float, float]:
     """Estimate rendered text block width and height in PlayRes pixels using real Pillow metrics."""
-    pil_font = resolve_font(font_family, px_size)
+    pil_font = resolve_font(font_family, px_size,weight,italic)
     max_w = 0.0
     for ln in lines:
         try:
@@ -539,7 +546,7 @@ def _estimate_ass_text_box(
 
     total_h = len(lines) * (px_size * line_height)
     if sec_lines:
-        sec_font = resolve_font(font_family, sec_px_size)
+        sec_font = resolve_font(font_family, sec_px_size,weight,italic)
         for ln in sec_lines:
             try:
                 bbox = sec_font.getbbox(ln)
@@ -695,7 +702,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             st.get("shadow_color", "#000000"), float(st.get("shadow_opacity", 0.65)) * text_op
         )
 
-        bold_tag = 1 if st.get("font_weight", "bold") == "bold" else 0
+        raw_weight = str(st.get("font_weight","bold"))
+        weight = int(raw_weight) if re.fullmatch("[1-9]00",raw_weight) else (700 if raw_weight=="bold" else 400)
+        bold_tag = {400:0,700:1}.get(weight,weight)
         italic_tag = 1 if st.get("italic") else 0
         under_tag = 1 if st.get("underline") else 0
         spacing = float(st.get("letter_spacing", 0.0)) * scale_factor
@@ -725,15 +734,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         end_str = ms_to_ass_time(e_ms)
 
         max_text_w = max(120.0, vw * 0.88)
-        main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w, spacing)
-        sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w, spacing) if sec_t else []
+        main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w, spacing, weight, bool(italic_tag))
+        sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w, spacing, weight, bool(italic_tag)) if sec_t else []
 
         # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing
         bg_enabled = bool(st.get("bg_enabled", True))
         bg_opacity = float(st.get("bg_opacity", 0.65))
         if bg_enabled and bg_opacity > 0.01:
             text_w, text_h = _estimate_ass_text_box(
-                main_lines, font_family, px_size, spacing, line_h, sec_lines, sec_px_size
+                main_lines, font_family, px_size, spacing, line_h, sec_lines, sec_px_size, weight, bool(italic_tag)
             )
             pad_x = float(st.get("bg_padding_x", 16)) * scale_factor * float(st.get("scale", 1.0))
             pad_y = float(st.get("bg_padding_y", 8)) * scale_factor * float(st.get("scale", 1.0))
@@ -1413,7 +1422,7 @@ def _compute_video_signature(
             "s": round(float(vid_settings.get("saturation", 1.0)), 3),
         },
         "blur": blur_regions if show_blur else [],
-        "sub_style": sub_style if show_subs else {},
+        "sub_style": sub_style if show_subs or sub_style.get("_layers") else {},
         "cues": visual_cues,
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -1553,7 +1562,7 @@ def _compute_chapter_hash(
             round(float(vid_settings.get("saturation", 1.0)), 3),
         ],
         "blur": ch_blur_specs,
-        "sub_style": sub_style if visual_cues else {},
+        "sub_style": sub_style if visual_cues or sub_style.get("_layers") else {},
         "cues": visual_cues,
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -1755,6 +1764,9 @@ def _render_chapters_parallel(
             ch_filters.append(f"{cur_v}{_ass_filter_arg(ch_ass.name)}[v_sub]")
             cur_v = "[v_sub]"
 
+        if sub_style.get("_layers"):
+            ch_filters.append(f"movie=layers.png[art];{cur_v}[art]overlay=0:0[v_layers]")
+            cur_v="[v_layers]"
         if vw % 2 != 0 or vh % 2 != 0:
             ch_filters.append(f"{cur_v}pad=ceil(iw/2)*2:ceil(ih/2)*2[v_even]")
             cur_v = "[v_even]"
@@ -1949,7 +1961,7 @@ def export_project_video(
     temp_dir.mkdir(parents=True, exist_ok=True)
     cancel_token = cancellation.CHECK.set(cancel_check)
     try:
-        return _export_project_video_impl(
+        result = _export_project_video_impl(
             project=project,
             project_dir=project_dir,
             output_mp4=output_mp4,
@@ -1963,6 +1975,9 @@ def export_project_video(
             progress_callback=progress_callback,
             cancel_check=cancel_check,
         )
+        from backend.studio_clip import verify
+        verify(Path(result['output_path']))
+        return result
     except cancellation.TaskCancelled:
         if not existed_before: output_mp4.unlink(missing_ok=True)
         raise
@@ -2034,7 +2049,18 @@ def _export_project_video_impl(
     blur_regions: List[Dict[str, Any]] = [
         b for b in (project.get("blur_regions") or []) if b.get("enabled", True)
     ]
-    sub_style: Dict[str, Any] = project.get("subtitle_style") or {}
+    from backend.subtitle_engine import source_id
+    cfg=project.get('studio') or {}
+    layers=cfg.get('layers') or []
+    sub_style=dict(project.get('subtitle_style') or {})
+    sub_style['_font_signature']=hashlib.sha256(''.join(d['id'] for d in font_manager.catalog()).encode()).hexdigest()
+    if layers:
+        if fast_softsub or quality_mode=='original_stream_copy':
+            raise ValueError('Chọn xuất đầy đủ để ghép lớp phủ.')
+        from backend.studio_api import Layer
+        layers=[Layer.model_validate(layer).model_dump() for layer in layers]
+        sub_style['_layers']=layers
+        font_manager.draw_layers(layers,project_dir,vw,vh,temp_dir/'layers.png')
     audio_settings: Dict[str, Any] = project.get("audio_settings") or {}
     tracks_state: Dict[str, Any] = project.get("tracks_state") or {}
 
@@ -2116,14 +2142,19 @@ def _export_project_video_impl(
             return_pcm=True,
         )
 
-    source_has_audio = _video_has_audio_stream(video_path)
+    bed=project_dir/'studio'/'cleaned_audio.wav'
+    if not cfg.get('useClean'):
+        bed=video_path
+    elif not bed.is_file() or cfg.get('audioSource')!=source_id(video_path):
+        raise ValueError('Cần tạo lại âm thanh đã lọc cho video này.')
+    source_has_audio = _video_has_audio_stream(bed)
     paced_orig_pcm = None
     audio_inputs = []
     use_silent_bed = (not source_has_audio) or (use_pacing_slowdown and orig_vol <= 0.01)
     if not use_silent_bed:
         if use_pacing_slowdown and orig_vol > 0.01 and len(pacing_segments) > 25:
             paced_orig_pcm = _build_paced_orig_audio_pcm(
-                video_path,
+                bed,
                 pacing_segments,
                 total_dur_sec,
                 temp_dir,
@@ -2137,7 +2168,7 @@ def _export_project_video_impl(
                 audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
             if not use_pacing_slowdown:
                 audio_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
-            audio_inputs.extend(["-i", str(video_path)])
+            audio_inputs.extend(["-i", str(bed)])
     else:
         # Silent or muted-with-pacing base bed matching exact total_dur_sec so amix never truncates TTS/BGM
         audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
@@ -2220,7 +2251,7 @@ def _export_project_video_impl(
     if paced_orig_pcm and paced_orig_pcm.exists():
         paced_orig_pcm.unlink(missing_ok=True)
     has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
-    if not has_mixed_audio and (has_tts or has_bgm):
+    if not has_mixed_audio and (has_tts or has_bgm or bed!=video_path):
         raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
 
     # -------------------------------------------------------------------------
@@ -2375,7 +2406,7 @@ def _export_project_video_impl(
         )
     )
     has_sub_fx = bool(show_subs and render_cues)
-    has_visual_filters = has_color_fx or has_blur_fx or has_sub_fx
+    has_visual_filters = has_color_fx or has_blur_fx or has_sub_fx or bool(layers)
 
     chapters_spec: List[Dict[str, Any]] = []
     if use_pacing_slowdown and len(pacing_segments) > 35:
@@ -2537,6 +2568,9 @@ def _export_project_video_impl(
         v_filters.append(f"{cur_v}{_ass_filter_arg('subtitles_render.ass')}{next_v}")
         cur_v = next_v
 
+    if layers:
+        v_filters.append(f"movie=layers.png[art];{cur_v}[art]overlay=0:0[v_layers]")
+        cur_v="[v_layers]"
     # Ensure even dimensions for libx264 (yuv420p) when filters are active
     if v_filters and (vw % 2 != 0 or vh % 2 != 0):
         step_counter += 1

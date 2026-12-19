@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Str
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from backend.text_normalizer import normalize
 from backend.bilibili_service import bili_svc
 from backend.capcut_service import CapCutService, get_media_duration_ms, get_video_dimensions
 from backend.config import BASE_DIR, DATA_DIR, EXPORT_DIR, PROJECTS_DIR
@@ -37,7 +38,7 @@ from backend.render_service import export_project_video, FFMPEG_EXE
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+app = FastAPI(version="3.4.0-beta", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -270,6 +271,7 @@ class VoicePreviewPayload(BaseModel):
 
 
 class CapCutSTTPayload(BaseModel):
+    retry_ms: Optional[int] = Field(default=None,ge=0)
     language: str = "zh-CN"
     smart_merge: bool = True
 
@@ -987,7 +989,7 @@ def _build_project_dict(
         ],
         "subtitle_style": {
             "displayMode": "vi",
-            "fontFamily": "Segoe UI",
+            "fontFamily": "Be Vietnam Pro",
             "fontSize": 4.1,
             "fontWeight": "bold",
             "italic": False,
@@ -1018,7 +1020,7 @@ def _build_project_dict(
             "posY": 87,
             "scale": 1.0,
             "display_mode": "vi",
-            "font_family": "Segoe UI",
+            "font_family": "Be Vietnam Pro",
             "font_size": 44,
             "font_size_pct": 4.1,
             "font_weight": "bold",
@@ -1926,15 +1928,34 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
     if not video_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file video của dự án")
 
+    initial_cues=json.dumps(proj.get("cues"),sort_keys=True)
     _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
     try:
+        cfg=proj.get('studio') or {}
+        audio=proj_dir/'studio'/'vocals.wav'
+        opts={'studio':{**cfg,'retry_ms':payload.retry_ms},'original':video_path} if cfg.get('stt') else {}
+        if payload.retry_ms is not None and not opts:
+            raise ValueError('Chọn SRT v2 trước khi tách lại một vùng.')
+        if cfg.get('useVoice'):
+            from backend.subtitle_engine import source_id
+            if cfg.get("audioSource")!=source_id(video_path) or not audio.exists():
+                raise ValueError("Cần tách giọng lại hoặc chọn âm thanh gốc.")
         res = capcut_svc.fast_transcribe_to_cues(
-            video_path,
+            audio if cfg.get('useVoice') else video_path, **opts,
             language=payload.language,
             smart_merge=payload.smart_merge,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
         )
         cues = res["cues"]
+        if payload.retry_ms is not None:
+            # Carry edits, translation and voice metadata across identical recognition results.
+            saved={(c['start_ms'],c['end_ms'],c['source_text']):c for c in proj.get('cues',[])}
+            for index,c in enumerate(cues):
+                keep=saved.get((c['start_ms'],c['end_ms'],c['source_text']))
+                if keep:
+                    cues[index]={**keep,'index':index+1}
+                else:
+                    c['id']='cue-'+uuid.uuid4().hex[:16]
         if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
             cues = proj["cues"]
             utts = [
@@ -1954,7 +1975,22 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
             }
 
         def _apply_stt(fresh: Dict[str, Any]) -> None:
+            cancellation.check_cancelled()
+            if json.dumps(fresh.get("cues"),sort_keys=True)!=initial_cues or fresh.get("video_file")!=proj.get("video_file"):
+                raise ValueError("Dự án đã thay đổi. Giữ nguyên phụ đề vừa chỉnh.")
+            if fresh.get("cues") and cfg.get("stt"):
+                backup=proj_dir/".stt"/"before.json"
+                backup.parent.mkdir(exist_ok=True)
+                temp=backup.with_suffix(".tmp")
+                temp.write_text(json.dumps({k:fresh.get(k) for k in ("cues","pacing_plan","stt_report","video_file")}),encoding="utf8")
+                temp.replace(backup)
             fresh["cues"] = cues
+            report=res.get("quality",{})
+            if report:
+                names=[g.get('zh_name') for g in fresh.get('glossary') or [] if isinstance(g,dict) and g.get('zh_name')]
+                report['names']=[{'ms':c['start_ms'],'reason':'Tên nhân vật: '+name}
+                    for c in cues for name in names if name in c['source_text']][:100]
+            fresh["stt_report"]=report
             _invalidate_pacing_plan(fresh)
 
         proj = mutate_project(project_id, _apply_stt)
@@ -2365,6 +2401,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
     target_cue["voice_type"] = voice
 
     text_to_speak = (target_cue.get("translated_text") or target_cue.get("source_text") or "").strip()
+    text_to_speak=normalize(text_to_speak,proj,target_cue)
     if not text_to_speak:
         raise HTTPException(status_code=400, detail="Câu phụ đề chưa có nội dung để đọc")
 
@@ -2387,6 +2424,7 @@ def synthesize_single_cue(project_id: str, payload: SingleTTSPayload) -> Dict[st
             auto_speed_fit=payload.auto_speed_fit,
             max_speed=1.38,
             hard_limit_slot=False,
+            allow_edge_fallback=not (proj.get("studio") or {}).get("lockVoice"),
         )
         if not tts_freshness.audio_present(proj_dir, rel_file) or int(res["duration_ms"]) <= 0:
             raise RuntimeError("File giọng đọc vừa tạo trống hoặc không hợp lệ.")
@@ -2463,10 +2501,14 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     proj_dir = PROJECTS_DIR / project_id
     cues = proj.get("cues") or []
     glossary = proj.get("glossary") or []
+    cfg=proj.get('studio') or {}
+    if cfg.get('lockVoice'):
+        payload.allow_edge_fallback=False
+    started=time.monotonic()
     batch_fields = ("cues", "glossary", "narration_mode", "default_voice", "auto_speed_fit", "pacing_plan")
 
     def signature(project):
-        return json.dumps([film_scope(project), project.get("video_file"),
+        return json.dumps([film_scope(project), project.get("video_file"), project.get("studio"), project.get("genre"), project.get("style_profile"), project.get("genre_tags"),
                            *(project.get(key) for key in batch_fields)], sort_keys=True, ensure_ascii=False)
 
     def audio_paths(project):
@@ -2551,7 +2593,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             if has_any_translation and is_cjk:
                 untranslated_skipped += 1
                 continue
-        text_to_speak = tr_text or src_text
+        text_to_speak = normalize(tr_text or src_text,proj,c)
         if not text_to_speak:
             continue
 
@@ -2559,6 +2601,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         fit_key = tts_freshness.timing_key(c, next_start, payload.auto_speed_fit)
         status = tts_freshness.status(c, proj_dir, text_to_speak, single_voice,
                                       allow_edge=payload.allow_edge_fallback, timing=fit_key)
+        if status == "unverified" and text_to_speak != (tr_text or src_text):
+            status = "stale"
         status_counts[status] = status_counts.get(status, 0) + 1
         if payload.skip_existing or payload.only_needed:
             if status in ("current", "unverified", "timing"):
@@ -2681,7 +2725,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 TTSWorkerPool as _RealTTSWorkerPool,
                 sanitize_vietnamese_tts_text,
             )
-            from backend.capcut_tts_native import DEFAULT_BATCH_SIZE, fetch_batch_recursive
+            from backend.capcut_tts_native import DEFAULT_BATCH_SIZE, batches
 
             use_multicue_batch = (
                 len(tasks) >= 2
@@ -2746,16 +2790,9 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                 dup_map[dkey] = [t]
                             unique_items.append({"task": t, "clean_text": clean_t, "dedup_key": dkey})
 
-                        for start_i in range(0, len(unique_items), batch_size):
+                        for chunk,pairs in batches(unique_items,batch_size,int(cfg.get("batch",1)),resolved_voice,resolved_res_id,cancel_fn,cfg.get("sami")):
                             if _is_job_cancelled(project_id):
                                 break
-                            chunk = unique_items[start_i : start_i + batch_size]
-                            pairs = fetch_batch_recursive(
-                                chunk,
-                                resolved_voice,
-                                resolved_res_id,
-                                cancel_check=cancel_fn,
-                            )
                             matched_ids = {id(it["task"][1]) for it, _ in pairs}
                             missing_items = [it for it in chunk if id(it["task"][1]) not in matched_ids]
 
@@ -2830,7 +2867,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                 project_id,
                                 tts_pct,
                                 100,
-                                f"🎙️ Đang lồng tiếng (Multi-Cue 20 câu/lượt · {max_workers} luồng): {generated_count}/{total_tasks} câu{err_note}...",
+                                f"🎙️ Đang lồng tiếng ({batch_size} câu/lượt · {60*done_count/max(1,time.monotonic()-started):.1f} câu/phút · còn {(total_tasks-done_count)*(time.monotonic()-started)/max(1,done_count):.0f}s): {generated_count}/{total_tasks} câu{err_note}...",
                             )
                             publish_progress()
             else:
@@ -3142,7 +3179,7 @@ def _fix_tts_overlaps_inplace(project_id: str, proj: Dict[str, Any], *,
                 pass
 
         # 2. Fallback to generating fresh TTS audio from CapCut
-        text_to_speak = (c.get("translated_text") or c.get("source_text") or "").strip()
+        text_to_speak = normalize(tts_freshness.cue_text(c),proj,c)
         if not text_to_speak:
             continue
         try:
@@ -3155,6 +3192,7 @@ def _fix_tts_overlaps_inplace(project_id: str, proj: Dict[str, Any], *,
                 auto_speed_fit=True,
                 max_speed=1.38,
                 hard_limit_slot=False,
+                allow_edge_fallback=not (proj.get("studio") or {}).get("lockVoice"),
             )
             if not keep_previous and old_path and old_path != out_path and old_path.exists():
                 try:
@@ -3441,6 +3479,9 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
 from backend.workspace_api import router as workspace_router
 from backend.workspace_store import recover_tasks
 from backend.system_maintenance import router as system_router, cleanup_crash_leftovers
+import sys
+from backend.studio_api import routes as studio_routes
+app.include_router(studio_routes(sys.modules[__name__]))
 app.include_router(workspace_router)
 app.include_router(system_router)
 app.on_event("startup")(recover_tasks)

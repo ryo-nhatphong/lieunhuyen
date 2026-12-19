@@ -43,6 +43,11 @@ def normalize_input_url(raw_token: str) -> str:
     url = match.group(0).rstrip("。），,；;") if match else token
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower()
+    if host=='douyin.com' or host.endswith('.douyin.com'):
+        video_id=re.search(r'/(?:video|note)/(\d+)',parsed.path)
+        if video_id:
+            return 'https://www.douyin.com/video/'+video_id[1]
+        return 'https://'+host+parsed.path+('?'+parsed.query if parsed.query else '')
     if host == "bilibili.com" or host.endswith(".bilibili.com") or not match:
         bv = re.search(r"(?<![A-Za-z0-9])(BV[a-zA-Z0-9]{10})(?![A-Za-z0-9])", parsed.path)
         if bv:
@@ -285,6 +290,7 @@ class MediaDownloaderService:
                             entries.append(
                                 {
                                     "title": item.get("title") or item_url,
+                                    "thumbnail": item.get("thumbnail") or "",
                                     "url": item_url,
                                     "duration_sec": int(item.get("duration") or 0),
                                     "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
@@ -296,6 +302,7 @@ class MediaDownloaderService:
                         entries.append(
                             {
                                 "title": info.get("title") or root_url,
+                                "thumbnail": info.get("thumbnail") or "",
                                 "url": info.get("webpage_url") or root_url,
                                 "duration_sec": int(info.get("duration") or 0),
                                 "extractor": info.get("extractor_key") or "Web",
@@ -555,6 +562,16 @@ class MediaDownloaderService:
                 )
             downloaded_video.unlink(missing_ok=True)
 
+        if (urlsplit(target_url).hostname or '').endswith('.douyin.com'):
+            from backend.studio_clip import verify
+            from backend.audio_studio import ff
+            remux=output_mp4.with_suffix('.remux.mp4')
+            try:
+                ff('-i',output_mp4,'-map','0:v:0','-map','0:a:0','-c','copy','-movflags','+faststart',remux)
+                verify(remux)
+                remux.replace(output_mp4)
+            finally:
+                remux.unlink(missing_ok=True)
         cues: List[Dict[str, Any]] = []
         sub_source = "none"
         sub_files = sorted(

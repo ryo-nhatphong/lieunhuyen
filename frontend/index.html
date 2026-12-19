@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/tokens.css" />
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/subtitle_style.css" />
+  <link rel="stylesheet" href="/studio.css" />
 </head>
 <body>
   <!-- UNIFIED TOPBAR: PROJECT · PIPELINE · LAYOUT/MORE · EXPORT -->
@@ -41,6 +42,7 @@
 
     <!-- GROUP 2: 3-STEP AI PIPELINE -->
     <div class="pipeline-stepper" role="group" aria-label="Dubbing pipeline">
+      <button type="button" id="cwLaunch" class="seg-btn" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4"/></svg> Studio</button>
       <button type="button" class="step-btn" id="btnFastCapCutSTT">
         <span class="step-num" aria-hidden="true">1</span>
         <span data-i18n="st.step1">Extract SRT</span>
@@ -377,6 +379,7 @@
               <button type="button" class="btn btn-sm btn-primary" id="btnOpenExportFromTab" data-i18n="st.exportMp4">Export MP4</button>
             </div>
           </div>
+          <button type="button" class="btn btn-sm" data-open-studio="clips">Studio Clip · Cắt cảnh và trailer</button>
           <div id="exportHistoryContainer" class="cue-list" style="flex:1; overflow-y:auto;"></div>
         </div>
       </div>
@@ -741,8 +744,13 @@
           <label class="modal-field-title" for="exportQualityModeSelect" data-i18n="mod.exportMode">Export mode</label>
           <select id="exportQualityModeSelect" style="width:100%; padding:7px 10px;">
             <option value="original_crf16" selected data-i18n="mod.modeFull">Full (Subtitles, blur, audio)</option>
+            <option value="balanced">Cân bằng · CRF 21</option>
+            <option value="custom">Tùy chỉnh bitrate / CRF</option>
             <option value="original_stream_copy" data-i18n="mod.modeFast">Fast (Stream copy + softsub)</option>
           </select>
+          <div id="cwCustom" hidden><label>Bitrate (kb/s) <input type="number" min="500" max="30000" value="5000" id="cwBitrate"></label>
+          <label>CPU CRF <input id="cwCrf" type="number" min="14" max="29" value="19"></label></div>
+
         </div>
 
         <label class="chip-toggle"><input type="checkbox" id="exportCpuOnly" /> Chỉ dùng CPU khi mã hóa</label>
@@ -992,6 +1000,8 @@
   <script src="/subtitle_style_panel.js"></script>
   <script src="/subtitle_preview_canvas.js"></script>
   <script src="/app.js"></script>
+  <dialog id="cwStudio" aria-label="CineWeave Studio"></dialog>
+  <script src="/studio.js"></script>
   <script src="/film_names.js"></script>
   <script src="http://127.0.0.1:8080/visual_actor.js" defer></script>
 </body>

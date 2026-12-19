@@ -558,6 +558,7 @@ class CapCutService:
         smart_merge: bool = True,
         chunk_duration_sec: int = 600,
         progress_callback: Optional[Any] = None,
+        studio=None, original=None,
     ) -> Dict[str, Any]:
         """
         Upload audio to CapCut STT (same engine as CapCut Auto Captions) and return cues + .srt string.
@@ -570,7 +571,15 @@ class CapCutService:
 
         # Build chunk intervals (each 600s = 10 mins)
         chunks = []
-        if total_dur_sec <= chunk_duration_sec + 60:
+        from backend import subtitle_engine as engine
+        from backend.tab_context import ContextPool
+        from dataclasses import replace
+        session=None
+        if studio and studio.get("stt") in engine.PRESETS:
+            session=engine.Session(media_path,total_dur_sec,language,studio)
+            chunks=session.chunks
+            language=session.language
+        elif total_dur_sec <= chunk_duration_sec + 60:
             chunks.append((0, 0.0, None))
         else:
             idx = 0
@@ -584,23 +593,18 @@ class CapCutService:
             progress_callback(10, 100, f"⚡ Đang tách âm thanh & gửi lên CapCut ASR ({len(chunks)} phân đoạn)...")
 
         def _process_chunk(chunk_info):
+            cancellation.check_cancelled()
+            return session.run(chunk_info,_recognize) if session else _recognize(chunk_info)
+
+        def _recognize(chunk_info):
             c_idx, start_s, dur_s = chunk_info
-            trash_temp = Path("F:/Trash/Temp")
-            temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{media_path.stem}.mp3"
-            if trash_temp.exists() or Path("F:/Trash").exists():
-                try:
-                    trash_temp.mkdir(parents=True, exist_ok=True)
-                    cand = trash_temp / f"_stt_chunk_{c_idx:04d}_{media_path.stem}_{int(time.time()*1000)}.mp3"
-                    cand.touch()
-                    cand.unlink(missing_ok=True)
-                    temp_audio = cand
-                except OSError:
-                    pass
+            import uuid
+            temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{uuid.uuid4().hex}.mp3"
             try:
-                extract_audio_for_stt(media_path, temp_audio, start_sec=start_s, duration_sec=dur_s)
+                extract_audio_for_stt(session.audio if session else media_path, temp_audio, start_sec=start_s, duration_sec=dur_s)
                 upload_target = temp_audio
             except Exception as exc:
-                if len(chunks) == 1 and media_path.stat().st_size <= 40 * 1024 * 1024:
+                if not session and len(chunks) == 1 and media_path.stat().st_size <= 40 * 1024 * 1024:
                     upload_target = media_path
                 else:
                     raise RuntimeError(f"Không tách được âm thanh phân đoạn {c_idx + 1}: {exc}") from exc
@@ -621,6 +625,8 @@ class CapCutService:
                         sub_result = local_client.extract_subtitles(stt_res)
                         last_err = None
                         break
+                    except cancellation.TaskCancelled:
+                        raise
                     except Exception as exc:
                         last_err = exc
                         if attempt < 2:
@@ -636,7 +642,7 @@ class CapCutService:
                             text=u.text,
                             start_time=int(u.start_time) + offset_ms,
                             end_time=int(u.end_time) + offset_ms,
-                            words=u.words,
+                            words=[replace(w,start_time=w.start_time+offset_ms,end_time=w.end_time+offset_ms) for w in (u.words or [])] if session else u.words,
                             translation_text=u.translation_text,
                         )
                     )
@@ -659,7 +665,7 @@ class CapCutService:
         else:
             chunk_results = {}
             done_cnt = 0
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ContextPool(max_workers=session.workers if session else 4) as pool:
                 futs = {pool.submit(_process_chunk, ch): ch[0] for ch in chunks}
                 for fut in as_completed(futs):
                     c_idx, utts = fut.result()
@@ -670,11 +676,22 @@ class CapCutService:
                         progress_callback(
                             pct,
                             100,
-                            f"⚡ Đã tách phụ đề {done_cnt}/{len(chunks)} phân đoạn (10 phút/đoạn)...",
+                            f"⚡ Đã tách phụ đề {done_cnt}/{len(chunks)} phân đoạn...",
                         )
             for c_idx in sorted(chunk_results.keys()):
                 all_utterances.extend(chunk_results[c_idx])
 
+        if session:
+            if len(chunks)>1:
+                all_utterances,session.report['duplicates']=engine.reconcile([chunk_results[i] for i in sorted(chunk_results)])
+            if not all_utterances:
+                raise ValueError('Không tìm thấy thoại. Giữ nguyên phụ đề hiện tại.')
+            if studio.get('ocr'):
+                from backend.srt_refiner import refine_cues_with_hardsub_ocr
+                copies=[replace(u) for u in all_utterances]
+                refine_cues_with_hardsub_ocr(original or media_path,copies,max_workers=2)
+                session.report['ocr']=[{'ms':u.start_time,'reason':v.text} for u,v in zip(all_utterances,copies) if u.text!=v.text]
+            session.inspect(all_utterances,total_dur_sec)
         if smart_merge and all_utterances:
             if progress_callback:
                 progress_callback(90, 100, "🎯 Đang phân tích tone giọng (Pitch F0) & ngắt câu hội thoại...")
@@ -707,6 +724,7 @@ class CapCutService:
             "srt_content": final_sub.to_srt(use_translation=False),
             "total": len(cues),
             "chunks_processed": len(chunks),
+            "quality": session.report if session else {},
         }
 
     def generate_tts_file(
@@ -864,11 +882,14 @@ class CapCutService:
         raw_path = output_path.with_name(f"{output_path.stem}_raw.mp3")
         trimmed_tmp: Optional[Path] = None
         try:
-            resp = requests.get(url, timeout=45.0, allow_redirects=True)
-            resp.raise_for_status()
-            if not resp.content:
-                raise RuntimeError("File MP3 tải từ CapCut trống.")
-            raw_path.write_bytes(resp.content)
+            if artifact.get("mp3"):
+                raw_path.write_bytes(artifact["mp3"])
+            else:
+                resp = requests.get(url, timeout=45.0, allow_redirects=True)
+                resp.raise_for_status()
+                if not resp.content:
+                    raise RuntimeError("File MP3 tải từ CapCut trống.")
+                raw_path.write_bytes(resp.content)
             raw_duration_ms = get_media_duration_ms(raw_path) or int(artifact.get("duration") or 1000)
             applied_speed = 1.0
             src_for_final = raw_path
@@ -921,7 +942,7 @@ class CapCutService:
                 "raw_duration_ms": raw_duration_ms,
                 "duration_ms": final_duration_ms,
                 "applied_speed": round(applied_speed, 2),
-                "engine": "capcut-tts-api",
+                "engine": "sami" if artifact.get("mp3") else "capcut-tts-api",
             }
         finally:
             for p_tmp in (raw_path, trimmed_tmp):

@@ -346,7 +346,7 @@
       const secFontPx = Math.max(9, fontPx * 0.78);
       const maxTextWidth = vRect.w * 0.88;
 
-      const fontPrefix = `${style.italic ? "italic " : ""}${style.fontWeight === "bold" ? "700 " : "400 "}`;
+      const fontPrefix = `${style.italic ? "italic " : ""}${style.fontWeight === "bold" ? "700 " : (Number(style.fontWeight)||400)+" "}`;
       ctx.font = `${fontPrefix}${fontPx}px "${style.fontFamily}", "Segoe UI", sans-serif`;
       const primaryLines = this._wrapText(
         ctx,
