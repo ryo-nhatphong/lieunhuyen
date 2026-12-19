@@ -167,3 +167,7 @@ Gộp nhiều tập thành một dự án, nối nhanh MP4 tương thích, dọn
 ## Cập nhật luật 3.1.1
 
 Đã nhập luật phát hành 3.1.1 từ commit `977c2af` của nhánh `v3.1`, cùng ADR-0002 và thay đổi xác thực của Knowledge Sync. Khi phát hành, làm theo `RELEASE_RULES.md`. Script `release_version.py` cũ tự đẩy Knowledge và chưa thực hiện quy trình 3.1.1.
+
+## v3.4.0-beta
+
+Phát hành thử nghiệm từ eac8d5c trên nền 3.3.6 Hotfix. [Ghi chú và giới hạn](docs/RELEASE_v3.4.0-beta.md).
