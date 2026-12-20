@@ -258,6 +258,7 @@ Hãy trả về DUY NHẤT 1 JSON object hợp lệ (không giải thích thêm)
     "hierarchy": "Cách xưng hô bề trên - kẻ dưới / chức vị",
     "system": "Cách dịch thông báo hệ thống / quy tắc nếu có"
   }},
+  "key_locations": [{{"zh": "Địa danh tiếng Trung", "vi": "Tên Hán-Việt chuẩn"}}],
   "key_characters": [
     {{
       "zh": "Tên tiếng Trung gốc",
@@ -346,6 +347,9 @@ def build_auto_story_bible(
             for k in ("narrator", "ally", "enemy", "hierarchy", "system")
         }
 
+        locations = parsed.get("key_locations")
+        if not isinstance(locations, list):
+            locations = []
         clean_chars: List[Dict[str, str]] = []
         raw_chars = parsed.get("key_characters")
         if isinstance(raw_chars, list):
@@ -377,6 +381,13 @@ def build_auto_story_bible(
             "tone_guide": str(parsed.get("tone_guide") or defaults["tone_guide"]).strip(),
             "pronoun_rules": pronoun_rules,
             "key_characters": clean_chars,
+            "key_locations": [
+                {"zh": loc["zh"].strip(), "vi": loc["vi"].strip()}
+                for loc in locations[:20]
+                if isinstance(loc, dict) and isinstance(loc.get("zh"), str)
+                and isinstance(loc.get("vi"), str) and loc["zh"].strip()
+                and loc["vi"].strip() and not _CJK_RE.search(loc["vi"])
+            ],
             "source": "ai",
         }
     except Exception:

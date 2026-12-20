@@ -145,6 +145,10 @@ def _finish_job(project_id: str, extra: Optional[Dict[str, Any]] = None, error: 
                 job["status"] = "completed"
                 if not (extra and extra.get("quota_paused")):
                     job["percent"] = 100.0
+                    job["completed_items"] = int(job.get("total_items") or job.get("completed_items") or 1)
+                    job["eta_sec"] = 0
+                    if not (extra and "detail" in extra):
+                        job["detail"] = "✅ Hoàn tất."
             if extra:
                 job.update(extra)
     token = _JOB_CANCEL_TOKENS.pop(_job_token_key(project_id), None)
@@ -1969,7 +1973,7 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
                 for c in cues
             ]
             srt_str = SubtitleResult(utterances=utts).to_srt()
-            _finish_job(project_id)
+            _finish_job(project_id, extra={"detail": f"✅ Đã tách xong {len(cues)} câu phụ đề."})
             return {
                 "project": proj,
                 "srt_content": srt_str,
@@ -1997,7 +2001,7 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
 
         proj = mutate_project(project_id, _apply_stt)
 
-        _finish_job(project_id)
+        _finish_job(project_id, extra={"detail": f"✅ Đã tách xong {len(cues)} câu phụ đề."})
         return {
             "project": proj,
             "srt_content": res["srt_content"],
@@ -2807,7 +2811,10 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                 continue
                             if use_global_pacing and spoken_key:
                                 dup_map[dkey] = [t]
-                            unique_items.append({"task": t, "clean_text": clean_t, "dedup_key": dkey})
+                            unique_items.append({
+                                "index": c_t.get("index", idx_t + 1), "task": t,
+                                "clean_text": clean_t, "dedup_key": dkey,
+                            })
 
                         for chunk, pairs in batches(
                             unique_items, batch_size, None, resolved_voice, resolved_res_id,
@@ -3061,7 +3068,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         if not (tab_context.CURRENT.get() or {}).get("closed"):
             proj = publish_progress()
             publish_completed = True
-        _finish_job(project_id)
+        _finish_job(project_id, extra={"detail": f"✅ Hoàn tất lồng tiếng {generated_count} câu (lỗi: {failed_count})."})
         return {
             "project": proj,
             "cancelled": _is_job_cancelled(project_id),

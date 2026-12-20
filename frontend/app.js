@@ -52,6 +52,7 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
     clearInterval(state.progressTimer);
     state.progressTimer = null;
   }
+  state.progressFinalDetail = "";
   state.activeJobProjectId = projectId;
   state.progressReattached = Boolean(reattached);
   state.jobCancelled = false;
@@ -88,8 +89,17 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
       const res = await fetch(`/api/projects/${projectId}/progress`);
       if (!res.ok) return;
       const job = await res.json();
-      if (!job) return;
+      if (!job || timer !== state.progressTimer || state.progressFinalDetail) return;
       if (job.active === false) {
+        if (seenActive && job.status === "completed" && !job.quota_paused) {
+          state.progressFinalDetail = job.detail || "✅ Hoàn tất.";
+          const prefix = isDlModal ? "dlModalProgress" : "taskProgress";
+          const suffix = isDlModal ? "" : "Text";
+          el(prefix + "Step" + suffix).textContent = state.progressFinalDetail;
+          el(prefix + "Pct" + suffix).textContent = "100%";
+          el(prefix + "Fill").style.width = "100%";
+          el(prefix + "Eta" + suffix).textContent = "";
+        }
         if (job.cancelled) {
           state.jobCancelled = true;
           stopProgressPolling(true);
@@ -148,8 +158,9 @@ function startProgressPolling(projectId, initialTitle = "Đang xử lý tác v�
     } catch (_) {}
   };
 
+  const timer = setInterval(pollOnce, 420);
+  state.progressTimer = timer;
   if (reattached) pollOnce();
-  state.progressTimer = setInterval(pollOnce, 420);
 }
 
 async function syncActiveProjectProgress(projectId) {
@@ -344,6 +355,8 @@ function stopProgressPolling(hideImmediate = true) {
     if (hideImmediate) {
       dlWrap.style.display = "none";
     } else {
+      el("dlModalProgressStep").textContent = state.progressFinalDetail || "✅ Hoàn tất.";
+      el("dlModalProgressEta").textContent = "";
       el("dlModalProgressPct").textContent = "100%";
       el("dlModalProgressFill").style.width = "100%";
       state.dlHideTimer = setTimeout(() => {
@@ -355,6 +368,8 @@ function stopProgressPolling(hideImmediate = true) {
   if (hideImmediate) {
     wrap.classList.remove("active");
   } else if (wrap.classList.contains("active")) {
+    el("taskProgressStepText").textContent = state.progressFinalDetail || "✅ Hoàn tất.";
+    el("taskProgressEtaText").textContent = "";
     el("taskProgressPctText").textContent = "100%";
     el("taskProgressFill").style.width = "100%";
     state.progressHideTimer = setTimeout(() => {

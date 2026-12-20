@@ -78,6 +78,32 @@ STYLE_PRESETS: Dict[str, str] = {
     "review_phim": "Thuyết minh / Review phim, ngắn gọn, súc tích, văn phong tự sự hấp dẫn",
 }
 
+
+def _boundary_hints(cues):
+    """Mark Chinese fragments that are easy to pull across a subtitle boundary."""
+    hints = {}
+    for left, right in zip(cues, cues[1:]):
+        a, b = ((c.get("source_text") or "").strip() for c in (left, right))
+        if not a or not b:
+            continue
+        i, j = int(left["index"]), int(right["index"])
+        tail = re.search(r"(?<=.)(当年|那天|当时|如今|现在|后来|此时|昨天|明天)[这那][^，。！？]{1,6}$", a)
+        if tail:
+            hints[i] = f"Cuối dòng phải dịch cả cụm ‘{tail.group()}’ rồi ngắt bằng ..."
+            hints[j] = f"Bắt đầu ngay từ ‘{b[:5]}’, không lặp cụm ‘{tail.group()}’."
+        if re.search(r"[把将].+都给我$", a):
+            hints[i] = "Giữ tân ngữ và lời ra lệnh ở đây, để động từ hành động ở dòng sau."
+            hints[j] = f"Bắt đầu bằng hành động ‘{b[:3]}’."
+        if len(a) >= 2 and a[-2] == "的" and re.match(r"^.[你我他她它]", b):
+            word = a[-1] + b[0]
+            qt_engine.ensure_loaded()
+            meaning = qt_engine.vietphrase.get(word)
+            if meaning:
+                hints[i] = f"Dịch hết phần này, kể cả từ bị cắt ‘{word}’ ({qt_engine.primary_meaning(meaning)})."
+                hints[j] = f"Chữ đầu thuộc từ ‘{word}’ đã dịch. Chỉ dịch từ ‘{b[1:6]}’ trở đi."
+    return hints
+
+
 MASTER_TRANSLATION_PROMPT = """Nhiệm vụ của bạn là chuyển ngữ danh sách các câu thoại gốc (kèm thời lượng hiển thị tính bằng giây) sang tiếng Việt sao cho tự nhiên, trôi chảy, đủ nghĩa và khớp nhịp thuyết minh.
 
 Dữ liệu cấu hình đầu vào:
@@ -87,8 +113,14 @@ Từ điển thuật ngữ / Tên riêng cố định (Glossary): {glossary_json
 {previous_context_block}
 
 Quy tắc xử lý bắt buộc:
+Tuân thủ trường ranh_gioi nếu có. Dịch đúng 1-1 theo từng index. Không gộp nghĩa câu N+1 vào N hay đẩy vế cuối của N sang N+1.
+Ranh giới index ưu tiên cao hơn độ trôi chảy, ngữ pháp và tốc độ đọc. Nếu ASR cắt lửng, chỉ dịch phần nghĩa thuộc index đó, dùng dấu ... để nối ý. Không tự hoàn chỉnh một câu thiếu vị ngữ bằng động từ ở dòng sau.
+Ví dụ (dấu | phân cách hai index):
+- 他走了那天这封信 | 就被烧了 → Anh ấy đi rồi. Hôm ấy, bức thư này... | ...đã bị đốt.
+- 把院子里的人都给我 | 赶出去 → Tất cả người trong sân, các ngươi hãy... | ...đuổi hết ra cho ta!
+Nếu ASR chẻ đôi một từ, dịch trọn từ đúng một lần ở nơi bắt đầu từ đó. Giữ mọi cụm còn lại đúng dòng gốc.
 1. Hiệu đính lỗi nhận diện giọng nói (ASR Error Correction): Văn bản gốc được trích xuất từ âm thanh nên có thể bị sai từ đồng âm hoặc thiếu dấu câu. Hãy dựa vào mạch ngữ cảnh của các câu trước/sau để suy luận đúng nghĩa gốc trước khi dịch.
-2. Trôi chảy, đủ nghĩa & có khoảng nghỉ (Natural Dubbing Pacing): Đặt **đầy đủ nghĩa và giữ trọn chủ–vị–tân ngữ** làm ưu tiên số 1; tuyệt đối không cắt xén cụt lủn làm mất nghĩa. Đồng thời diễn đạt gọn gàng theo tốc độ nói tự nhiên (~4.2–4.5 từ/giây trên `duration_sec`) để giữ được khoảng nghỉ tự nhiên giữa các câu.
+2. Trôi chảy, đủ nghĩa & có khoảng nghỉ (Natural Dubbing Pacing): Giữ đủ các thành phần có trong chính index đó, kể cả khi cuối dòng đã bắt đầu câu mới. Đồng thời diễn đạt gọn gàng theo tốc độ nói tự nhiên (~4.2–4.5 từ/giây trên `duration_sec`) để giữ được khoảng nghỉ tự nhiên giữa các câu.
 3. Viết hoa & Phiên âm Tên Riêng / Tên Nước Ngoài thành Hán-Việt: BẮT BUỘC viết hoa chữ cái đầu mỗi tiếng của mọi tên người, địa danh, tông môn, tổ chức, biệt danh, danh hiệu/thần khí riêng (ví dụ: Hàn Bối Tháp, Hà Nhân, Giang Thành, Cửu Châu, Tự Do Liên Minh, Trần Trác, Lê Niệm). Đặc biệt, mọi tên người/địa danh/thuật ngữ nước ngoài được viết bằng chữ Hán phiên âm (ví dụ: 韩贝塔 → Hàn Bối Tháp, 杰克 → Kiệt Khắc, 艾丽丝 → Ngải Lệ Ti, 亚瑟 → Á Sắt, 维多利亚 → Duy Đa Lợi Á, 罗斯 → La Tư) PHẢI chuyển sang âm Hán-Việt thuần túy; TUYỆT ĐỐI KHÔNG dịch ngược ra tiếng Anh/La-tinh (như Hàn Beta, Jack, Alice).
 4. Đổi ngôi xưng hô linh hoạt theo Bối cảnh & Quan hệ: Căn cứ trường `speaker`, bảng `Glossary` và mạch hội thoại liền trước để tự đổi ngôi phù hợp (dẫn chuyện ngôi 3 dùng hắn/anh ta/tên nhân vật; bề trên–kẻ dưới dùng Sư tôn/Tiền bối–con/vãn bối hoặc Lão phu–ngươi; ngang hàng dùng tôi–cậu/huynh–đệ; đối địch dùng ta–ngươi). Nếu có Mẫu tham chiếu phía trên, ưu tiên tuyệt đối văn phong và cách xưng hô của Mẫu tham chiếu đó.
 5. Ngắt dòng thẩm mỹ & Định dạng JSON: Nếu câu dài hơn 42 ký tự, chèn `\\n` tại chỗ ngắt cụm từ hợp lý (tối đa 2 dòng). Chỉ trả về duy nhất mảng JSON hợp lệ gồm đúng đủ các `index`:
@@ -99,6 +131,7 @@ Quy tắc xử lý bắt buộc:
   }}
 ]
 
+Trước khi trả kết quả, kiểm tra từng dòng có dịch đủ phần cuối văn bản gốc và không mượn động từ, thời gian, chủ ngữ của dòng liền kề.
 Danh sách câu thoại gốc cần xử lý:
 {transcript_block}"""
 
@@ -524,13 +557,15 @@ Transcript:
                                 result[int(item["index"])] = str(item["translated_text"]).strip()
                         break
         except Exception:
-            for m in re.finditer(
-                r'["\']?index["\']?\s*:\s*(\d+).*?["\']?translated_text["\']?\s*:\s*["\'](.*?)["\'](?:\s*[,}\]])',
-                cleaned,
-                re.DOTALL,
-            ):
-                txt = m.group(2).replace(r"\n", "\n").replace(r'\"', '"').strip()
-                result[int(m.group(1))] = txt
+            # Recover complete objects independently, even in a truncated array.
+            decoder = json.JSONDecoder()
+            for match in re.finditer(r"\{", cleaned):
+                try:
+                    row, _ = decoder.raw_decode(cleaned, match.start())
+                    if isinstance(row.get("translated_text"), str):
+                        result[int(row["index"])] = row["translated_text"].strip()
+                except (ValueError, TypeError, KeyError):
+                    continue
 
         # Fallback if model returned plain lines: [1] ...
         if not result:
@@ -816,7 +851,11 @@ Transcript:
         glossary_clean.extend({"zh": r["zh"], "vi": r["vi"]} for r in rules)
         seen_gl_zh = {r["zh"] for r in rules}
         # Priority 1: Characters locked by Auto Story Bible (guarantees name, gender & pronoun consistency)
-        for ch in (auto_bible.get("key_characters") or []):
+        for ch in [*(auto_bible.get("key_characters") or []),
+                   *(auto_bible.get("key_locations") or []),
+                   *(auto_bible.get("locations") or [])]:
+            if not isinstance(ch, dict):
+                continue
             zh = (ch.get("zh") or "").strip()
             vi = (ch.get("vi") or "").strip()
             if zh and vi and zh not in seen_gl_zh:
@@ -950,6 +989,7 @@ Transcript:
         )
         style_reference_block = auto_context_block
 
+        boundary_hints = _boundary_hints(cues)
         batch_size = 36
         total_batches = max(1, (len(target_cues) + batch_size - 1) // batch_size)
         cue_pos_by_idx = {int(c["index"]): pos for pos, c in enumerate(cues)}
@@ -1068,6 +1108,8 @@ Transcript:
                     ),
                     "text": (c.get("source_text") or "").strip(),
                 }
+                if cid in boundary_hints:
+                    item["ranh_gioi"] = boundary_hints[cid]
                 item.update(cue_context(c))
                 if cid in fuzzy_hints:
                     _, h_vi, _ = fuzzy_hints[cid]
@@ -1128,13 +1170,21 @@ Transcript:
                 if evidence:
                     with _tm_lock:
                         knowledge_tm.learn_names(film, evidence)
-                        rules[:] = knowledge_tm.name_rules(film)
+                        rules[:] = watch_learn.effective_rules(locked_terms, knowledge_tm.name_rules(film))
             return parsed
 
         import threading as _threading
         from concurrent.futures import ThreadPoolExecutor as _TPE
 
         _tm_lock = _threading.Lock()
+        translated_here = []
+
+        def reconcile_translations():
+            if film and translated_here:
+                final_rules = watch_learn.effective_rules(locked_terms, knowledge_tm.name_rules(film))
+                if final_rules:
+                    film_names.reconcile_names(translated_here, final_rules, knowledge_tm.name_evidence(film))
+
         failed_batches = 0
         consecutive_errors = 0
         active_cloud_model = ds_model if use_deepseek else model
@@ -1204,6 +1254,7 @@ Transcript:
                             pairs.append(((c.get("source_text") or "").strip(), val))
                             if not had_cjk and val and not _has_cjk(val):
                                 clean_for_tm.append(c)
+                    translated_here.extend(saved_in_batch)
                     gemini_hit_count += len(saved_in_batch)
                     done_so_far = min(total_all, done_so_far + len(saved_in_batch))
                     if clean_for_tm:
@@ -1304,6 +1355,7 @@ Transcript:
                     "style_profile": style_profile,
                     "auto_context_bible": auto_bible,
                 }
+            reconcile_translations()
             esc = int(hyb.get("escalated", 0))
             tk = " · Local cứu hộ Quota" if hyb.get("local_takeover") else ""
             engine_label = (
@@ -1420,6 +1472,7 @@ Transcript:
                         if not c.get('name_review') and not had_cjk and val and not _has_cjk(val):
                             clean_for_tm.append(c)
                 if saved_in_batch:
+                    translated_here.extend(saved_in_batch)
                     gemini_hit_count += len(saved_in_batch)
                 if clean_for_tm:
                     learn_resolved(clean_for_tm)
@@ -1460,6 +1513,8 @@ Transcript:
                     "style_profile": style_profile,
                     "auto_context_bible": auto_bible,
                 }
+
+        reconcile_translations()
 
         if norm_mode == "hybrid_deepseek":
             engine_label = f"Hybrid DeepSeek (TM {tm_hit_count} · Local {local_hit_count} · DeepSeek {gemini_hit_count})"

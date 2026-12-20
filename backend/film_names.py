@@ -83,3 +83,45 @@ def pending(cue, rules):
     signature = [cue.get('source_text'), cue.get('translated_text'), [(r['zh'], r['vi']) for r in missing]]
     stamp = json.dumps(signature, ensure_ascii=False)
     return ([] if cue.get('name_approval') == stamp else missing), stamp
+
+
+def reconcile_names(cues, rules, evidence):
+    """Repair only a unique, attested spelling in newly translated lines."""
+    owners = {}
+    variants = {}
+    for row in [*rules, *evidence]:
+        spelling = " ".join(row["vi"].split()).casefold()
+        owners.setdefault(spelling, set()).add(row["zh"])
+        variants.setdefault(row["zh"], set()).add(spelling)
+
+    for cue in cues:
+        missing = review_cue(cue, rules)
+        if not missing:
+            cue.pop("name_review", None)
+            continue
+        cue["name_review"] = True
+        if len(missing) != 1 or cue.get("name_approval"):
+            continue
+        rule = missing[0]
+        text = cue["translated_text"]
+        matches = []
+        for variant in variants[rule["zh"]]:
+            match = mentions(text, variant)
+            if match:
+                if len(owners[variant]) != 1 or mentions(text[match.end():], variant):
+                    break
+                matches.append(match)
+        else:
+            if len(matches) != 1:
+                continue
+            match = matches[0]
+            old = match.group()
+            name = rule["vi"].upper() if old.isupper() else rule["vi"]
+            if len(old.split()) == len(name.split()):
+                words = iter(name.split())
+                name = re.sub(r"\S+", lambda _: next(words), old)
+            fixed = text[:match.start()] + name + text[match.end():]
+            if not conflicts(rules, cue["source_text"], fixed):
+                cue["translated_text"] = fixed
+                cue.pop("name_review", None)
+                reset_voice(cue)

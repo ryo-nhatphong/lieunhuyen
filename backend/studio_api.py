@@ -122,6 +122,11 @@ def routes(api):
         root.mkdir(exist_ok=True)
         return p, folder, root
 
+    @r.get("/api/studio/config")
+    def studio_config():
+        from backend import sami
+        return {"sami_configured": sami.is_configured()}
+
     @r.get("/api/studio/system")
     def system():
         return dict(

@@ -222,7 +222,7 @@ class Media(unittest.TestCase):
             self.assertGreater(buf[-1].max(), 0)
 
     def test_stt_resume(self):
-        with patch("backend.capcut_service.CapCutClient") as client:
+        with patch("backend.capcut_tts_native.make_fresh_capcut_client") as client:
             client.return_value.extract_subtitles.return_value = SubtitleResult(
                 [Utterance("Hello", 10, 850, [Word("Hello", 10, 850)])]
             )
@@ -236,7 +236,7 @@ class Media(unittest.TestCase):
             self.assertTrue((self.folder / ".stt").exists())
 
     def test_no_overwrite_empty(self):
-        with patch("backend.capcut_service.CapCutClient") as client:
+        with patch("backend.capcut_tts_native.make_fresh_capcut_client") as client:
             client.return_value.extract_subtitles.return_value = SubtitleResult()
             with self.assertRaises(ValueError):
                 CapCutService().fast_transcribe_to_cues(

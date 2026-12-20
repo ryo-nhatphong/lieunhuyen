@@ -20,7 +20,8 @@ DEFAULT_BATCH_SIZE = 20
 _gate = threading.Lock()
 _resume = 0.0
 _epoch = 0
-AUTO_BATCH_LIMIT = 6
+_next_submit = 0.0
+AUTO_BATCH_LIMIT = 3
 _api_slots = threading.BoundedSemaphore(AUTO_BATCH_LIMIT)
 
 
@@ -59,7 +60,17 @@ def wait_ready(cancel_check=None):
         _sleep_cancelable(delay, cancel_check)
 
 
-
+def _wait_for_submit(cancel_check):
+    global _next_submit
+    while True:
+        cancellation.check_cancelled(cancel_check)
+        with _gate:
+            now = time.monotonic()
+            delay = max(_resume, _next_submit) - now
+            if delay <= 0:
+                _next_submit = now + 1.0
+                return
+        _sleep_cancelable(delay, cancel_check)
 
 
 class BatchWindow:
@@ -136,6 +147,8 @@ def submit_and_query_multicue(
         try:
             if job is None:
                 client = client_factory()
+                if sleep_fn is None:
+                    _wait_for_submit(cancel_check)
                 create_res = client.create_tts_task(
                     texts[0] if len(texts) == 1 else texts,
                     voice=voice,
@@ -236,8 +249,12 @@ def fetch_batch_recursive(
             ordered = [by_text.get(t) for t in texts]
         else:
             ordered = []
+        good = {id(a) for a in valid}
+        missing = [item.get("index", "?") for i, item in enumerate(items)
+                   if not ordered or id(ordered[i]) not in good]
+        if missing:
+            logger.warning("[CapCut Multi-Cue] Thiếu hoặc không xác định được link cho câu %s", missing)
         if valid and ordered:
-            good = {id(a) for a in valid}
             result = []
             for item, art in zip(items, ordered):
                 if id(art) in good:
@@ -267,7 +284,8 @@ def fetch_batch_recursive(
             logger.error("[CapCut Multi-Cue] Câu đơn lỗi: %s", exc)
             return []
         logger.warning(
-            "[CapCut Multi-Cue] Lỗi batch(%d): %s — tự chia đôi...", len(items), exc
+            "[CapCut Multi-Cue] Lỗi %s, chia đôi lô câu %s",
+            type(exc).__name__, [item.get("index", "?") for item in items]
         )
 
     if len(items) == 1:
@@ -287,7 +305,9 @@ def batches(
 ):
     """workers=None selects automatic scheduling. Preserve source order."""
     from backend.tab_context import ContextPool
-    from backend.sami import synthesize
+    from backend.sami import is_configured, synthesize
+
+    sami = sami and is_configured()
     from threading import Event
 
     offline = Event()

@@ -7,10 +7,16 @@ import requests
 from backend import cancellation
 
 
+def is_configured() -> bool:
+    return os.getenv("CW_SAMI_URL", "").startswith("https://") and bool(
+        os.getenv("CW_SAMI_TOKEN", "").strip()
+    )
+
+
 def synthesize(text, voice):
     url = os.getenv("CW_SAMI_URL", "")
     key = os.getenv("CW_SAMI_TOKEN")
-    if not url.startswith("https://") or not key:
+    if not is_configured():
         raise ValueError("Thiếu cấu hình SAMI")
     cancellation.check_cancelled()
     response = requests.post(

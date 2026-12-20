@@ -50,7 +50,9 @@ class CancellationTests(TabTests):
                 while not processes and time.time()<deadline:time.sleep(.02)
                 self.client.post('/api/projects/fixture/cancel-job',headers=self.headers(a)).raise_for_status()
                 future.result(6)
-        finally:tabs.CURRENT.reset(token)
+        finally:
+            main._finish_job('fixture')
+            tabs.CURRENT.reset(token)
         self.assertEqual(errors,['cancelled']);self.assertIsNotNone(processes[0].poll())
 
     def test_tts_http_cancel_kills_running_workers_and_does_not_start_remaining_cues(self):

@@ -488,6 +488,23 @@ def condense_vietnamese_text_for_slot(text: str, slot_ms: int) -> str:
     return condensed
 
 
+def normalize_timestamps(utterances: List[Utterance]) -> List[Utterance]:
+    """Keep SRT and cue timing identical, with 400 ms preferred and 120 ms minimum."""
+    from dataclasses import replace
+
+    ordered = sorted(utterances, key=lambda u: (u.start_time, u.end_time))
+    normalized = []
+    previous_end = 0
+    for i, u in enumerate(ordered):
+        start = max(previous_end, int(u.start_time))
+        end = max(start + 400, int(u.end_time))
+        if i + 1 < len(ordered):
+            end = min(end, int(ordered[i + 1].start_time))
+        previous_end = max(start + 120, end)
+        normalized.append(replace(u, start_time=start, end_time=previous_end))
+    return normalized
+
+
 class CapCutService:
     """Service layer wrapping K07VN/capcut-tts-api for Voice Bank, TTS, and fast CapCut STT."""
 
@@ -572,6 +589,7 @@ class CapCutService:
         # Build chunk intervals (each 600s = 10 mins)
         chunks = []
         from backend import subtitle_engine as engine
+        from backend.capcut_tts_native import make_fresh_capcut_client
         from backend.tab_context import ContextPool
         from dataclasses import replace
         session=None
@@ -622,7 +640,7 @@ class CapCutService:
                 sub_result = None
                 for attempt in range(3):
                     try:
-                        local_client = CapCutClient(timeout=90.0)
+                        local_client = make_fresh_capcut_client(timeout=90.0)
                         stt_res = local_client.transcribe_file(
                             upload_target,
                             language=language,
@@ -674,7 +692,7 @@ class CapCutService:
                 progress_callback(85, 100, f"✅ Đã nhận diện {len(all_utterances)} câu thoại, đang quét tên nhân vật...")
         else:
             chunk_results = {}
-            with ContextPool(max_workers=session.workers if session else 4) as pool:
+            with ContextPool(max_workers=min(session.workers, 2) if session else 2) as pool:
                 futs = {pool.submit(_process_chunk, ch): ch[0] for ch in chunks}
                 for fut in as_completed(futs):
                     c_idx, utts = fut.result()
@@ -706,6 +724,7 @@ class CapCutService:
                 progress_callback(90, 100, "🎯 Đang phân tích tone giọng (Pitch F0) & ngắt câu hội thoại...")
             all_utterances = smart_merge_utterances(all_utterances, audio_path=media_path)
 
+        all_utterances = normalize_timestamps(all_utterances)
         final_sub = SubtitleResult(
             utterances=all_utterances,
             full_text=" ".join(u.text for u in all_utterances),
@@ -717,7 +736,7 @@ class CapCutService:
                     "id": f"cue-{idx:05d}",
                     "index": idx,
                     "start_ms": int(u.start_time),
-                    "end_ms": max(int(u.start_time) + 400, int(u.end_time)),
+                    "end_ms": int(u.end_time),
                     "source_text": u.text.strip(),
                     "translated_text": (u.translation_text or "").strip(),
                     "speaker": "",

@@ -803,7 +803,10 @@
       bind();
     }
     p = state.project;
-    const data = await request("/api/projects/" + encodeURIComponent(p.id));
+    const [data, config] = await Promise.all([
+      request(projectUrl()),
+      request("/api/studio/config"),
+    ]);
     if (state.project?.id !== data.id) return;
     Object.assign(p, {
       studio: data.studio,
@@ -821,6 +824,10 @@
           cfg[n.dataset.pref] ??
           (n.tagName === "SELECT" ? n.options[0].value : n.defaultValue);
     }
+    const sami = dialog.querySelector('[data-pref="sami"]');
+    sami.disabled = !config.sami_configured;
+    if (sami.disabled) sami.checked = false;
+    $("SamiHint").hidden = !sami.disabled;
     $("Dictionary").value = Object.entries(cfg.dictionary || {})
       .map(([k, v]) => k + " = " + v)
       .join("\n");

@@ -167,7 +167,10 @@ class RegressionV33Tests(unittest.TestCase):
             self.assertEqual(global_cookie.read_text(encoding="utf-8").strip(), "SESSDATA=old_global")
             tab_a_cookie = self.root / "data" / "workspace" / "tabs" / tab_id / "cookies" / "bilibili.txt"
             self.assertTrue(tab_a_cookie.is_file())
-            self.assertNotIn(b"vault_secret", tab_a_cookie.read_bytes())
+            if sys.platform == "win32":
+                self.assertNotIn(b"vault_secret", tab_a_cookie.read_bytes())
+            else:
+                self.assertEqual(tab_a_cookie.stat().st_mode & 0o777, 0o600)
             self.assertEqual(key_vault.read_local_secret(tab_a_cookie).strip(), "SESSDATA=vault_secret")
 
     def test_13_and_14_fast_softsub_respects_sub_muted_and_subsecond_clip(self):

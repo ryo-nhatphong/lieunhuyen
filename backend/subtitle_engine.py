@@ -151,6 +151,9 @@ def detect_language(path, start):
     )
 
 
+_STT_BACKOFF = (20, 40, 60, 90, 120)
+
+
 class SttGate:
     """Pace STT chunks across jobs in this process, independently of TTS."""
 
@@ -180,7 +183,7 @@ class SttGate:
             time.sleep(0.25)
 
     def run(self, chunk, recognize):
-        for attempt in range(3):
+        for attempt in range(len(_STT_BACKOFF) + 1):
             epoch, probe = self._enter()
             try:
                 result = recognize(chunk)
@@ -196,7 +199,7 @@ class SttGate:
                     SttGate.successes = 0
                     SttGate.recovering = True
                     SttGate.epoch += 1
-                    if attempt == 2:
+                    if attempt == len(_STT_BACKOFF):
                         self.blocked = True
                         raise RuntimeError(
                             f"CapCut (rate limit) vẫn giới hạn tách SRT ở đoạn {chunk[0] + 1}. Hãy thử lại sau."
@@ -221,7 +224,7 @@ def _stt_delay(exc, attempt):
     from email.utils import parsedate_to_datetime
     from math import ceil
 
-    delay = 60 * (2 ** attempt)
+    delay = _STT_BACKOFF[min(attempt, len(_STT_BACKOFF) - 1)]
     header = getattr(exc, "retry_after", None) or getattr(
         getattr(exc, "response", None), "headers", {}
     ).get("Retry-After")
@@ -313,6 +316,12 @@ class Session:
             except (ValueError, TypeError, KeyError):
                 pass
         i, result = self.gate.run(chunk, fn)
+        if not result:
+            _, start, duration = chunk
+            quiet = sum(max(0, min(end, start + duration) - max(begin, start))
+                        for begin, end in self.silences)
+            if duration - quiet >= 3:
+                i, result = self.gate.run(chunk, fn)
         if redo and not result and path.exists():
             raise ValueError("Không có lời thoại mới. Đã giữ kết quả cũ.")
         if result:

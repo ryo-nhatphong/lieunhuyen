@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -23,14 +24,23 @@ _PBKDF2_ITERS = 200_000
 
 
 def save_local_secret(path: Path, value: str) -> None:
-    """Protect local credentials with the current Windows account."""
-    from backend.publishing_service import protect
+    """Use DPAPI on Windows and owner-only file permissions on POSIX."""
     from tempfile import NamedTemporaryFile
-    encoded = "dpapi:" + base64.b64encode(protect(value.encode("utf-8"))).decode("ascii")
+
+    encoded = value.encode("utf-8")
+    if sys.platform == "win32":
+        from backend.publishing_service import protect
+        encoded = b"dpapi:" + base64.b64encode(protect(encoded))
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write(encoded.encode("ascii"))
-    os.replace(tmp.name, path)
+    tmp = NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            if sys.platform != "win32":
+                os.chmod(tmp.name, 0o600)
+            tmp.write(encoded)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def read_local_secret(path: Path) -> str:

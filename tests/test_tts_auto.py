@@ -34,6 +34,10 @@ class AutomaticTTS(unittest.TestCase):
         self.assertEqual([x for _, rows in groups for x in rows], data)
         return sequence
 
+    def test_concurrency_ceiling(self):
+        self.assertEqual(native.AUTO_BATCH_LIMIT, 3)
+        self.assertEqual(max(w for w, _ in self.plan(1000)), 3)
+
     def test_thresholds(self):
         for n in (1, 5, 6, 11, 20, 21, 100, 101):
             with self.subTest(n=n):
