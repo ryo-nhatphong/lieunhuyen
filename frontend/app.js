@@ -2229,6 +2229,65 @@ function _pacingSegments() {
   return pPlan.segments;
 }
 
+function _mapOrigToRenderMs(origMs) {
+  const segs = _pacingSegments();
+  if (!segs) return origMs;
+  const t = Number(origMs) || 0;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const o0 = Number(s.orig_start_ms) || 0;
+    const o1 = Number(s.orig_end_ms) || 0;
+    const r0 = Number(s.render_start_ms) || 0;
+    const spd = Math.max(0.5, Math.min(2.0, Number(s.video_speed) || 1.0));
+    if (t <= o1 || i === segs.length - 1) {
+      return Math.max(0, Math.round(r0 + (t - o0) / spd));
+    }
+  }
+  return t;
+}
+
+function _mapRenderToOrigMs(renderMs) {
+  const segs = _pacingSegments();
+  if (!segs) return renderMs;
+  const t = Number(renderMs) || 0;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const o0 = Number(s.orig_start_ms) || 0;
+    const r0 = Number(s.render_start_ms) || 0;
+    const r1 = Number(s.render_end_ms) || 0;
+    const spd = Math.max(0.5, Math.min(2.0, Number(s.video_speed) || 1.0));
+    if (t <= r1 || i === segs.length - 1) {
+      return Math.max(0, Math.round(o0 + (t - r0) * spd));
+    }
+  }
+  return t;
+}
+
+function updatePacingSummaryPill() {
+  const pill = el("btnTlPacingJump");
+  if (!pill) return;
+  const segs = _pacingSegments();
+  const cues = (state.project && state.project.cues) || [];
+  const slowSegs = segs ? segs.filter((s) => (Number(s.video_speed) || 1.0) < 0.995) : [];
+  const tightCues = cues.filter((c) => Boolean(c.over_speed));
+  const pPlan = (state.project && state.project.pacing_plan) || {};
+  const extraSec = segs
+    ? Math.max(0, ((Number(pPlan.total_render_ms) || 0) - (Number(pPlan.total_orig_ms) || 0)) / 1000)
+    : 0;
+  if (!slowSegs.length && !tightCues.length) {
+    pill.hidden = true;
+    return;
+  }
+  const parts = [];
+  if (slowSegs.length) parts.push(t("tl.slowSegs").replace("{n}", slowSegs.length));
+  if (tightCues.length) parts.push(t("tl.tightCues").replace("{n}", tightCues.length));
+  if (extraSec >= 0.1) parts.push(`+${extraSec.toFixed(1)}s`);
+  pill.textContent = parts.join(" · ");
+  pill.title = t("tl.pacingJumpTitle");
+  pill.classList.toggle("has-tight", tightCues.length > 0);
+  pill.hidden = false;
+}
+
 function _pacingSpeedAtOrigMs(origMs) {
   const segs = _pacingSegments();
   if (!segs) return 1.0;
@@ -2441,8 +2500,15 @@ function syncPlaybackLoop() {
   }
 
   const winOffsetSec = state.tlWindowStartSec || 0;
-  el("timecodeDisplay").textContent = `${formatTimeMs(curMs)} / ${formatTimeMs(durMs)}`;
-  el("playheadLine").style.left = `${Math.max(0, (curSec - winOffsetSec) * state.pxPerSec)}px`;
+  const renderCurMs = _mapOrigToRenderMs(curMs);
+  const pPlanLive = state.project && state.project.pacing_plan;
+  const renderDurMs = _pacingSegments()
+    ? Math.max(durMs, Number(pPlanLive?.total_render_ms || durMs))
+    : durMs;
+  const extraSecLive = _pacingSegments() ? Math.max(0, (renderDurMs - durMs) / 1000) : 0;
+  const extraLabel = extraSecLive >= 0.1 ? ` (+${extraSecLive.toFixed(1)}s)` : "";
+  el("timecodeDisplay").textContent = `${formatTimeMs(renderCurMs)} / ${formatTimeMs(renderDurMs)}${extraLabel}`;
+  el("playheadLine").style.left = `${Math.max(0, (renderCurMs / 1000.0 - winOffsetSec) * state.pxPerSec)}px`;
 
   renderVideoOverlays();
 
@@ -2610,12 +2676,17 @@ function renderTimeline() {
   for (let i = 0; i < cues.length; i++) {
     if ((cues[i].end_ms || 0) > maxCueEndMs) maxCueEndMs = cues[i].end_ms;
   }
-  const durMs = Math.max(state.project.duration_ms || 14800, maxCueEndMs);
+  const pacingSegs = _pacingSegments();
+  const baseDurMs = Math.max(state.project.duration_ms || 14800, maxCueEndMs);
+  const durMs = pacingSegs
+    ? Math.max(baseDurMs, Number(state.project.pacing_plan?.total_render_ms || baseDurMs))
+    : baseDurMs;
   const totalSec = Math.ceil(durMs / 1000.0) + 2;
 
   // Sliding 15-minute (900s) window for 60+ hour videos so DOM never exceeds 900s width
   const isLongVideo = totalSec > 900;
-  const curSec = el("mainVideo") ? el("mainVideo").currentTime || 0 : 0;
+  const curOrigSec = el("mainVideo") ? el("mainVideo").currentTime || 0 : 0;
+  const curSec = _mapOrigToRenderMs(curOrigSec * 1000) / 1000.0;
   let winStartSec = 0;
   if (isLongVideo) {
     if (state.tlCustomWindowStartSec !== null && state.tlCustomWindowStartSec !== undefined) {
@@ -2658,30 +2729,73 @@ function renderTimeline() {
     }
   }
 
-  // 2. Track Row 1: Video Track
+  // 2. Track Row 1: Video Track (with Visual Split for Pacing Slowdown Segments)
   const rowVideo = el("trackRowVideo");
   rowVideo.innerHTML = "";
-  const vClip = document.createElement("div");
-  const isVidSel = isTargetSelected("video", 0);
-  vClip.className = "tl-clip tl-clip-video" + (isVidSel ? " selected target-selected" : "");
-  vClip.style.left = "0px";
-  vClip.style.width = `${winSpanSec * state.pxPerSec}px`;
-  const winLabel = isLongVideo
-    ? ` [Cửa sổ Timeline: ${formatTimeMs(winStartSec * 1000)} → ${formatTimeMs(winEndSec * 1000)}]`
-    : "";
   const origVolPct = Math.round(((state.project.audio_settings || {}).original_volume ?? 0.25) * 100);
-  vClip.textContent = `[Video] ${state.project.name} (${state.project.width}x${state.project.height}) · ${t("st.origVolShort")} ${origVolPct}%${winLabel}`;
-  vClip.dataset.tlAction = "video-select";
-  vClip.dataset.idx = 0;
-  rowVideo.appendChild(vClip);
+  const winStartMs = winStartSec * 1000;
+  const winEndMs = winEndSec * 1000;
+  if (pacingSegs && pacingSegs.some((s) => (Number(s.video_speed) || 1.0) < 0.995)) {
+    pacingSegs.forEach((seg, segIdx) => {
+      const r0 = Math.max(winStartMs, Number(seg.render_start_ms) || 0);
+      const r1 = Math.min(winEndMs, Number(seg.render_end_ms) || 0);
+      if (r1 <= r0) return;
+      const spd = Number(seg.video_speed) || 1.0;
+      const isSlow = spd < 0.995;
+      const deltaMs =
+        seg.delta_ms !== undefined
+          ? Number(seg.delta_ms) || 0
+          : Math.max(0, (Number(seg.render_end_ms) - Number(seg.render_start_ms)) - (Number(seg.orig_end_ms) - Number(seg.orig_start_ms)));
+      const clip = document.createElement("div");
+      clip.className =
+        "tl-clip tl-clip-video tl-clip-video-split" +
+        (isSlow ? " tl-clip-video-slow" : "") +
+        (!isSlow && isTargetSelected("video", 0) ? " selected target-selected" : "");
+      clip.style.left = `${((r0 - winStartMs) / 1000.0) * state.pxPerSec}px`;
+      clip.style.width = `${Math.max(8, ((r1 - r0) / 1000.0) * state.pxPerSec)}px`;
+      if (isSlow) {
+        const deltaStr = (deltaMs / 1000.0).toFixed(1);
+        const cuesStr = Array.isArray(seg.cue_indices) && seg.cue_indices.length
+          ? seg.cue_indices.map((n) => `#${n}`).join(", ")
+          : "-";
+        clip.textContent = `${spd.toFixed(2)}x · +${deltaStr}s`;
+        clip.title = t("tl.slowDetail")
+          .replace("{speed}", spd.toFixed(2))
+          .replace("{delta}", deltaStr)
+          .replace("{cues}", cuesStr);
+        clip.dataset.tlAction = "video-slow-select";
+        clip.dataset.idx = segIdx;
+      } else {
+        clip.textContent = segIdx === 0
+          ? `[Video] ${state.project.name} · ${t("st.origVolShort")} ${origVolPct}%`
+          : `1.0x`;
+        clip.dataset.tlAction = "video-select";
+        clip.dataset.idx = 0;
+      }
+      rowVideo.appendChild(clip);
+    });
+  } else {
+    const vClip = document.createElement("div");
+    const isVidSel = isTargetSelected("video", 0);
+    vClip.className = "tl-clip tl-clip-video" + (isVidSel ? " selected target-selected" : "");
+    vClip.style.left = "0px";
+    vClip.style.width = `${winSpanSec * state.pxPerSec}px`;
+    const winLabel = isLongVideo
+      ? ` [${formatTimeMs(winStartSec * 1000)} → ${formatTimeMs(winEndSec * 1000)}]`
+      : "";
+    vClip.textContent = `[Video] ${state.project.name} (${state.project.width}x${state.project.height}) · ${t("st.origVolShort")} ${origVolPct}%${winLabel}`;
+    vClip.dataset.tlAction = "video-select";
+    vClip.dataset.idx = 0;
+    rowVideo.appendChild(vClip);
+  }
 
   // 3. Track Row 2: Blur Regions Track
   const rowBlur = el("trackRowBlur");
   rowBlur.innerHTML = "";
   (state.project.blur_regions || []).forEach((b, bIdx) => {
     if (b.enabled === false) return;
-    const bStartSec = Math.max(winStartSec, (b.start_ms || 0) / 1000.0);
-    const bEndSec = Math.min(winEndSec, (b.end_ms || durMs) / 1000.0);
+    const bStartSec = Math.max(winStartSec, _mapOrigToRenderMs(b.start_ms || 0) / 1000.0);
+    const bEndSec = Math.min(winEndSec, _mapOrigToRenderMs(b.end_ms || baseDurMs) / 1000.0);
     if (bEndSec <= bStartSec) return;
     const isBlurSel = isTargetSelected("blur", bIdx);
     const clip = document.createElement("div");
@@ -2704,9 +2818,6 @@ function renderTimeline() {
   rowSub.innerHTML = "";
   rowTts.innerHTML = "";
 
-  const winStartMs = winStartSec * 1000;
-  const winEndMs = winEndSec * 1000;
-
   // Compute visible viewport time window (+ 450px overscan) so 2000+ cue timelines stay 60fps
   const scrollArea = el("timelineScrollArea");
   let visStartMs = winStartMs;
@@ -2726,9 +2837,11 @@ function renderTimeline() {
   const ttsFrag = document.createDocumentFragment();
 
   cues.forEach((c, cIdx) => {
-    if (c.end_ms < visStartMs || c.start_ms > visEndMs) return;
-    const leftPx = ((c.start_ms - winStartMs) / 1000.0) * state.pxPerSec;
-    const widthPx = Math.max(20, ((c.end_ms - c.start_ms) / 1000.0) * state.pxPerSec);
+    const rStartMs = _mapOrigToRenderMs(c.start_ms);
+    const rEndMs = _mapOrigToRenderMs(c.end_ms);
+    if (rEndMs < visStartMs || rStartMs > visEndMs) return;
+    const leftPx = ((rStartMs - winStartMs) / 1000.0) * state.pxPerSec;
+    const widthPx = Math.max(20, ((rEndMs - rStartMs) / 1000.0) * state.pxPerSec);
     const isSubSel = isTargetSelected("sub", cIdx) || (state.selectedTargets.length === 0 && c.id === state.selectedCueId);
     const isTtsSel = isTargetSelected("tts", cIdx);
 
@@ -2753,13 +2866,14 @@ function renderTimeline() {
     const schedStartMs = schedInfo ? schedInfo.start : -1;
     if (schedStartMs >= 0) {
       const tClip = document.createElement("div");
-      const ttsDur = c.tts_duration_ms || (c.end_ms - c.start_ms);
-      const isOverflowWarn = Boolean(schedInfo && schedInfo.overflow);
+      const ttsDur = c.tts_duration_ms || Math.max(350, rEndMs - rStartMs);
+      const isOverflowWarn = Boolean(c.over_speed || (schedInfo && schedInfo.overflow));
       tClip.className =
         "tl-clip tl-clip-tts" +
         (isTtsSel ? " selected target-selected" : "") +
         (isOverflowWarn ? " overflow-warn" : "");
-      const ttsLeftPx = ((schedStartMs - winStartMs) / 1000.0) * state.pxPerSec;
+      const ttsRenderStartMs = _mapOrigToRenderMs(schedStartMs);
+      const ttsLeftPx = ((ttsRenderStartMs - winStartMs) / 1000.0) * state.pxPerSec;
       tClip.style.left = `${ttsLeftPx}px`;
       tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
       const statusIcon = c.tts_audio_url ? (isOverflowWarn ? `[${t("st.overflowTag")}] ` : "[TTS] ") : `[${t("st.pendingTtsTag")}] `;
@@ -2774,6 +2888,7 @@ function renderTimeline() {
   });
   rowSub.appendChild(subFrag);
   rowTts.appendChild(ttsFrag);
+  updatePacingSummaryPill();
 
   // Attach rAF-throttled viewport scroll virtualization listener once
   if (scrollArea && !scrollArea.dataset.virtualBound) {
@@ -2895,12 +3010,13 @@ function setupTimelineInteractions() {
   const seekFromMouse = (clientX) => {
     const rect = canvas.getBoundingClientRect();
     const x = Math.max(0, clientX - rect.left);
-    const sec = (state.tlWindowStartSec || 0) + x / state.pxPerSec;
+    const renderSec = (state.tlWindowStartSec || 0) + x / state.pxPerSec;
+    const origSec = _mapRenderToOrigMs(renderSec * 1000) / 1000.0;
     if (video.readyState < 1) {
       showToast("Video đang nạp thông tin, thử lại sau giây lát.");
       return;
     }
-    const clampedSec = Math.min(video.duration || 360000, Math.max(0, sec));
+    const clampedSec = Math.min(video.duration || 360000, Math.max(0, origSec));
     state.ttsNeedsResync = true;
     try {
       video.currentTime = clampedSec;
@@ -2908,6 +3024,40 @@ function setupTimelineInteractions() {
     syncBgmTime(clampedSec);
     syncPlaybackLoop();
   };
+
+  if (el("btnTlPacingJump")) {
+    let jumpCursor = 0;
+    el("btnTlPacingJump").addEventListener("click", () => {
+      if (!state.project) return;
+      const cues = state.project.cues || [];
+      const tight = cues
+        .map((c, i) => ({ c, i }))
+        .filter(({ c }) => Boolean(c.over_speed));
+      if (tight.length) {
+        const pick = tight[jumpCursor % tight.length];
+        jumpCursor += 1;
+        selectTimelineTarget("tts", pick.i, false);
+        seekToMs(pick.c.start_ms);
+        return;
+      }
+      const segs = (_pacingSegments() || []).filter((s) => (Number(s.video_speed) || 1.0) < 0.995);
+      if (segs.length) {
+        const seg = segs[jumpCursor % segs.length];
+        jumpCursor += 1;
+        seekToMs(Number(seg.orig_start_ms) || 0);
+        if (el("selectedCueStatus")) {
+          const deltaStr = ((Number(seg.delta_ms) || 0) / 1000.0).toFixed(1);
+          const cuesStr = Array.isArray(seg.cue_indices) && seg.cue_indices.length
+            ? seg.cue_indices.map((n) => `#${n}`).join(", ")
+            : "-";
+          el("selectedCueStatus").textContent = t("tl.slowDetail")
+            .replace("{speed}", (Number(seg.video_speed) || 1.0).toFixed(2))
+            .replace("{delta}", deltaStr)
+            .replace("{cues}", cuesStr);
+        }
+      }
+    });
+  }
 
   ruler.addEventListener("mousedown", (e) => {
     seekFromMouse(e.clientX);
@@ -2926,6 +3076,25 @@ function setupTimelineInteractions() {
     const action = target.dataset.tlAction;
     const idx = parseInt(target.dataset.idx, 10);
     const ts = state.project.tracks_state || {};
+
+    if (action === "video-slow-select") {
+      const segs = _pacingSegments();
+      const seg = segs && segs[idx];
+      if (seg) {
+        seekToMs(Number(seg.orig_start_ms) || 0);
+        if (el("selectedCueStatus")) {
+          const deltaStr = ((Number(seg.delta_ms) || 0) / 1000.0).toFixed(1);
+          const cuesStr = Array.isArray(seg.cue_indices) && seg.cue_indices.length
+            ? seg.cue_indices.map((n) => `#${n}`).join(", ")
+            : "-";
+          el("selectedCueStatus").textContent = t("tl.slowDetail")
+            .replace("{speed}", (Number(seg.video_speed) || 1.0).toFixed(2))
+            .replace("{delta}", deltaStr)
+            .replace("{cues}", cuesStr);
+        }
+      }
+      return;
+    }
 
     if (action === "video-select") {
       selectTimelineTarget("video", 0, e.ctrlKey || e.metaKey);

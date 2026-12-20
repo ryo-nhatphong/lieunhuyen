@@ -18,10 +18,11 @@ from typing import Any, Dict, List, Optional, Tuple
 @dataclass
 class PacingConfig:
     base_speed: float = 1.08
-    soft_cap: float = 1.32
+    balance_threshold: float = 1.18
+    soft_cap: float = 1.28
     hard_cap: float = 1.38
     no_slowdown_cap: float = 1.42
-    target_voice_on_slow: float = 1.25
+    target_voice_on_slow: float = 1.18
     min_video_speed: float = 0.80
     max_lead_ms: int = 150
     max_lag_ms: int = 250
@@ -335,9 +336,10 @@ def solve_pacing(
         if shifted_starts[i] < min_next:
             shifted_starts[i] = min_next
 
-    # Pass 2: Smooth proportional selective video slow-down for cues exceeding soft_cap
+    # Pass 2: Balanced voice-video sharing for cues exceeding balance_threshold
     slow_raw: List[Tuple[int, int, float]] = []
     if cfg.enable_video_slowdown:
+        trigger_cap = min(cfg.soft_cap, max(cfg.base_speed + 0.04, cfg.balance_threshold))
         for i in range(n):
             seg_start = shifted_starts[i]
             seg_end = (
@@ -347,11 +349,17 @@ def solve_pacing(
             )
             slot = max(350, seg_end - seg_start - cfg.min_cue_gap_ms)
             needed = raw_durs[i] / float(slot)
-            if needed > cfg.soft_cap and seg_end > seg_start + 120:
-                # Smoothly transition voice target from soft_cap (mild overflow) -> target_voice_on_slow (heavy)
-                # so mild overflows don't unnecessarily over-slow video.
-                severity = min(1.0, max(0.0, (needed - cfg.soft_cap) / 0.25))
-                eff_voice_target = cfg.soft_cap - severity * (cfg.soft_cap - cfg.target_voice_on_slow)
+            if needed > trigger_cap and seg_end > seg_start + 120:
+                # Share overflow between gentle voice speed-up and subtle video slowdown
+                # so mild overflows stay natural (~1.16x voice + ~0.92x video) instead of rushing.
+                severity = min(1.0, max(0.0, (needed - trigger_cap) / 0.28))
+                eff_voice_target = max(
+                    cfg.base_speed,
+                    cfg.soft_cap - severity * (cfg.soft_cap - cfg.target_voice_on_slow),
+                )
+                if needed <= cfg.soft_cap:
+                    # Mild overflow: split excess 50/50 between voice speed and video slowdown
+                    eff_voice_target = min(eff_voice_target, trigger_cap + (needed - trigger_cap) * 0.45)
                 desired_slot = raw_durs[i] / float(eff_voice_target)
                 v_speed = max(cfg.min_video_speed, min(0.96, slot / desired_slot))
                 slow_raw.append((seg_start, seg_end, v_speed))
@@ -365,6 +373,19 @@ def solve_pacing(
         total_video_ms=bounded_end_ms,
     )
     segments = build_timeline_segments(bounded_end_ms, coalesced)
+    for seg in segments:
+        o_dur = int(seg["orig_end_ms"]) - int(seg["orig_start_ms"])
+        r_dur = int(seg["render_end_ms"]) - int(seg["render_start_ms"])
+        seg["delta_ms"] = max(0, r_dur - o_dur)
+        if float(seg.get("video_speed", 1.0)) < 0.995:
+            s_a, s_b = int(seg["orig_start_ms"]), int(seg["orig_end_ms"])
+            seg["cue_indices"] = [
+                int(active[i]["index"])
+                for i in range(n)
+                if shifted_starts[i] < s_b and orig_ends[i] > s_a
+            ]
+        else:
+            seg["cue_indices"] = []
 
     # Pass 3: Compute required voice speeds on the rendered timeline
     voice_speeds: List[float] = []

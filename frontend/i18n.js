@@ -341,6 +341,10 @@
       "tl.trackBlur": "Blur",
       "tl.trackSub": "Subtitles",
       "tl.trackTts": "Voiceover",
+      "tl.slowSegs": "{n} slow",
+      "tl.tightCues": "{n} tight",
+      "tl.pacingJumpTitle": "Click to jump to next tight or slowed segment",
+      "tl.slowDetail": "Slowed {speed}x (+{delta}s) · Cues: {cues}",
 
       // Subtitle Style Panel
       "sp.all": "All lines",
@@ -1029,6 +1033,10 @@
       "tl.trackBlur": "Vùng mờ",
       "tl.trackSub": "Phụ đề",
       "tl.trackTts": "Giọng đọc",
+      "tl.slowSegs": "{n} đoạn chậm",
+      "tl.tightCues": "{n} quá tải",
+      "tl.pacingJumpTitle": "Bấm để nhảy tới câu quá tải hoặc đoạn làm chậm kế tiếp",
+      "tl.slowDetail": "Làm chậm {speed}x (+{delta}s) · Câu: {cues}",
 
       // Subtitle Style Panel
       "sp.all": "Toàn bộ",

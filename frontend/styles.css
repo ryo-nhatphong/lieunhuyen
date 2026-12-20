@@ -2506,3 +2506,52 @@ textarea:focus-visible {
     transition: none !important;
   }
 }
+
+
+/* === Timeline Visual Split (Pacing v2 Real-Time Segments) === */
+.tl-clip-video-split {
+  border-right: 1px solid rgba(15, 23, 42, 0.85);
+}
+.tl-clip-video-slow {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.34), rgba(236, 72, 153, 0.28)) !important;
+  border: 1px solid rgba(245, 158, 11, 0.72) !important;
+  color: #fef3c7 !important;
+  font-weight: 600;
+  cursor: pointer;
+}
+.tl-clip-video-slow:hover {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.48), rgba(236, 72, 153, 0.38)) !important;
+  border-color: #fbbf24 !important;
+}
+.tl-pacing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 160ms ease, border-color 160ms ease;
+}
+.tl-pacing-pill:hover {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.75);
+}
+.tl-pacing-pill.has-tight {
+  color: #fecaca;
+  background: rgba(220, 38, 38, 0.18);
+  border-color: rgba(248, 113, 113, 0.52);
+}
+.tl-pacing-pill.has-tight:hover {
+  background: rgba(220, 38, 38, 0.3);
+  border-color: #f87171;
+}
+.tl-clip-tts.overflow-warn {
+  border-color: #f87171 !important;
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.55);
+}
