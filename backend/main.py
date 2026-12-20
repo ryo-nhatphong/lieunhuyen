@@ -31,6 +31,7 @@ from backend.demo_generator import ensure_demo_project
 from backend.gemini_service import GeminiService
 from backend.hardsub_detector import detect_hardsub_region
 from backend.knowledge_sync import knowledge_sync
+from backend.key_vault import read_local_secret, save_local_secret
 from backend.knowledge_tm import knowledge_tm
 from backend.media_downloader import downloader_svc, parse_input_urls
 from backend.qt_dictionary import qt_engine
@@ -52,13 +53,14 @@ app.add_middleware(
 
 @app.middleware("http")
 async def workspace_local_access(request: Request, call_next):
-    if request.url.path.startswith(('/api/workspace', '/api/tabs')):
+    settings_request = request.url.path.startswith('/api/settings')
+    if settings_request or request.url.path.startswith(('/api/workspace', '/api/tabs')):
         from urllib.parse import urlparse
         host = request.url.hostname
         origin = request.headers.get('origin')
         if host not in ('127.0.0.1', 'localhost', 'testserver') or (origin and urlparse(origin).netloc != request.url.netloc):
             return JSONResponse(status_code=403, content={'detail': 'Chỉ cho phép ứng dụng local cùng nguồn.'})
-        if request.method in ('POST', 'PUT', 'DELETE', 'PATCH') and request.headers.get('x-cineweave') != 'workspace':
+        if not settings_request and request.method in ('POST', 'PUT', 'DELETE', 'PATCH') and request.headers.get('x-cineweave') != 'workspace':
             return JSONResponse(status_code=403, content={'detail': 'Thiếu xác nhận nguồn yêu cầu.'})
     return await call_next(request)
 
@@ -169,11 +171,11 @@ def load_settings() -> Dict[str, Any]:
     }
     if SETTINGS_FILE.exists():
         try:
-            loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            loaded = json.loads(read_local_secret(SETTINGS_FILE))
             if isinstance(loaded, dict):
                 defaults.update(loaded)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise HTTPException(500, "Không đọc được cài đặt. Hãy kiểm tra tài khoản Windows.") from exc
     return tab_context.settings(defaults)
 
 
@@ -181,7 +183,7 @@ def save_settings(data: Dict[str, Any]) -> Dict[str, Any]:
     merged = load_settings()
     merged.update(data)
     if not tab_context.save_settings(merged):
-        SETTINGS_FILE.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+        save_local_secret(SETTINGS_FILE, json.dumps(merged, ensure_ascii=False))
     return merged
 
 
@@ -800,7 +802,7 @@ def unlock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
         if bili_cookie:
             cookie_dir = tab_context.storage_dir(BILIBILI_COOKIE_FILE.parent)
             cookie_dir.mkdir(parents=True, exist_ok=True)
-            (cookie_dir / BILIBILI_COOKIE_FILE.name).write_text(bili_cookie + "\n", encoding="utf-8")
+            save_local_secret(cookie_dir / BILIBILI_COOKIE_FILE.name, bili_cookie)
         saved = save_settings(restored)
         saved["vault"] = get_vault_status()
         return {"ok": True, "settings": saved}
@@ -2725,7 +2727,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 TTSWorkerPool as _RealTTSWorkerPool,
                 sanitize_vietnamese_tts_text,
             )
-            from backend.capcut_tts_native import DEFAULT_BATCH_SIZE, batches
+            from backend.capcut_tts_native import AUTO_BATCH_LIMIT, DEFAULT_BATCH_SIZE, batches
 
             use_multicue_batch = (
                 len(tasks) >= 2
@@ -2749,7 +2751,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
 
             def report_wave(width, count):
                 nonlocal wave_label
-                wave_label = "Từng câu" if count == 1 and width == 1 else f"{width}/3 batch · tối đa {count} câu/lượt"
+                wave_label = "Từng câu" if count == 1 and width == 1 else f"{width}/{AUTO_BATCH_LIMIT} batch · tối đa {count} câu/lượt"
                 show_progress()
 
             if use_multicue_batch:

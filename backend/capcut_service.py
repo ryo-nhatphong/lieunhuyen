@@ -592,9 +592,17 @@ class CapCutService:
         if progress_callback:
             progress_callback(10, 100, f"⚡ Đang tách âm thanh & gửi lên CapCut ASR ({len(chunks)} phân đoạn)...")
 
+        done_cnt = 0
+        gate = session.gate if session else engine.SttGate()
+        if progress_callback:
+            gate.on_wait = lambda seconds: progress_callback(
+                15 + round(done_cnt * 75 / len(chunks)) if len(chunks) > 1 else 35,
+                100, f"CapCut giới hạn tách SRT. Chờ {seconds} giây rồi thử lại đoạn đang dở."
+            )
+
         def _process_chunk(chunk_info):
             cancellation.check_cancelled()
-            return session.run(chunk_info,_recognize) if session else _recognize(chunk_info)
+            return session.run(chunk_info, _recognize) if session else gate.run(chunk_info, _recognize)
 
         def _recognize(chunk_info):
             c_idx, start_s, dur_s = chunk_info
@@ -628,6 +636,8 @@ class CapCutService:
                     except cancellation.TaskCancelled:
                         raise
                     except Exception as exc:
+                        if engine.is_stt_rate_limit(exc):
+                            raise  # The whole STT job must pause together.
                         last_err = exc
                         if attempt < 2:
                             jitter = ((hash((c_idx, attempt, int(time.time()))) & 0xFF) / 255.0) * 0.6
@@ -664,7 +674,6 @@ class CapCutService:
                 progress_callback(85, 100, f"✅ Đã nhận diện {len(all_utterances)} câu thoại, đang quét tên nhân vật...")
         else:
             chunk_results = {}
-            done_cnt = 0
             with ContextPool(max_workers=session.workers if session else 4) as pool:
                 futs = {pool.submit(_process_chunk, ch): ch[0] for ch in chunks}
                 for fut in as_completed(futs):

@@ -30,6 +30,7 @@
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
 
+- **Phiên bản v3.4.0-beta.3 (2026-12-20):** Nâng giới hạn batch TTS song song lên 6 (`AUTO_BATCH_LIMIT = 6`), bảo vệ DPAPI cho `settings.json` & cookie cục bộ, bổ sung `douyin_service.py`, cập nhật `subtitle_engine.py` / `render_service.py` / `media_downloader.py` và đồng bộ `data/api_keys.vault` đã mã hóa.
 - **Phiên bản v3.3.3 (2026-12-14):** Cách dịch cũ cho Gemini/DeepSeek trên nền QA34, giữ bản dịch đã có. Không dùng AI Local, kho đã duyệt là tùy chọn. Giữ các bản vá dữ liệu, TTS, Timeline và xuất video.
 - **Phiên bản v3.3.2 (2026-12-14):**
   - **Cơ chế tách SRT chuẩn v3.2.1 (`capcut_service.py`, `main.py`):** Tách audio thô 16kHz 48k, cắt đoạn 10 phút song song 4 luồng (kèm jittered retry backoff), bỏ bộ lọc voice-clean & Hybrid OCR mặc định.

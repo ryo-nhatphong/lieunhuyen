@@ -20,7 +20,8 @@ DEFAULT_BATCH_SIZE = 20
 _gate = threading.Lock()
 _resume = 0.0
 _epoch = 0
-_api_slots = threading.BoundedSemaphore(3)
+AUTO_BATCH_LIMIT = 6
+_api_slots = threading.BoundedSemaphore(AUTO_BATCH_LIMIT)
 
 
 def defer_requests(exc, attempt):
@@ -58,11 +59,14 @@ def wait_ready(cancel_check=None):
         _sleep_cancelable(delay, cancel_check)
 
 
+
+
+
 class BatchWindow:
     """Increase after two clean waves. Any throttle resets the window."""
 
     def __init__(self, total):
-        self.limit = 3 if total > 100 else 1
+        self.limit = AUTO_BATCH_LIMIT if total > 100 else 1
         self.width = 1
         self.streak = 0
 

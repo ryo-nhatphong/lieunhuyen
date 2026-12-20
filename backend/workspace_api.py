@@ -662,7 +662,12 @@ def cookies(payload: CookiesInput):
         raise HTTPException(400, 'Nền tảng không hợp lệ')
     folder = tab_context.storage_dir(DATA_DIR / 'cookies')
     folder.mkdir(exist_ok=True)
-    (folder / names[payload.platform]).write_text(payload.content, encoding='utf-8')
+    path = folder / names[payload.platform]
+    if payload.platform == 'bilibili':
+        from backend.key_vault import save_local_secret
+        save_local_secret(path, payload.content)
+    else:
+        path.write_text(payload.content, encoding='utf-8')
     return {'ok': True}
 
 @router.get('/connections')

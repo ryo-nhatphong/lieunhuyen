@@ -167,7 +167,8 @@ class RegressionV33Tests(unittest.TestCase):
             self.assertEqual(global_cookie.read_text(encoding="utf-8").strip(), "SESSDATA=old_global")
             tab_a_cookie = self.root / "data" / "workspace" / "tabs" / tab_id / "cookies" / "bilibili.txt"
             self.assertTrue(tab_a_cookie.is_file())
-            self.assertEqual(tab_a_cookie.read_text(encoding="utf-8").strip(), "SESSDATA=vault_secret")
+            self.assertNotIn(b"vault_secret", tab_a_cookie.read_bytes())
+            self.assertEqual(key_vault.read_local_secret(tab_a_cookie).strip(), "SESSDATA=vault_secret")
 
     def test_13_and_14_fast_softsub_respects_sub_muted_and_subsecond_clip(self):
         pdir = self._create_project("p-fast", duration_sec=2.0)

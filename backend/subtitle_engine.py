@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import time
 import shutil
 import uuid
 from dataclasses import asdict
@@ -150,6 +151,90 @@ def detect_language(path, start):
     )
 
 
+class SttGate:
+    """Pace STT chunks across jobs in this process, independently of TTS."""
+
+    lock = Lock()
+    next_start = 0.0
+    interval = 2.2
+    successes = 0
+    recovering = False
+    probing = False
+    epoch = 0
+
+    def __init__(self):
+        self.blocked = False
+        self.on_wait = None
+
+    def _enter(self):
+        while True:
+            cancellation.check_cancelled()
+            with self.lock:
+                if self.blocked:
+                    raise RuntimeError("CapCut (rate limit) vẫn giới hạn tách SRT. Hãy thử lại sau.")
+                now = time.monotonic()
+                if now >= self.next_start and not self.probing:
+                    SttGate.next_start = now + self.interval
+                    SttGate.probing = self.recovering
+                    return self.epoch, self.probing
+            time.sleep(0.25)
+
+    def run(self, chunk, recognize):
+        for attempt in range(3):
+            epoch, probe = self._enter()
+            try:
+                result = recognize(chunk)
+            except cancellation.TaskCancelled:
+                raise
+            except Exception as exc:
+                if not is_stt_rate_limit(exc):
+                    raise
+                delay = _stt_delay(exc, attempt)
+                with self.lock:
+                    SttGate.next_start = max(self.next_start, time.monotonic() + delay)
+                    SttGate.interval = min(6.0, self.interval * 1.35)
+                    SttGate.successes = 0
+                    SttGate.recovering = True
+                    SttGate.epoch += 1
+                    if attempt == 2:
+                        self.blocked = True
+                        raise RuntimeError(
+                            f"CapCut (rate limit) vẫn giới hạn tách SRT ở đoạn {chunk[0] + 1}. Hãy thử lại sau."
+                        ) from exc
+                if self.on_wait:
+                    self.on_wait(delay)
+            else:
+                with self.lock:
+                    if epoch == self.epoch:
+                        SttGate.successes += 1
+                        if self.successes >= 2:
+                            SttGate.recovering = False
+                            SttGate.interval = max(2.2, self.interval * 0.9)
+                return result
+            finally:
+                if probe:
+                    with self.lock:
+                        SttGate.probing = False
+
+
+def _stt_delay(exc, attempt):
+    from email.utils import parsedate_to_datetime
+    from math import ceil
+
+    delay = 60 * (2 ** attempt)
+    header = getattr(exc, "retry_after", None) or getattr(
+        getattr(exc, "response", None), "headers", {}
+    ).get("Retry-After")
+    if header:
+        try:
+            value = str(header).strip()
+            seconds = int(value) if value.isdecimal() else parsedate_to_datetime(value).timestamp() - time.time()
+            delay = max(delay, ceil(seconds))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return delay
+
+
 class Session:
     def __init__(self, path, seconds, language, cfg):
         target, pad, self.workers = PRESETS[cfg["stt"]]
@@ -159,6 +244,7 @@ class Session:
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = Lock()
         self.forced = cfg.get("retry_ms")
+        self.gate = SttGate()
         self.report = {"cached": 0, "duplicates": 0, "issues": [], "ocr": []}
         self.silences = []
         self.audio = path
@@ -226,7 +312,7 @@ class Session:
                 return chunk[0], result
             except (ValueError, TypeError, KeyError):
                 pass
-        i, result = fn(chunk)
+        i, result = self.gate.run(chunk, fn)
         if redo and not result and path.exists():
             raise ValueError("Không có lời thoại mới. Đã giữ kết quả cũ.")
         if result:
@@ -270,3 +356,9 @@ class Session:
                 self.report["issues"].append(
                     {"ms": prev, "reason": "Kiểm tra âm thanh cuối phim"}
                 )
+
+
+def is_stt_rate_limit(exc) -> bool:
+    """Trả True nếu lỗi là rate limit (dùng lại capcut_tts_native.is_rate_limit_error hoặc regex 429)."""
+    from backend.capcut_tts_native import is_rate_limit_error
+    return is_rate_limit_error(exc) or bool(re.search(r"\b429\b|rate[_-]limit", str(exc), re.I))

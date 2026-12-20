@@ -336,7 +336,8 @@ class BilibiliService:
             if not p.exists() or not p.is_file():
                 continue
             try:
-                raw = p.read_text(encoding="utf-8", errors="ignore").strip()
+                from backend.key_vault import read_local_secret
+                raw = read_local_secret(p).strip()
                 if not raw:
                     continue
                 pairs: List[str] = []

@@ -976,7 +976,10 @@ async function initApp() {
       const v = settingsRes.vault || {};
       const dsCount = v.deepseek_key_count || 0;
       const dsNote = dsCount > 0 ? ` + ${dsCount} DeepSeek` : "";
-      el("vaultStatusText").textContent = v.exists
+      const active = settingsRes.gemini_api_keys?.length || settingsRes.deepseek_api_keys?.length;
+      el("vaultStatusText").textContent = active
+        ? `Đã nạp ${settingsRes.gemini_api_keys?.length || 0} khóa Gemini và ${settingsRes.deepseek_api_keys?.length || 0} khóa DeepSeek. Không cần mở két lại.`
+        : v.exists
         ? `Két key đã mã hóa (${v.key_count || 0} Gemini${dsNote}). Nhập mật khẩu và bấm Mở để dùng.`
         : "Chưa khóa két key. Nhập mật khẩu rồi bấm Khóa để lưu an toàn.";
     }

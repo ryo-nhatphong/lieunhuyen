@@ -1588,6 +1588,39 @@ def _prune_chapter_cache(cache_dir: Path, keep_names: set) -> None:
         pass
 
 
+def _paced_chapters(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Bound FFmpeg trim/concat work on both source and output timelines."""
+    max_ms = 360_000
+    chapters = []
+    batch = []
+    for seg in segments:
+        o0, o1 = int(seg["orig_start_ms"]), int(seg["orig_end_ms"])
+        r0, r1 = int(seg["render_start_ms"]), int(seg["render_end_ms"])
+        # Split long stretches evenly, keeping the exact endpoints after rounding.
+        parts = max(1, (max(o1 - o0, r1 - r0) + max_ms - 1) // max_ms)
+        for i in range(parts):
+            piece = seg if parts == 1 else dict(
+                seg,
+                orig_start_ms=o0 + (o1 - o0) * i // parts,
+                orig_end_ms=o0 + (o1 - o0) * (i + 1) // parts,
+                render_start_ms=r0 + (r1 - r0) * i // parts,
+                render_end_ms=r0 + (r1 - r0) * (i + 1) // parts,
+            )
+            if (not batch or len(batch) >= 8
+                    or piece["orig_end_ms"] - batch[0]["orig_start_ms"] > max_ms
+                    or piece["render_end_ms"] - batch[0]["render_start_ms"] > max_ms):
+                batch = []
+                chapters.append({
+                    "orig_start_ms": piece["orig_start_ms"],
+                    "render_start_ms": piece["render_start_ms"],
+                    "pacing_segs": batch,
+                })
+            batch.append(piece)
+            chapters[-1]["orig_end_ms"] = piece["orig_end_ms"]
+            chapters[-1]["render_end_ms"] = piece["render_end_ms"]
+    return chapters
+
+
 def _render_chapters_parallel(
     chapters_spec: List[Dict[str, Any]],
     video_path: Path,
@@ -2391,7 +2424,7 @@ def _export_project_video_impl(
 
     # -------------------------------------------------------------------------
     # STEP 2A / 2B: PARALLEL CHAPTER RENDER + CHAPTER CACHE
-    #   - 2A: Paced long video (> 35 slow segments)
+    #   - 2A: Paced video with many segments or a long timeline
     #   - 2B: Non-paced long video (>= _PARALLEL_CHAPTER_MIN_SEC) with visual filters
     # -------------------------------------------------------------------------
     b_val = float(vid_settings.get("brightness", 1.0))
@@ -2409,17 +2442,8 @@ def _export_project_video_impl(
     has_visual_filters = has_color_fx or has_blur_fx or has_sub_fx or bool(layers)
 
     chapters_spec: List[Dict[str, Any]] = []
-    if use_pacing_slowdown and len(pacing_segments) > 35:
-        chapter_size = 24
-        for i in range(0, len(pacing_segments), chapter_size):
-            ch_segs = pacing_segments[i : i + chapter_size]
-            chapters_spec.append({
-                "orig_start_ms": int(ch_segs[0]["orig_start_ms"]),
-                "orig_end_ms": int(ch_segs[-1]["orig_end_ms"]),
-                "render_start_ms": int(ch_segs[0]["render_start_ms"]),
-                "render_end_ms": int(ch_segs[-1]["render_end_ms"]),
-                "pacing_segs": ch_segs,
-            })
+    if use_pacing_slowdown and (len(pacing_segments) > 35 or total_dur_sec > 360):
+        chapters_spec = _paced_chapters(pacing_segments)
     elif not use_pacing_slowdown and has_visual_filters and total_dur_sec >= _PARALLEL_CHAPTER_MIN_SEC:
         fps_f = max(15.0, float(src_fps_str))
         ch_step_ms = max(1000, int(round(round(_CHAPTER_DURATION_SEC * fps_f) / fps_f * 1000)))

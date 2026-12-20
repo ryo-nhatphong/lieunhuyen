@@ -1,4 +1,5 @@
 from backend.tab_context import storage_dir
+from backend import cancellation, douyin_service
 import concurrent.futures
 import re
 import shutil
@@ -43,10 +44,10 @@ def normalize_input_url(raw_token: str) -> str:
     url = match.group(0).rstrip("。），,；;") if match else token
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower()
-    if host=='douyin.com' or host.endswith('.douyin.com'):
-        video_id=re.search(r'/(?:video|note)/(\d+)',parsed.path)
+    if douyin_service.matches(url):
+        video_id = douyin_service.video_id(url)
         if video_id:
-            return 'https://www.douyin.com/video/'+video_id[1]
+            return 'https://www.douyin.com/video/'+video_id
         return 'https://'+host+parsed.path+('?'+parsed.query if parsed.query else '')
     if host == "bilibili.com" or host.endswith(".bilibili.com") or not match:
         bv = re.search(r"(?<![A-Za-z0-9])(BV[a-zA-Z0-9]{10})(?![A-Za-z0-9])", parsed.path)
@@ -250,8 +251,18 @@ class MediaDownloaderService:
 
         entries: List[Dict[str, Any]] = []
         non_hg_urls: List[str] = []
+        seen_douyin = set()
         for root_url in urls:
-            if hongguo_svc.is_hongguo_input(root_url):
+            if douyin_service.matches(root_url):
+                result = douyin_service.scan(root_url)
+                if result is None:
+                    non_hg_urls.append(root_url)
+                    continue
+                entry, _ = result
+                if entry["url"] not in seen_douyin:
+                    entries.append(entry)
+                    seen_douyin.add(entry["url"])
+            elif hongguo_svc.is_hongguo_input(root_url):
                 hg_items = hongguo_svc.probe_series(root_url, max_items=max_playlist_items)
                 entries.extend(hg_items)
             elif bili_svc.is_space_list_url(root_url):
@@ -370,6 +381,19 @@ class MediaDownloaderService:
                 }
             except Exception as exc:
                 print(f"[MediaDownloader] Bilibili combined MP4 fallback: {exc}")
+
+        # Keep yt-dlp's subtitle extraction and lower resolution selectors.
+        if (douyin_service.matches(target_url) and not fetch_subs
+                and (quality or "1080").lower() in ("1080", "80", "hd", "best", "2160", "4k")):
+            info = douyin_service.scan(target_url)
+            if info:
+                try:
+                    return douyin_service.download(info, output_mp4, progress_callback)
+                except cancellation.TaskCancelled:
+                    raise
+                except (requests.RequestException, ValueError, subprocess.SubprocessError):
+                    if progress_callback:
+                        progress_callback(5, 100, "Đang thử tải Douyin bằng yt-dlp...")
 
         _ensure_yt_dlp()
         work_dir = output_mp4.parent
@@ -562,7 +586,7 @@ class MediaDownloaderService:
                 )
             downloaded_video.unlink(missing_ok=True)
 
-        if (urlsplit(target_url).hostname or '').endswith('.douyin.com'):
+        if douyin_service.matches(target_url):
             from backend.studio_clip import verify
             from backend.audio_studio import ff
             remux=output_mp4.with_suffix('.remux.mp4')

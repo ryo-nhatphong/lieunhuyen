@@ -22,6 +22,25 @@ BILIBILI_COOKIE_FILE = DATA_DIR / "cookies" / "bilibili.txt"
 _PBKDF2_ITERS = 200_000
 
 
+def save_local_secret(path: Path, value: str) -> None:
+    """Protect local credentials with the current Windows account."""
+    from backend.publishing_service import protect
+    from tempfile import NamedTemporaryFile
+    encoded = "dpapi:" + base64.b64encode(protect(value.encode("utf-8"))).decode("ascii")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(encoded.encode("ascii"))
+    os.replace(tmp.name, path)
+
+
+def read_local_secret(path: Path) -> str:
+    raw = path.read_text(encoding="utf-8")
+    if not raw.startswith("dpapi:"):
+        return raw  # Legacy local files
+    from backend.publishing_service import protect
+    return protect(base64.b64decode(raw[6:], validate=True), True).decode("utf-8")
+
+
 def _derive_keys(passphrase: str, salt: bytes) -> tuple[bytes, bytes]:
     master = hashlib.pbkdf2_hmac(
         "sha256", passphrase.encode("utf-8"), salt, _PBKDF2_ITERS, dklen=64
@@ -84,11 +103,11 @@ def lock_keys_to_vault(
 ) -> Dict[str, Any]:
     clean_keys = [k.strip() for k in (api_keys or []) if k and k.strip()]
     clean_ds_keys = [k.strip() for k in (deepseek_api_keys or []) if k and k.strip()]
-    if bilibili_cookie is None and BILIBILI_COOKIE_FILE.exists():
-        try:
-            bilibili_cookie = BILIBILI_COOKIE_FILE.read_text(encoding="utf-8", errors="ignore").strip()
-        except Exception:
-            bilibili_cookie = ""
+    if bilibili_cookie is None:
+        from backend.tab_context import storage_dir
+        cookie = storage_dir(BILIBILI_COOKIE_FILE.parent) / BILIBILI_COOKIE_FILE.name
+        if cookie.exists():
+            bilibili_cookie = read_local_secret(cookie).strip()
     bili_cookie_clean = (bilibili_cookie or "").strip()
 
     if not clean_keys and not clean_ds_keys and not bili_cookie_clean:
