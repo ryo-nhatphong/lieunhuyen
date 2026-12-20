@@ -317,3 +317,37 @@ def test_project_default_hybrid_reports_counts(tmp_path, monkeypatch):
     assert result["sami_count"] == result["capcut_count"] == 1
     assert result["generated_count"] == 2 and result["failed_count"] == 0
     assert "SAMI: 1 · CapCut: 1" in main.get_project_progress("hybrid")["detail"]
+
+
+def test_sami_credentials_via_vault(tmp_path, monkeypatch):
+    import json
+    from backend import config, key_vault
+
+    for k in ("CW_SAMI_TOKEN", "CW_SAMI_TOKENS", "CW_SAMI_APP_KEY", "CW_SAMI_SECRET_KEY", "CW_SAMI_DISABLE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+
+    vault_file = tmp_path / "api_keys.vault"
+    status = key_vault.lock_keys_to_vault(
+        [],
+        "1234",
+        vault_path=vault_file,
+        bilibili_cookie="",
+        sami_app_key="app_key_test",
+        sami_secret_key="secret_key_test",
+        sami_tokens=["tok_1", "tok_2"],
+    )
+    assert status["has_sami"] is True
+    assert key_vault.get_vault_status(vault_file)["has_sami"] is True
+    assert sami.is_configured() is False
+
+    restored = key_vault.unlock_keys_from_vault("1234", vault_path=vault_file)
+    assert restored["sami_app_key"] == "app_key_test"
+    assert restored["sami_secret_key"] == "secret_key_test"
+    assert restored["sami_tokens"] == ["tok_1", "tok_2"]
+
+    key_vault.save_local_secret(tmp_path / "settings.json", json.dumps(restored))
+    assert sami.is_configured() is True
+    _, tokens, key, secret = sami._config()
+    assert key == "app_key_test" and secret == "secret_key_test" and tokens == ["tok_1", "tok_2"]
+

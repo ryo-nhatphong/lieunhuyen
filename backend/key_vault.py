@@ -80,6 +80,7 @@ def get_vault_status(vault_path: Path = VAULT_FILE) -> Dict[str, Any]:
             "key_count": 0,
             "deepseek_key_count": 0,
             "has_bilibili_cookie": False,
+            "has_sami": False,
             "updated_at": 0,
         }
     try:
@@ -89,6 +90,7 @@ def get_vault_status(vault_path: Path = VAULT_FILE) -> Dict[str, Any]:
             "key_count": int(meta.get("key_count") or 0),
             "deepseek_key_count": int(meta.get("deepseek_key_count") or 0),
             "has_bilibili_cookie": bool(meta.get("has_bilibili_cookie")),
+            "has_sami": bool(meta.get("has_sami")),
             "updated_at": int(meta.get("updated_at") or 0),
         }
     except Exception:
@@ -97,6 +99,7 @@ def get_vault_status(vault_path: Path = VAULT_FILE) -> Dict[str, Any]:
             "key_count": 0,
             "deepseek_key_count": 0,
             "has_bilibili_cookie": False,
+            "has_sami": False,
             "updated_at": 0,
         }
 
@@ -110,9 +113,16 @@ def lock_keys_to_vault(
     deepseek_api_keys: Optional[List[str]] = None,
     deepseek_base_url: str = "https://api.deepseek.com/v1",
     deepseek_model: str = "deepseek-flash",
+    sami_app_key: str = "",
+    sami_secret_key: str = "",
+    sami_tokens: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     clean_keys = [k.strip() for k in (api_keys or []) if k and k.strip()]
     clean_ds_keys = [k.strip() for k in (deepseek_api_keys or []) if k and k.strip()]
+    clean_sami_tokens = [k.strip() for k in (sami_tokens or []) if k and k.strip()]
+    sami_key_clean = (sami_app_key or "").strip()
+    sami_secret_clean = (sami_secret_key or "").strip()
+    has_sami = bool(sami_key_clean and sami_secret_clean and clean_sami_tokens)
     if bilibili_cookie is None:
         from backend.tab_context import storage_dir
         cookie = storage_dir(BILIBILI_COOKIE_FILE.parent) / BILIBILI_COOKIE_FILE.name
@@ -120,7 +130,7 @@ def lock_keys_to_vault(
             bilibili_cookie = read_local_secret(cookie).strip()
     bili_cookie_clean = (bilibili_cookie or "").strip()
 
-    if not clean_keys and not clean_ds_keys and not bili_cookie_clean:
+    if not clean_keys and not clean_ds_keys and not bili_cookie_clean and not has_sami:
         raise ValueError("Chưa có API Key hoặc Cookie Bilibili nào để khóa vào Vault.")
     pwd = (passphrase or "").strip()
     if len(pwd) < 4:
@@ -134,6 +144,9 @@ def lock_keys_to_vault(
             "deepseek_base_url": (deepseek_base_url or "https://api.deepseek.com/v1").strip(),
             "deepseek_model": (deepseek_model or "deepseek-flash").strip(),
             "bilibili_cookie": bili_cookie_clean,
+            "sami_app_key": sami_key_clean,
+            "sami_secret_key": sami_secret_clean,
+            "sami_tokens": clean_sami_tokens,
         },
         ensure_ascii=False,
     ).encode("utf-8")
@@ -151,6 +164,7 @@ def lock_keys_to_vault(
         "key_count": len(clean_keys),
         "deepseek_key_count": len(clean_ds_keys),
         "has_bilibili_cookie": bool(bili_cookie_clean),
+        "has_sami": has_sami,
         "updated_at": int(time.time()),
         "salt": base64.b64encode(salt).decode("ascii"),
         "nonce": base64.b64encode(nonce).decode("ascii"),
@@ -164,6 +178,7 @@ def lock_keys_to_vault(
         "key_count": len(clean_keys),
         "deepseek_key_count": len(clean_ds_keys),
         "has_bilibili_cookie": bool(bili_cookie_clean),
+        "has_sami": has_sami,
         "updated_at": payload["updated_at"],
     }
 
@@ -201,4 +216,7 @@ def unlock_keys_from_vault(
         "deepseek_base_url": (data.get("deepseek_base_url") or "https://api.deepseek.com/v1").strip(),
         "deepseek_model": (data.get("deepseek_model") or "deepseek-flash").strip(),
         "bilibili_cookie": bili_cookie,
+        "sami_app_key": (data.get("sami_app_key") or "").strip(),
+        "sami_secret_key": (data.get("sami_secret_key") or "").strip(),
+        "sami_tokens": [k.strip() for k in (data.get("sami_tokens") or []) if k and k.strip()],
     }

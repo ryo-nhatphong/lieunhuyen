@@ -39,7 +39,7 @@ from backend.render_service import export_project_video, FFMPEG_EXE
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(version="3.4.0-beta.2", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+app = FastAPI(version="3.4.0-beta.4", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -443,7 +443,7 @@ def health_check() -> Dict[str, Any]:
         "status": "ok",
         "app": "cineweave",
         "display_name": "CineWeave Studio",
-        "version": "3.3.3",
+        "version": "3.4.0-beta.4",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -710,10 +710,20 @@ def add_qt_custom_name(payload: QTAddNamePayload) -> Dict[str, Any]:
     return {"qt_result": res, "project": proj}
 
 
+def _public_settings(s: Dict[str, Any]) -> Dict[str, Any]:
+    from backend import sami as sami_svc
+    out = dict(s)
+    out.pop("sami_app_key", None)
+    out.pop("sami_secret_key", None)
+    out.pop("sami_tokens", None)
+    out["sami_configured"] = bool(sami_svc.is_configured())
+    return out
+
+
 @app.get("/api/settings")
 def get_app_settings() -> Dict[str, Any]:
     from backend.key_vault import get_vault_status
-    s = load_settings()
+    s = _public_settings(load_settings())
     s["vault"] = get_vault_status()
     return s
 
@@ -731,7 +741,7 @@ def update_app_settings(payload: SettingsPayload) -> Dict[str, Any]:
         upd["deepseek_base_url"] = (payload.deepseek_base_url or "https://api.deepseek.com/v1").strip()
     if payload.deepseek_model is not None:
         upd["deepseek_model"] = (payload.deepseek_model or "deepseek-flash").strip()
-    return save_settings(upd)
+    return _public_settings(save_settings(upd))
 
 
 @app.get("/api/settings/deepseek/balance")
@@ -782,6 +792,9 @@ def lock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
             deepseek_api_keys=ds_keys,
             deepseek_base_url=ds_base,
             deepseek_model=ds_model,
+            sami_app_key=s.get("sami_app_key") or "",
+            sami_secret_key=s.get("sami_secret_key") or "",
+            sami_tokens=s.get("sami_tokens") or [],
         )
         save_settings(
             {
@@ -807,7 +820,7 @@ def unlock_api_keys_vault(payload: VaultPassphrasePayload) -> Dict[str, Any]:
             cookie_dir = tab_context.storage_dir(BILIBILI_COOKIE_FILE.parent)
             cookie_dir.mkdir(parents=True, exist_ok=True)
             save_local_secret(cookie_dir / BILIBILI_COOKIE_FILE.name, bili_cookie)
-        saved = save_settings(restored)
+        saved = _public_settings(save_settings(restored))
         saved["vault"] = get_vault_status()
         return {"ok": True, "settings": saved}
     except Exception as exc:

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import itertools
+import json
 import os
 import random
 import re
@@ -43,6 +44,23 @@ class SamiTransientError(SamiError):
     pass
 
 
+def _vault_settings() -> dict:
+    try:
+        from backend.config import DATA_DIR
+        from backend.key_vault import read_local_secret
+        from backend import tab_context
+
+        settings_file = DATA_DIR / "settings.json"
+        base: dict = {}
+        if settings_file.exists():
+            loaded = json.loads(read_local_secret(settings_file))
+            if isinstance(loaded, dict):
+                base.update(loaded)
+        return tab_context.settings(base)
+    except Exception:
+        return {}
+
+
 def _config():
     if os.getenv("CW_SAMI_DISABLE", "").strip().lower() in {"1", "true", "yes"}:
         return None
@@ -71,6 +89,18 @@ def _config():
         tokens.append(token)
     key = os.getenv("CW_SAMI_APP_KEY", "").strip()
     secret = os.getenv("CW_SAMI_SECRET_KEY", "").strip()
+    if not (tokens and key and secret):
+        saved = _vault_settings()
+        if not tokens:
+            tokens = [
+                str(s).strip()
+                for s in (saved.get("sami_tokens") or [])
+                if str(s).strip()
+            ]
+        if not key:
+            key = str(saved.get("sami_app_key") or "").strip()
+        if not secret:
+            secret = str(saved.get("sami_secret_key") or "").strip()
     if tokens and key and secret:
         return HOST_URL, tokens, key, secret
     return None
