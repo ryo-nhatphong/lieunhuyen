@@ -186,9 +186,14 @@ Luyện Khí tầng 9, nhận 10000 linh thạch và 50% EXP.</textarea>
         ><input data-pref="lockVoice" type="checkbox" checked />Khóa giọng khi đọc từng câu · không
         chuyển Edge</label
       >
-      <label
-        ><input data-pref="sami" type="checkbox" disabled />SAMI</label>
-      <small id="cwSamiHint">Chưa cấu hình biến môi trường CW_SAMI_URL / CW_SAMI_TOKEN</small>
+      <label>Chế độ lồng tiếng hàng loạt
+        <select data-pref="tts_engine">
+          <option value="auto_sami">Tự động: SAMI siêu tốc + CapCut dự phòng (Khuyên dùng)</option>
+          <option value="sami_only">Chỉ SAMI (Tốc độ tối đa)</option>
+          <option value="capcut_only">Chỉ CapCut Multi-Cue (Truyền thống)</option>
+        </select>
+      </label>
+      <small id="cwSamiHint" hidden>SAMI đang tắt hoặc chưa được cấu hình trên máy chủ.</small>
       <p>Lồng hàng loạt tự giữ giọng đã chọn, đọc từng câu hoặc gom nhóm theo số câu cần xử lý. Hệ thống tự giảm tải khi dịch vụ giới hạn yêu cầu.</p>
     </section>
     <section data-view="fonts">

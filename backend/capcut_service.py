@@ -190,10 +190,10 @@ def generate_tts_cancellable(*, cancel_check, output_path, **values):
         return info
 
 
-def get_media_duration_ms(file_path: Path) -> int:
+def get_media_duration_ms(file_path: Path, *, require_mp3_24k: bool = False) -> int:
     """Measure media duration in milliseconds (instant Python wave header for .wav, FFmpeg fallback)."""
     try:
-        if file_path.suffix.lower() == ".wav" and file_path.is_file():
+        if not require_mp3_24k and file_path.suffix.lower() == ".wav" and file_path.is_file():
             import wave
             with wave.open(str(file_path), "rb") as wf:
                 fr = wf.getframerate()
@@ -211,6 +211,8 @@ def get_media_duration_ms(file_path: Path) -> int:
             timeout=15,
         )
         output = proc.stderr or ""
+        if require_mp3_24k and not re.search(r"Audio: mp3[^,]*, 24000 Hz", output):
+            return 0
         m = re.search(r"Duration:\s*(\d+):(\d+):(\d+)\.(\d+)", output)
         if m:
             h, mins, s, frac = m.groups()
@@ -913,6 +915,14 @@ class CapCutService:
         try:
             if artifact.get("mp3"):
                 raw_path.write_bytes(artifact["mp3"])
+                if not trim_silence and output_path.suffix.lower() == ".mp3" and (
+                    raw_only or not auto_speed_fit or not target_slot_ms
+                ):
+                    duration = get_media_duration_ms(raw_path, require_mp3_24k=True)
+                    if duration > 0:
+                        raw_path.replace(output_path)
+                        return dict(audio_path=str(output_path), raw_duration_ms=duration,
+                                    duration_ms=duration, applied_speed=1.0, engine="sami")
             else:
                 resp = requests.get(url, timeout=45.0, allow_redirects=True)
                 resp.raise_for_status()

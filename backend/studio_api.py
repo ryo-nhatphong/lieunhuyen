@@ -52,7 +52,8 @@ class Settings(Input):
     short: bool = False
     dictionary: dict[str, str] = Field(default_factory=dict, max_length=500)
     lockVoice: bool = True
-    sami: bool = False
+    sami: bool | None = None
+    tts_engine: Literal["auto_sami", "sami_only", "capcut_only"] = "auto_sami"
     batch: int = Field(1, ge=1, le=3)
     stt: Literal["", "fast", "balanced", "accurate"] = ""
     language: Literal["zh-CN", "en-US", "vi-VN", "ko-KR", "ja-JP", "auto"] = "zh-CN"
@@ -65,6 +66,9 @@ class Settings(Input):
 
     @model_validator(mode="after")
     def validate_settings(self):
+        if "tts_engine" not in self.model_fields_set and self.sami is False:
+            self.tts_engine = "capcut_only"
+        self.sami = self.tts_engine != "capcut_only"
         if any(
             not k.strip() or not v.strip() or max(len(k), len(v)) > 120
             for k, v in self.dictionary.items()
@@ -125,7 +129,9 @@ def routes(api):
     @r.get("/api/studio/config")
     def studio_config():
         from backend import sami
-        return {"sami_configured": sami.is_configured()}
+        configured = sami.is_configured()
+        return {"sami_configured": configured,
+                "default_tts_engine": "auto_sami" if configured else "capcut_only"}
 
     @r.get("/api/studio/system")
     def system():

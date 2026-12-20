@@ -300,44 +300,171 @@ def fetch_batch_recursive(
     return left + right
 
 
-def batches(
-    items, size, workers, voice, resource_id, cancel_check, sami=False, on_wave=None
-):
-    """workers=None selects automatic scheduling. Preserve source order."""
-    from backend.tab_context import ContextPool
-    from backend.sami import is_configured, synthesize
+_sami_resume = 0.0
+_sami_lock = threading.Lock()
 
-    sami = sami and is_configured()
-    from threading import Event
 
-    offline = Event()
+class SamiWindow:
+    """One coordinator owns the adaptive window for each voice."""
 
-    def fetch(chunk):
-        while not _api_slots.acquire(timeout=0.2):
-            cancellation.check_cancelled(cancel_check)
-        try:
-            return fetch_locked(chunk)
-        finally:
-            _api_slots.release()
+    min_workers = 4
+    start_workers = 8
+    max_workers = 16
 
-    def fetch_locked(chunk):
+    def __init__(self):
+        self.workers = self.start_workers
+        self.streak = self.throttles = 0
+
+    def success(self):
+        self.streak += 1
+        if self.streak == 20:
+            self.workers = min(self.max_workers, self.workers + 2)
+            self.streak = self.throttles = 0
+
+    def rate_limit(self):
+        global _sami_resume
+        self.workers = self.min_workers
+        self.streak = 0
+        delay = (0.5, 1, 2, 4)[min(self.throttles, 3)]
+        self.throttles += 1
+        with _sami_lock:
+            _sami_resume = max(_sami_resume, time.monotonic() + delay)
+
+
+def _capcut_fetch(chunk, voice, resource_id, cancel_check):
+    while not _api_slots.acquire(timeout=0.1):
+        cancellation.check_cancelled(cancel_check)
+    try:
         wait_ready(cancel_check)
-        if sami and not offline.is_set():
-            try:
-                return [(item, synthesize(item["clean_text"], voice)) for item in chunk]
-            except cancellation.TaskCancelled:
-                raise
-            except Exception:
-                offline.set()
-                logger.warning("SAMI không khả dụng, dùng lại CapCut cùng giọng.")
         return fetch_batch_recursive(
             chunk, voice, resource_id, cancel_check=cancel_check
         )
+    finally:
+        _api_slots.release()
+
+
+def _hybrid_batches(items, size, voice, resource_id, cancel_check, mode, on_wave):
+    from collections import deque
+    from concurrent.futures import FIRST_COMPLETED, wait
+    from backend import sami
+    from backend.tab_context import ContextPool
+
+    window = SamiWindow()
+    auto = mode == "auto_sami"
+    attempts = 3 if auto else 5
+    failures = 0
+    breaker_until = 0.0
+    unsupported = False
+    width = min(size, 16)
+    pool = ContextPool(max_workers=window.max_workers)
+    try:
+        for start in range(0, len(items), width):
+            cancellation.check_cancelled(cancel_check)
+            part = items[start : start + width]
+            if on_wave and not unsupported and time.monotonic() >= breaker_until:
+                on_wave(1 if breaker_until else window.workers, len(part))
+            pending = deque((i, 1) for i in range(len(part)))
+            running = {}
+            artifacts = {}
+            while pending or running:
+                cancellation.check_cancelled(cancel_check)
+                now = time.monotonic()
+                if unsupported or breaker_until > now:
+                    pending.clear()
+                # After a cooldown, allow exactly one probe before reopening.
+                limit = 1 if breaker_until else window.workers
+                if now >= _sami_resume:
+                    while pending and len(running) < limit:
+                        i, attempt = pending.popleft()
+                        future = pool.submit(
+                            sami.synthesize, part[i]["clean_text"], voice
+                        )
+                        running[future] = i, attempt
+                if not running:
+                    if pending:
+                        _sleep_cancelable(min(0.1, _sami_resume - now), cancel_check)
+                    continue
+                done, _ = wait(running, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in done:
+                    i, attempt = running.pop(future)
+                    try:
+                        artifacts[i] = future.result()
+                    except sami.SamiUnsupportedVoiceError:
+                        unsupported = True
+                    except sami.SamiAuthError:
+                        breaker_until = time.monotonic() + 60
+                    except (sami.SamiRateLimitError, sami.SamiTransientError) as exc:
+                        if isinstance(exc, sami.SamiRateLimitError):
+                            window.rate_limit()
+                            failures = 0
+                        else:
+                            window.streak = 0
+                            failures += 1
+                        if (auto and failures >= 5) or breaker_until:
+                            breaker_until = time.monotonic() + 60
+                        elif attempt < attempts:
+                            pending.append((i, attempt + 1))
+                    else:
+                        failures = 0
+                        window.success()
+                        if breaker_until and time.monotonic() >= breaker_until:
+                            breaker_until = 0.0
+
+            cancellation.check_cancelled(cancel_check)
+            if auto and len(artifacts) < len(part):
+                missing = [item for i, item in enumerate(part) if i not in artifacts]
+                if on_wave:
+                    on_wave(0, len(missing))
+                fallback = pool.submit(
+                    _capcut_fetch, missing, voice, resource_id, cancel_check
+                )
+                while not fallback.done():
+                    cancellation.check_cancelled(cancel_check)
+                    wait([fallback], timeout=0.1)
+                rescued = fallback.result()
+                by_id = {id(item): art for item, art in rescued}
+            else:
+                by_id = {}
+            pairs = []
+            for i, item in enumerate(part):
+                art = artifacts.get(i) or by_id.get(id(item))
+                if art:
+                    pairs.append((item, art))
+            yield part, pairs
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def batches(
+    items,
+    size,
+    workers,
+    voice,
+    resource_id,
+    cancel_check,
+    sami=False,
+    on_wave=None,
+    tts_mode=None,
+):
+    """Preserve legacy callers and yield ordered artifacts, including partial failures."""
+    from backend.tab_context import ContextPool
+    from backend.sami import is_configured
+
+    if size < 1:
+        raise ValueError("Số câu mỗi lượt phải lớn hơn 0")
+    mode = tts_mode or ("auto_sami" if sami else "capcut_only")
+    if mode not in ("auto_sami", "sami_only", "capcut_only"):
+        raise ValueError("Chế độ lồng tiếng không hợp lệ")
+    if mode != "capcut_only" and is_configured():
+        yield from _hybrid_batches(
+            items, size, voice, resource_id, cancel_check, mode, on_wave
+        )
+        return
+    if mode == "sami_only":
+        raise ValueError("Chưa cấu hình SAMI")
 
     auto = workers is None
     window = BatchWindow(len(items))
-    if size < 1:
-        raise ValueError("Số câu mỗi lượt phải lớn hơn 0")
     if auto and len(items) <= 5:
         size = 1
     capacity = window.limit if auto else max(1, min(3, workers))
@@ -353,7 +480,10 @@ def batches(
             ]
             if on_wave:
                 on_wave(len(wave), len(wave[0]))
-            futures = [pool.submit(fetch, part) for part in wave]
+            futures = [
+                pool.submit(_capcut_fetch, part, voice, resource_id, cancel_check)
+                for part in wave
+            ]
             clean = True
             for part, future in zip(wave, futures):
                 pairs = future.result()

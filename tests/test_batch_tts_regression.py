@@ -49,7 +49,8 @@ class BatchTTSRegression(unittest.TestCase):
             return self.success_audio(output_path=out_path)
 
         args = main.BatchTTSPayload(only_needed=True, auto_speed_fit=False)
-        with patch("backend.capcut_tts_native.submit_and_query_multicue", side_effect=submit), \
+        with patch("backend.sami.is_configured", return_value=False), \
+             patch("backend.capcut_tts_native.submit_and_query_multicue", side_effect=submit), \
              patch.object(main.capcut_svc, "process_multicue_artifact", side_effect=download), \
              patch.object(main.capcut_svc, "_resolve_voice_cached", return_value=("BV074_streaming","RID")):
             first = main.synthesize_batch_cues("batch-qa", args)

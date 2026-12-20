@@ -2507,7 +2507,13 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
     proj_dir = PROJECTS_DIR / project_id
     cues = proj.get("cues") or []
     glossary = proj.get("glossary") or []
-    cfg=proj.get('studio') or {}
+    cfg = proj.get("studio") or {}
+    from backend import sami
+    mode = cfg.get("tts_engine") or ("capcut_only" if cfg.get("sami") is False else "auto_sami")
+    if not sami.is_configured():
+        if mode == "sami_only":
+            raise HTTPException(400, "Chưa cấu hình SAMI")
+        mode = "capcut_only"
     # Keep the selected narrator throughout batch synthesis and pacing.
     payload = payload.model_copy(update={"allow_edge_fallback": False})
     started=time.monotonic()
@@ -2721,6 +2727,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             logging.error(f"[TTS Error] Không thể tạo audio cho câu #{c.get('index')}: {err}")
             return ("failed", c, None)
 
+    sami_count = 0
     generated_count = 0
     failed_count = 0
     fallback_count = 0
@@ -2734,13 +2741,15 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
             from backend.capcut_tts_native import AUTO_BATCH_LIMIT, DEFAULT_BATCH_SIZE, batches
 
             use_multicue_batch = (
-                len(tasks) >= 2
+                (len(tasks) >= 2 or mode != "capcut_only")
                 and TTSWorkerPool is _RealTTSWorkerPool
                 and getattr(TTSWorkerPool.submit, "__qualname__", "") == "TTSWorkerPool.submit"
                 and isinstance(cancellation.subprocess.Popen, type)
                 and os.environ.get("CW_DISABLE_MULTICUE_TTS", "").strip() not in {"1", "true", "yes"}
             )
 
+            if mode == "sami_only" and not use_multicue_batch:
+                raise HTTPException(400, "Bộ điều phối SAMI đã bị tắt.")
             wave_label = "Từng câu"
 
             def show_progress():
@@ -2750,12 +2759,15 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                 speed = f" · {60 * done_count / elapsed:.1f} câu/phút · còn {eta:.0f}s" if done_count else ""
                 _update_job(
                     project_id, pct, 100,
-                    f"🎙️ {wave_label} · {generated_count}/{total_tasks} câu{speed} · {failed_count} lỗi",
+                    f"🎙️ {wave_label} · {generated_count}/{total_tasks} câu{speed} · SAMI: {sami_count} · CapCut: {generated_count - sami_count} · {failed_count} lỗi",
                 )
 
             def report_wave(width, count):
                 nonlocal wave_label
                 wave_label = "Từng câu" if count == 1 and width == 1 else f"{width}/{AUTO_BATCH_LIMIT} batch · tối đa {count} câu/lượt"
+                if mode != "capcut_only":
+                    wave_label = (f"SAMI · tối đa {width} luồng" if width
+                                  else f"CapCut dự phòng · {count} câu")
                 show_progress()
 
             if use_multicue_batch:
@@ -2818,7 +2830,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
 
                         for chunk, pairs in batches(
                             unique_items, batch_size, None, resolved_voice, resolved_res_id,
-                            cancel_fn, cfg.get("sami"), on_wave=report_wave,
+                            cancel_fn, tts_mode=mode, on_wave=report_wave,
                         ):
                             if _is_job_cancelled(project_id):
                                 break
@@ -2837,7 +2849,7 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                         target_slot_ms=slot_x,
                                         auto_speed_fit=payload.auto_speed_fit,
                                         max_speed=1.38,
-                                        trim_silence=True,
+                                        trim_silence=use_global_pacing or not art_x.get("mp3"),
                                         raw_only=use_global_pacing,
                                     )
                                     if not tts_freshness.audio_present(proj_dir, rel_x) or int(r_x["duration_ms"]) <= 0:
@@ -2871,6 +2883,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                 siblings = dup_map.get(dkey_x, [t_x]) if (use_global_pacing and dkey_x[0]) else [t_x]
                                 if r_x is not None:
                                     c_x.update(_build_patch(t_x, r_x))
+                                    if r_x.get("engine") == "sami":
+                                        sami_count += len(siblings)
                                     generated_count += 1
                                     done_count += 1
                                     # Copy cached audio to duplicate cues in the same batch
@@ -2879,7 +2893,8 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
                                         _, sib_c, _, _, sib_out, _, _ = sib
                                         sib_out.parent.mkdir(parents=True, exist_ok=True)
                                         shutil.copy2(src_wav, sib_out)
-                                        sib_res = dict(r_x, audio_path=str(sib_out), engine=f"{r_x['engine']} (cache)")
+                                        sib_res = dict(r_x, audio_path=str(sib_out),
+                                                       engine=f"{r_x.get('engine', 'capcut-tts-api')} (cache)")
                                         sib_c.update(_build_patch(sib, sib_res))
                                         generated_count += 1
                                         done_count += 1
@@ -3068,12 +3083,14 @@ def synthesize_batch_cues(project_id: str, payload: BatchTTSPayload) -> Dict[str
         if not (tab_context.CURRENT.get() or {}).get("closed"):
             proj = publish_progress()
             publish_completed = True
-        _finish_job(project_id, extra={"detail": f"✅ Hoàn tất lồng tiếng {generated_count} câu (lỗi: {failed_count})."})
+        _finish_job(project_id, extra={"detail": f"✅ Hoàn tất lồng tiếng {generated_count} câu (SAMI: {sami_count} · CapCut: {generated_count - sami_count} · lỗi: {failed_count})."})
         return {
             "project": proj,
             "cancelled": _is_job_cancelled(project_id),
             "generated_count": generated_count,
             "failed_count": failed_count,
+            "sami_count": sami_count,
+            "capcut_count": generated_count - sami_count,
             "failed_cues": sorted(failed_cues, key=lambda c: c["index"]),
             "status_counts": status_counts,
             "fallback_count": fallback_count,

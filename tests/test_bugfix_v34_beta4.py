@@ -60,8 +60,15 @@ def test_empty_chunk(tmp_path, quiet, calls):
 
 def test_recover_25_chunks(monkeypatch):
     gate = engine.SttGate()
-    for k in ("next_start", "interval", "epoch", "recovering", "successes", "probing"):
-        monkeypatch.setattr(engine.SttGate, k, getattr(gate, k))
+    for k, v in (
+        ("next_start", 0.0),
+        ("interval", 2.2),
+        ("epoch", 0),
+        ("recovering", False),
+        ("successes", 0),
+        ("probing", False),
+    ):
+        monkeypatch.setattr(engine.SttGate, k, v)
     waits = []
     gate.on_wait = waits.append
 
@@ -147,14 +154,16 @@ def test_ambiguous_spelling_needs_review():
 
 
 def test_sami_config(monkeypatch):
+    monkeypatch.delenv("CW_SAMI_DISABLE", raising=False)
+    monkeypatch.delenv("CW_SAMI_TOKENS", raising=False)
     monkeypatch.delenv("CW_SAMI_URL", raising=False)
     monkeypatch.delenv("CW_SAMI_TOKEN", raising=False)
     assert not sami.is_configured()
     client = TestClient(main.app)
-    assert client.get("/api/studio/config").json() == {"sami_configured": False}
+    assert client.get("/api/studio/config").json() == {"sami_configured": False, "default_tts_engine": "capcut_only"}
     monkeypatch.setenv("CW_SAMI_URL", "https://example.test")
     monkeypatch.setenv("CW_SAMI_TOKEN", "fixture")
-    assert client.get("/api/studio/config").json() == {"sami_configured": True}
+    assert client.get("/api/studio/config").json() == {"sami_configured": True, "default_tts_engine": "auto_sami"}
 
 
 def test_submission_spacing(monkeypatch):

@@ -40,6 +40,18 @@ Demucs cần tải trọng số htdemucs. Dùng CW_WHISPER_MODEL để trỏ đ�
 
 Chọn phân tích clip cục bộ nếu không muốn gửi nội dung cho dịch vụ AI. DeepSeek nhận lời thoại, Gemini Vision nhận khung hình ứng viên. Shazam và ACRCloud có thể nhận mẫu âm thanh. Các dịch vụ có thể phát sinh phí. Nhận diện bài hát không xác định quyền sử dụng.
 
-Cấu hình ACR_HOST, ACR_KEY và ACR_SECRET trong môi trường nếu dùng ACRCloud. SAMI là bộ kết nối tùy chọn cho gateway HTTPS của người vận hành qua CW_SAMI_URL và CW_SAMI_TOKEN. Gateway nhận POST JSON gồm text, voice, format mp3, sample_rate 24000, xác thực Bearer và trả audio/mpeg. Chưa có tích hợp ký yêu cầu SAMI Direct. Không đưa khóa vào mã nguồn hoặc bản ZIP.
+Cấu hình ACR_HOST, ACR_KEY và ACR_SECRET trong môi trường nếu dùng ACRCloud.
+
+## Lồng tiếng hàng loạt
+
+Trong Studio, chọn chế độ ở mục **Lồng tiếng** và lưu thiết lập. Chế độ tự động gửi từng câu cho SAMI và chuyển các câu lỗi sang CapCut Multi-Cue với cùng giọng. Chọn **Chỉ SAMI** hoặc **Chỉ CapCut Multi-Cue** để giới hạn dịch vụ nhận lời thoại. Dự án cũ có `sami=false` giữ chế độ CapCut.
+
+Đặt biến môi trường cho tiến trình chạy backend, rồi khởi động lại ứng dụng.
+
+- Để kết nối trực tiếp tới SAMI Singapore, đặt `CW_SAMI_APP_KEY`, `CW_SAMI_SECRET_KEY` và `CW_SAMI_TOKEN` bằng thông tin xác thực được cấp. Có thể đặt `CW_SAMI_TOKENS` với các token cách nhau bằng dấu phẩy và dùng `CW_SAMI_APP_ID` để thay ID mặc định. Để trống `CW_SAMI_URL`.
+- Để dùng máy chủ trung gian, đặt `CW_SAMI_URL` thành URL HTTPS của máy chủ riêng và `CW_SAMI_TOKEN` thành token Bearer của máy chủ đó. Máy chủ nhận POST JSON gồm text, voice, format mp3, sample_rate 24000 và trả audio/mpeg.
+- Khi thiếu cấu hình hoặc đặt `CW_SAMI_DISABLE=1`, Studio khóa hai lựa chọn SAMI và mặc định dùng CapCut. Dự án đã lưu **Chỉ SAMI** cần đổi chế độ nếu muốn dùng CapCut.
+
+Không đưa khóa, token hay URL đã ký vào mã nguồn, log hoặc bản ZIP. Kiểm tra trạng thái tại `GET /api/studio/config` qua trường `sami_configured`.
 
 Xem [báo cáo kiểm thử](QA_3_4.md) trước khi dùng cho phim dài.

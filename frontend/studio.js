@@ -824,10 +824,13 @@
           cfg[n.dataset.pref] ??
           (n.tagName === "SELECT" ? n.options[0].value : n.defaultValue);
     }
-    const sami = dialog.querySelector('[data-pref="sami"]');
-    sami.disabled = !config.sami_configured;
-    if (sami.disabled) sami.checked = false;
-    $("SamiHint").hidden = !sami.disabled;
+    const engine = dialog.querySelector('[data-pref="tts_engine"]');
+    for (const option of engine.options)
+      option.disabled = !config.sami_configured && option.value !== "capcut_only";
+    engine.value = config.sami_configured
+      ? cfg.tts_engine ?? (cfg.sami === false ? "capcut_only" : config.default_tts_engine)
+      : "capcut_only";
+    $("SamiHint").hidden = config.sami_configured;
     $("Dictionary").value = Object.entries(cfg.dictionary || {})
       .map(([k, v]) => k + " = " + v)
       .join("\n");
