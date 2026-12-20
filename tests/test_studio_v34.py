@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from backend import audio_studio, font_manager, studio_clip
+from backend import ffmpeg_utils, font_manager, studio_clip
 from backend import subtitle_engine as srt
 from backend.capcut_service import CapCutService
 from capcut_tts_api.models import SubtitleResult, Utterance, Word
@@ -185,7 +185,7 @@ class Media(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.folder = Path(t.name)
         self.source = self.folder / "song.wav"
-        audio_studio.ff(
+        ffmpeg_utils.ff(
             "-f",
             "lavfi",
             "-i",
@@ -196,30 +196,6 @@ class Media(unittest.TestCase):
             2,
             self.source,
         )
-
-    def test_music_and_duck(self):
-        result = audio_studio.scan(
-            self.source, self.folder, 12, False, "offline", lambda *a: None
-        )
-        self.assertEqual(len(result["regions"]), 1)
-        self.assertEqual(len(result["levels"]), 24)
-        audio_studio.apply(
-            self.source,
-            self.folder,
-            12,
-            [dict(start=2, end=8)],
-            "duck",
-            0,
-            lambda *a: None,
-        )
-        with wave.open(str(self.folder / "cleaned_audio.wav")) as f:
-            self.assertEqual(f.getnframes(), 12 * 44100)
-            buf = np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").reshape(
-                12, -1
-            )
-            self.assertGreater(buf[0].max(), 0)
-            self.assertEqual(buf[3].max(), 0)
-            self.assertGreater(buf[-1].max(), 0)
 
     def test_stt_resume(self):
         with patch("backend.capcut_tts_native.make_fresh_capcut_client") as client:

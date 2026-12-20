@@ -1,15 +1,56 @@
 <header>
-  <strong>CineWeave <span>Studio</span> <small>3.4 beta</small></strong
-  ><span id="cwProject"></span
-  ><button id="cwClose" aria-label="Đóng" title="Đóng (Esc)">Đóng</button>
+  <div class="cwBrand">
+    <svg class="cwIcon cwBrandIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M10 9.5 15 12l-5 2.5v-5Z" fill="currentColor" stroke="none" />
+    </svg>
+    <strong>CineWeave <span>Studio</span></strong>
+    <span class="cwVer">3.4 beta</span>
+  </div>
+  <span id="cwProject"></span>
+  <button id="cwClose" class="cwGhost" data-i18n-aria="stu.close" data-i18n-title="stu.close" aria-label="Close" title="Close (Esc)">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+    <span data-i18n="stu.close">Đóng</span>
+  </button>
 </header>
-<nav aria-label="Công cụ Studio">
-  <button data-page="audio">Audio Studio</button
-  ><button data-page="stt">Tách SRT</button>
-  <button data-page="speech">Cách đọc</button
-  ><button data-page="fonts">Kho font</button>
-  <button data-page="layers">Lớp phủ</button
-  ><button data-page="clips">Studio Clip</button>
+<nav data-i18n-aria="stu.navAria" aria-label="Studio tools">
+  <button data-page="stt">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M7 12h4m2 0h4M7 15h7" />
+    </svg>
+    <span data-i18n="stu.tabStt">Tách SRT</span>
+  </button>
+  <button data-page="speech">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z" />
+      <path d="M19 11a7 7 0 0 1-14 0m7 7v3m-4 0h8" />
+    </svg>
+    <span data-i18n="stu.tabSpeech">Cách đọc</span>
+  </button>
+  <button data-page="fonts">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 7V5h16v2M12 5v14m-3 0h6" />
+    </svg>
+    <span data-i18n="stu.tabFonts">Kho font</span>
+  </button>
+  <button data-page="layers">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Z" />
+      <path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5" />
+    </svg>
+    <span data-i18n="stu.tabLayers">Lớp phủ</span>
+  </button>
+  <button data-page="clips">
+    <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="6" cy="6" r="2.5" />
+      <circle cx="6" cy="18" r="2.5" />
+      <path d="M20 4 8.2 15.8M14.5 14.5 20 20M8.2 8.2 12 12" />
+    </svg>
+    <span data-i18n="stu.tabClips">Studio Clip</span>
+  </button>
 </nav>
 <main>
   <div id="cwMonitor">
@@ -21,317 +62,294 @@
       id="cwWave"
       width="1600"
       height="128"
-      title="Bấm vào biểu đồ để tua"
+      data-i18n-title="stu.waveTitle"
+      title="Click timeline to seek"
     ></canvas>
-    <div class="cwRow">
-      <button id="cwBack">−5 giây</button
-      ><button id="cwPlay">Phát / Dừng</button
-      ><button id="cwFwd">+5 giây</button><output id="cwTime"></output>
+    <div class="cwRow cwTransport">
+      <button id="cwBack" data-i18n-title="stu.back5Title" title="Back 5s">
+        <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m11 17-5-5 5-5m7 10-5-5 5-5" />
+        </svg>
+        <span data-i18n="stu.back5">−5 giây</span>
+      </button>
+      <button id="cwPlay" class="primary">
+        <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 6.5 18 12 8 17.5v-11Z" fill="currentColor" stroke="none" />
+        </svg>
+        <span data-i18n="stu.playPause">Phát / Dừng</span>
+      </button>
+      <button id="cwFwd" data-i18n-title="stu.fwd5Title" title="Forward 5s">
+        <span data-i18n="stu.fwd5">+5 giây</span>
+        <svg class="cwIcon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m13 17 5-5-5-5M6 17l5-5-5-5" />
+        </svg>
+      </button>
+      <output id="cwTime"></output>
     </div>
     <div id="cwRows"></div>
   </div>
   <aside>
-    <section data-view="audio">
-      <h2>Quét nhạc nền</h2>
-      <label
-        >Phân tích<select id="cwDepth">
-          <option value="quick">Quét nhanh · CPU</option>
-          <option value="deep">Tách giọng · Demucs</option>
-        </select></label
-      >
-      <label
-        >Nhận diện<select id="cwProvider">
-          <option value="offline">Cục bộ</option>
-          <option value="shazam">Gửi mẫu đến Shazam</option>
-          <option value="acr">Gửi mẫu đến ACRCloud</option>
-        </select></label
-      >
-      <p>
-        Quét nhanh có thể nhận cả lời thoại. Kết quả nhận diện bài hát chưa xác
-        định quyền sử dụng.
-      </p>
-      <button class="primary" data-op="scan">Quét âm thanh</button>
-      <h2>Vùng xử lý</h2>
-      <div class="cwRow">
-        <button id="cwAll">Chọn tất cả</button
-        ><button id="cwMatch">Đã nhận diện</button
-        ><button id="cwAdd">Thêm vùng</button>
-      </div>
-      <label
-        >Phương pháp<select id="cwMode">
-          <option value="duck">Giảm âm lượng</option>
-          <option value="erase">Giữ giọng · Demucs</option>
-          <option value="clean">Giữ nền lồng tiếng · Demucs</option>
-        </select></label
-      >
-      <label
-        >Âm lượng còn lại (%)<input
-          type="number"
-          id="cwGain"
-          min="0"
-          max="100"
-          value="20"
-      /></label>
-      <button class="primary" data-op="apply">Tạo bản đã lọc</button>
-      <label
-        >Nghe thử<select id="cwListen">
-          <option value="">Gốc</option>
-          <option value="vocals">Chỉ giọng</option>
-          <option value="no_vocals">Nền</option>
-          <option value="cleaned_audio">Đã lọc</option>
-        </select></label
-      >
-      <audio id="cwAudio" controls hidden></audio>
-      <label
-        ><input data-pref="useVoice" type="checkbox" />Dùng giọng đã tách cho
-        SRT</label
-      >
-      <label
-        ><input data-pref="useClean" type="checkbox" />Dùng bản đã lọc khi
-        xuất</label
-      >
-      <button id="cwRestore">Dùng lại âm thanh gốc</button>
-    </section>
     <section data-view="stt">
-      <h2>Nhận diện lời thoại</h2>
-      <label
-        >Chế độ<select data-pref="stt">
-          <option value="">Hotfix · 10 phút</option>
-          <option value="fast">Nhanh · 5 phút</option>
-          <option value="balanced">Cân bằng · 3 phút</option>
-          <option value="accurate">Chi tiết · 2 phút</option>
-        </select></label
-      >
-      <label
-        >Ngôn ngữ<select data-pref="language">
-          <option value="zh-CN">Tiếng Trung</option>
-          <option value="auto">Tự dò · Whisper tiny</option>
-          <option value="vi-VN">Tiếng Việt</option>
-          <option value="en-US">Tiếng Anh</option>
-          <option value="ja-JP">Tiếng Nhật</option>
-          <option value="ko-KR">Tiếng Hàn</option>
-        </select></label
-      >
-      <h2>SRT v2</h2>
-      <label
-        >Luồng nhận diện<input
-          data-pref="workers"
-          type="number"
-          min="1"
-          max="6"
-          value="2"
-      /></label>
-      <label
-        >Giây mỗi đoạn<input
-          data-pref="chunk"
-          type="number"
-          min="60"
-          max="600"
-          placeholder="Theo chế độ"
-      /></label>
-      <label
-        ><input data-pref="ocr" type="checkbox" />Gợi ý từ phụ đề cứng
-        (RapidOCR)</label
-      >
-      <p>
-        Chọn một chế độ SRT v2 để ghép biên theo khoảng lặng và dùng lại phân
-        đoạn đã lưu. Để chạy lại, lưu cấu hình rồi bấm Tách SRT trên thanh
-        chính.
-      </p>
-      <button id="cwRetry">Tách lại đoạn tại vị trí phát</button
-      ><button id="cwClear">Dọn âm thanh tạm SRT</button
-      ><output id="cwReport"></output>
-      <button id="cwRecover">Khôi phục phụ đề trước lần tách v2</button>
+      <div class="cwCard">
+        <h2 data-i18n="stu.sttHeading">Nhận diện lời thoại</h2>
+        <label
+          ><span data-i18n="stu.sttMode">Chế độ</span><select data-pref="stt">
+            <option value="" data-i18n="stu.sttHotfix">Hotfix · 10 phút</option>
+            <option value="fast" data-i18n="stu.sttFast">Nhanh · 5 phút</option>
+            <option value="balanced" data-i18n="stu.sttBalanced">Cân bằng · 3 phút</option>
+            <option value="accurate" data-i18n="stu.sttAccurate">Chi tiết · 2 phút</option>
+          </select></label
+        >
+        <label
+          ><span data-i18n="stu.lang">Ngôn ngữ</span><select data-pref="language">
+            <option value="zh-CN" data-i18n="stu.langZh">Tiếng Trung</option>
+            <option value="auto" data-i18n="stu.langAuto">Tự dò · Whisper tiny</option>
+            <option value="vi-VN" data-i18n="stu.langVi">Tiếng Việt</option>
+            <option value="en-US" data-i18n="stu.langEn">Tiếng Anh</option>
+            <option value="ja-JP" data-i18n="stu.langJa">Tiếng Nhật</option>
+            <option value="ko-KR" data-i18n="stu.langKo">Tiếng Hàn</option>
+          </select></label
+        >
+      </div>
+      <div class="cwCard">
+        <h2 data-i18n="stu.sttV2Heading">SRT v2 &amp; Tối ưu phân đoạn</h2>
+        <label
+          ><span data-i18n="stu.workers">Luồng nhận diện</span><input
+            data-pref="workers"
+            type="number"
+            min="1"
+            max="6"
+            value="2"
+        /></label>
+        <label
+          ><span data-i18n="stu.chunkSec">Giây mỗi đoạn</span><input
+            data-pref="chunk"
+            type="number"
+            min="60"
+            max="600"
+            data-i18n-placeholder="stu.chunkPh"
+            placeholder="Auto"
+        /></label>
+        <label
+          ><input data-pref="ocr" type="checkbox" /><span data-i18n="stu.ocr">Gợi ý phụ đề cứng (RapidOCR)</span></label
+        >
+        <p data-i18n="stu.sttHint">
+          Chọn chế độ SRT v2 để ghép biên theo khoảng lặng và tái sử dụng phân
+          đoạn đã lưu. Lưu cấu hình rồi bấm Tách SRT.
+        </p>
+      </div>
+      <div class="cwCard">
+        <h2 data-i18n="stu.quickActions">Thao tác nhanh</h2>
+        <button id="cwRetry" class="primary" data-i18n="stu.retrySegment">Tách lại đoạn tại vị trí phát</button>
+        <button id="cwClear" data-i18n="stu.clearCache">Dọn âm thanh tạm SRT</button>
+        <output id="cwReport"></output>
+        <button id="cwRecover" data-i18n="stu.recoverSrt">Khôi phục phụ đề trước lần tách v2</button>
+      </div>
     </section>
     <section data-view="speech">
-      <h2>Phát âm tiếng Việt</h2>
-      <label
-        ><input data-pref="normalize" type="checkbox" checked />Chuẩn hóa văn bản
-        đọc</label
-      >
-      <label
-        >Hệ đếm<select data-pref="count">
-          <option value="auto">Theo thể loại dịch</option>
-          <option value="old">Vạn, ức</option>
-          <option value="modern">Nghìn, triệu, tỷ</option>
-        </select></label
-      >
-      <label
-        ><input data-pref="game" type="checkbox" />Bổ sung thuật ngữ game</label
-      >
-      <label
-        ><input data-pref="short" type="checkbox" />Mở rộng từ viết tắt</label
-      >
-      <label>Từ điển riêng · mỗi dòng một cặp</label
-      ><textarea id="cwDictionary" placeholder="Từ gốc = Cách đọc"></textarea>
-      <div class="cwRow">
-        <button id="cwDictSave">Lưu mẫu chung</button
-        ><button id="cwDictLoad">Nạp mẫu</button>
+      <div class="cwCard">
+        <h2 data-i18n="stu.speechHeading">Phát âm tiếng Việt</h2>
+        <label
+          ><input data-pref="normalize" type="checkbox" checked /><span data-i18n="stu.normalize">Chuẩn hóa văn bản đọc</span></label
+        >
+        <label
+          ><span data-i18n="stu.countSystem">Hệ đếm</span><select data-pref="count">
+            <option value="auto" data-i18n="stu.countAuto">Theo thể loại dịch</option>
+            <option value="old" data-i18n="stu.countOld">Vạn, ức</option>
+            <option value="modern" data-i18n="stu.countModern">Nghìn, triệu, tỷ</option>
+          </select></label
+        >
+        <label
+          ><input data-pref="game" type="checkbox" /><span data-i18n="stu.gameTerms">Bổ sung thuật ngữ game</span></label
+        >
+        <label
+          ><input data-pref="short" type="checkbox" /><span data-i18n="stu.expandShort">Mở rộng từ viết tắt</span></label
+        >
+        <label data-i18n="stu.dictLabel">Từ điển riêng · mỗi dòng một cặp</label>
+        <textarea id="cwDictionary" data-i18n-placeholder="stu.dictPh" placeholder="Từ gốc = Cách đọc"></textarea>
+        <div class="cwRow">
+          <button id="cwDictSave" data-i18n="stu.dictSave">Lưu mẫu</button>
+          <button id="cwDictLoad" data-i18n="stu.dictLoad">Nạp mẫu</button>
+        </div>
+        <div class="cwRow">
+          <label class="upload"
+            ><span data-i18n="stu.dictImport">Nhập TXT</span><input id="cwDictImport" type="file" accept=".txt" /></label
+          >
+          <button id="cwDictExport" data-i18n="stu.dictExport">Xuất TXT</button>
+        </div>
       </div>
-      <div class="cwRow">
-        <label class="upload"
-          >Nhập TXT<input id="cwDictImport" type="file" accept=".txt" /></label
-        ><button id="cwDictExport">Xuất TXT</button>
+      <div class="cwCard">
+        <h2 data-i18n="stu.previewHeading">Nghe thử phát âm</h2>
+        <textarea id="cwSource">Luyện Khí tầng 9, nhận 10000 linh thạch và 50% EXP.</textarea>
+        <div class="cwRow">
+          <button id="cwCheck" data-i18n="stu.checkReading">Xem cách đọc</button>
+          <button id="cwHear" class="primary" data-i18n="stu.hearCapcut">Nghe thử</button>
+        </div>
+        <output id="cwSpoken"></output>
       </div>
-      <h2>Nghe thử</h2>
-      <textarea id="cwSource">
-Luyện Khí tầng 9, nhận 10000 linh thạch và 50% EXP.</textarea>
-      <div class="cwRow">
-        <button id="cwCheck">Xem cách đọc</button
-        ><button id="cwHear">Nghe qua CapCut</button>
+      <div class="cwCard">
+        <h2 data-i18n="stu.dubHeading">Lồng tiếng tự động</h2>
+        <label
+          ><input data-pref="lockVoice" type="checkbox" checked /><span data-i18n="stu.lockVoice">Khóa giọng từng câu · không chuyển Edge</span></label
+        >
+        <div class="cwInfoBox" id="cwTtsEngineCard">
+          <svg class="cwIcon cwAccentIcon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" />
+          </svg>
+          <div>
+            <strong data-i18n="stu.autoEngineTitle">Tự động SAMI + CapCut</strong>
+            <small id="cwSamiHint" data-i18n="stu.samiReady">Tự động phối hợp SAMI tốc độ cao và CapCut dự phòng cùng giọng.</small>
+          </div>
+        </div>
+        <p data-i18n="stu.dubHint">Hệ thống tự tăng/giảm luồng và tự cứu hộ cùng giọng khi chạm giới hạn tần suất.</p>
       </div>
-      <output id="cwSpoken"></output>
-      <h2>Lồng tiếng</h2>
-      <label
-        ><input data-pref="lockVoice" type="checkbox" checked />Khóa giọng khi đọc từng câu · không
-        chuyển Edge</label
-      >
-      <label>Chế độ lồng tiếng hàng loạt
-        <select data-pref="tts_engine">
-          <option value="auto_sami">Tự động: SAMI siêu tốc + CapCut dự phòng (Khuyên dùng)</option>
-          <option value="sami_only">Chỉ SAMI (Tốc độ tối đa)</option>
-          <option value="capcut_only">Chỉ CapCut Multi-Cue (Truyền thống)</option>
-        </select>
-      </label>
-      <small id="cwSamiHint" hidden>SAMI đang tắt hoặc chưa được cấu hình trên máy chủ.</small>
-      <p>Lồng hàng loạt tự giữ giọng đã chọn, đọc từng câu hoặc gom nhóm theo số câu cần xử lý. Hệ thống tự giảm tải khi dịch vụ giới hạn yêu cầu.</p>
     </section>
     <section data-view="fonts">
-      <h2>Kho phông chữ</h2>
-      <input
-        id="cwSearch"
-        type="search"
-        placeholder="Tìm họ font"
-        aria-label="Tìm font"
-      />
-      <select id="cwCategory" aria-label="Loại font">
-        <option>Tất cả</option>
-        <option>Yêu thích</option>
-        <option>Phụ đề</option>
-        <option>Cổ trang</option>
-        <option>Tiêu đề</option>
-        <option>Hoạt hình</option>
-      </select>
-      <textarea id="cwSample">Đường về cố hương • Tiên hiệp</textarea>
-      <label class="upload"
-        >Nhập TTF / OTF<input id="cwFont" type="file" accept=".ttf,.otf"
-      /></label>
-      <button id="cwReload">Quét lại thư mục font</button>
-      <p>
-        Chọn mẫu bên trái để áp dụng theo phạm vi đang chỉnh trong bảng phụ đề.
-        Dấu sao lưu vào trình duyệt này.
-      </p>
-      <output id="cwMissing"></output>
+      <div class="cwCard">
+        <h2 data-i18n="stu.fontsHeading">Kho phông chữ</h2>
+        <input
+          id="cwSearch"
+          type="search"
+          data-i18n-placeholder="stu.fontSearchPh"
+          placeholder="Tìm họ font..."
+          aria-label="Search fonts"
+        />
+        <select id="cwCategory" aria-label="Font category">
+          <option value="Tất cả" data-i18n="stu.fontAll">Tất cả</option>
+          <option value="Yêu thích" data-i18n="stu.fontFav">Yêu thích</option>
+          <option value="Phụ đề" data-i18n="stu.fontSub">Phụ đề</option>
+          <option value="Cổ trang" data-i18n="stu.fontPeriod">Cổ trang</option>
+          <option value="Tiêu đề" data-i18n="stu.fontTitle">Tiêu đề</option>
+          <option value="Hoạt hình" data-i18n="stu.fontAnime">Hoạt hình</option>
+        </select>
+        <textarea id="cwSample">Đường về cố hương • Tiên hiệp</textarea>
+        <div class="cwRow">
+          <label class="upload"
+            ><span data-i18n="stu.importFont">Nhập TTF / OTF</span><input id="cwFont" type="file" accept=".ttf,.otf"
+          /></label>
+          <button id="cwReload" data-i18n="stu.rescanFonts">Quét lại thư mục</button>
+        </div>
+        <p data-i18n="stu.fontsHint">
+          Chọn mẫu bên trái để áp dụng theo phạm vi đang chỉnh trong bảng phụ đề.
+        </p>
+        <output id="cwMissing"></output>
+      </div>
     </section>
     <section data-view="layers">
-      <h2>Lớp phủ video</h2>
-      <div class="cwRow">
-        <button id="cwNewText">Thêm chữ</button
-        ><label class="upload"
-          >Thêm logo<input
-            id="cwLogo"
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-        /></label>
+      <div class="cwCard">
+        <h2 data-i18n="stu.layersHeading">Lớp phủ video</h2>
+        <div class="cwRow">
+          <button id="cwNewText" class="primary" data-i18n="stu.addText">Thêm chữ</button>
+          <label class="upload"
+            ><span data-i18n="stu.addLogo">Thêm logo</span><input
+              id="cwLogo"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+          /></label>
+        </div>
+        <select id="cwLayer" aria-label="Active layer"></select>
+        <div id="cwEditor"></div>
       </div>
-      <select id="cwLayer" aria-label="Lớp đang sửa"></select>
-      <div id="cwEditor"></div>
-      <div class="cwRow">
-        <button id="cwUp">Lên trên</button
-        ><button id="cwRemove">Xóa lớp</button>
+      <div class="cwCard">
+        <h2 data-i18n="stu.orderHeading">Sắp xếp &amp; Mẫu</h2>
+        <div class="cwRow">
+          <button id="cwUp" data-i18n="stu.bringUp">Lên trên</button>
+          <button id="cwRemove" class="cwDanger" data-i18n="stu.removeLayer">Xóa lớp</button>
+        </div>
+        <div class="cwRow">
+          <button id="cwUndo" data-i18n="stu.undo">Hoàn tác</button>
+          <button id="cwRedo" data-i18n="stu.redo">Làm lại</button>
+        </div>
+        <div class="cwRow">
+          <button id="cwTemplate" data-i18n="stu.saveTpl">Lưu mẫu chữ</button>
+          <button id="cwUseTemplate" data-i18n="stu.loadTpl">Nạp mẫu</button>
+        </div>
+        <p data-i18n="stu.layersHint">
+          Kéo lớp trực tiếp trên khung hình hoặc nhập tọa độ phần trăm.
+        </p>
       </div>
-      <div class="cwRow">
-        <button id="cwUndo">Hoàn tác</button
-        ><button id="cwRedo">Làm lại</button>
-      </div>
-      <div class="cwRow">
-        <button id="cwTemplate">Lưu mẫu chữ</button
-        ><button id="cwUseTemplate">Nạp mẫu</button>
-      </div>
-      <p>
-        Kéo lớp trực tiếp trên khung hình hoặc nhập tọa độ theo phần trăm. Xuất
-        đầy đủ để ghép lớp phủ.
-      </p>
     </section>
     <section data-view="clips">
-      <h2>Studio Clip</h2>
-      <label
-        >Loại video<select id="cwClipMode">
-          <option value="highlight">Highlight</option>
-          <option value="episodes">Chia tập</option>
-          <option value="trailer">Trailer</option>
-        </select></label
-      >
-      <label
-        >Phân tích<select id="cwAI">
-          <option value="local">Cục bộ</option>
-          <option value="deepseek">DeepSeek · gửi lời thoại</option>
-          <option value="vision">Thêm Gemini · gửi khung hình</option>
-        </select></label
-      >
-      <p>
-        Chế độ trực tuyến có thể tính phí. Chỉ chọn khi bạn đồng ý gửi dữ liệu
-        đến dịch vụ.
-      </p>
-      <label
-        >Thời lượng (giây)<input
-          id="cwLength"
-          type="number"
-          min="5"
-          max="3600"
-          value="60"
-      /></label>
-      <label
-        >Số cảnh tối đa<input
-          id="cwCount"
-          type="number"
-          min="1"
-          max="30"
-          value="5"
-      /></label>
-      <label
-        ><input id="cwScenes" type="checkbox" />Dò chuyển cảnh ·
-        PySceneDetect</label
-      >
-      <label
-        ><input id="cwAvoid" type="checkbox" checked />Yêu cầu AI tránh tiết lộ
-        kết thúc</label
-      >
-      <button data-op="analyze" class="primary">Phân tích video</button>
-      <h2>Xuất vùng đã chọn</h2>
-      <label
-        >Tỷ lệ<select id="cwRatio">
-          <option>9:16</option>
-          <option>16:9</option>
-          <option>1:1</option>
-          <option>4:5</option>
-        </select></label
-      >
-      <label
-        >Intro từ đầu phim (giây)<input
-          id="cwIntro"
-          value="0"
-          type="number"
-          min="0"
-          max="60"
-      /></label>
-      <label
-        >Outro từ cuối phim (giây)<input
-          id="cwOutro"
-          value="0"
-          type="number"
-          min="0"
-          max="60"
-      /></label>
-      <button id="cwNewClip">Thêm đoạn từ vị trí phát</button>
-      <button data-op="export" class="primary">Xuất MP4</button>
-      <div id="cwFiles"></div>
+      <div class="cwCard">
+        <h2 data-i18n="stu.clipsHeading">Studio Clip</h2>
+        <label
+          ><span data-i18n="stu.clipType">Loại video</span><select id="cwClipMode">
+            <option value="highlight" data-i18n="stu.clipHighlight">Highlight</option>
+            <option value="episodes" data-i18n="stu.clipEpisodes">Chia tập</option>
+            <option value="trailer" data-i18n="stu.clipTrailer">Trailer</option>
+          </select></label
+        >
+        <label
+          ><span data-i18n="stu.analysis">Phân tích</span><select id="cwAI">
+            <option value="local" data-i18n="stu.aiLocal">Cục bộ</option>
+            <option value="deepseek" data-i18n="stu.aiDeepseek">DeepSeek · lời thoại</option>
+            <option value="vision" data-i18n="stu.aiVision">Gemini · khung hình</option>
+          </select></label
+        >
+        <p data-i18n="stu.aiHint">
+          Chế độ trực tuyến sử dụng hạn mức API của bạn.
+        </p>
+        <label
+          ><span data-i18n="stu.durationSec">Thời lượng (giây)</span><input
+            id="cwLength"
+            type="number"
+            min="5"
+            max="3600"
+            value="60"
+        /></label>
+        <label
+          ><span data-i18n="stu.maxScenes">Số cảnh tối đa</span><input
+            id="cwCount"
+            type="number"
+            min="1"
+            max="30"
+            value="5"
+        /></label>
+        <label
+          ><input id="cwScenes" type="checkbox" /><span data-i18n="stu.detectScenes">Dò chuyển cảnh · PySceneDetect</span></label
+        >
+        <label
+          ><input id="cwAvoid" type="checkbox" checked /><span data-i18n="stu.avoidSpoilers">Tránh tiết lộ kết thúc</span></label
+        >
+        <button data-op="analyze" class="primary" data-i18n="stu.analyzeVideo">Phân tích video</button>
+      </div>
+      <div class="cwCard">
+        <h2 data-i18n="stu.exportClipsHeading">Xuất vùng đã chọn</h2>
+        <label
+          ><span data-i18n="stu.aspectRatio">Tỷ lệ</span><select id="cwRatio">
+            <option>9:16</option>
+            <option>16:9</option>
+            <option>1:1</option>
+            <option>4:5</option>
+          </select></label
+        >
+        <label
+          ><span data-i18n="stu.introSec">Intro (giây)</span><input
+            id="cwIntro"
+            value="0"
+            type="number"
+            min="0"
+            max="60"
+        /></label>
+        <label
+          ><span data-i18n="stu.outroSec">Outro (giây)</span><input
+            id="cwOutro"
+            value="0"
+            type="number"
+            min="0"
+            max="60"
+        /></label>
+        <button id="cwNewClip" data-i18n="stu.addClipHere">Thêm đoạn tại vị trí phát</button>
+        <button data-op="export" class="primary" data-i18n="stu.exportMp4">Xuất MP4</button>
+        <div id="cwFiles"></div>
+      </div>
     </section>
   </aside>
 </main>
 <footer>
-  <small id="cwResources"></small><span role="status" id="cwStatus"></span
-  ><button hidden id="cwPause">Tạm dừng</button
-  ><button id="cwStop" hidden>Dừng</button
-  ><button id="cwSave" class="primary">Lưu thiết lập</button>
+  <small id="cwResources"></small>
+  <span role="status" id="cwStatus"></span>
+  <button hidden id="cwPause" data-i18n="stu.pause">Tạm dừng</button>
+  <button id="cwStop" class="cwDanger" hidden data-i18n="stu.stop">Dừng</button>
+  <button id="cwSave" class="primary" data-i18n="stu.saveSettings">Lưu thiết lập</button>
 </footer>

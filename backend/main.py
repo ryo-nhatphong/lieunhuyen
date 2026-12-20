@@ -1938,16 +1938,11 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str,
     _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
     try:
         cfg=proj.get('studio') or {}
-        audio=proj_dir/'studio'/'vocals.wav'
         opts={'studio':{**cfg,'retry_ms':payload.retry_ms},'original':video_path} if cfg.get('stt') else {}
         if payload.retry_ms is not None and not opts:
             raise ValueError('Chọn SRT v2 trước khi tách lại một vùng.')
-        if cfg.get('useVoice'):
-            from backend.subtitle_engine import source_id
-            if cfg.get("audioSource")!=source_id(video_path) or not audio.exists():
-                raise ValueError("Cần tách giọng lại hoặc chọn âm thanh gốc.")
         res = capcut_svc.fast_transcribe_to_cues(
-            audio if cfg.get('useVoice') else video_path, **opts,
+            video_path, **opts,
             language=payload.language,
             smart_merge=payload.smart_merge,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),

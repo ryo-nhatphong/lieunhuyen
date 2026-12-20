@@ -588,7 +588,7 @@ class MediaDownloaderService:
 
         if douyin_service.matches(target_url):
             from backend.studio_clip import verify
-            from backend.audio_studio import ff
+            from backend.ffmpeg_utils import ff
             remux=output_mp4.with_suffix('.remux.mp4')
             try:
                 ff('-i',output_mp4,'-map','0:v:0','-map','0:a:0','-c','copy','-movflags','+faststart',remux)

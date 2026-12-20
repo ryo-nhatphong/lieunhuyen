@@ -17,14 +17,12 @@ from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend import (
-    audio_studio,
     cancellation,
     font_manager,
     render_service,
     studio_clip,
 )
 from backend.capcut_service import get_media_duration_ms, sanitize_vietnamese_tts_text
-from backend.subtitle_engine import source_id
 from backend.text_normalizer import ancient, normalize
 
 
@@ -60,8 +58,6 @@ class Settings(Input):
     workers: int = Field(2, ge=1, le=6)
     chunk: int | None = Field(None, ge=60, le=600)
     ocr: bool = False
-    useVoice: bool = False
-    useClean: bool = False
     layers: list[Layer] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
@@ -95,11 +91,8 @@ class Region(Input):
 
 
 class Operation(Input):
-    action: Literal["scan", "apply", "analyze", "export"]
-    deep: bool = False
-    provider: Literal["offline", "shazam", "acr"] = "offline"
-    gain: float = Field(0.2, ge=0, le=1)
-    mode: Literal["duck", "clean", "erase", "highlight", "episodes", "trailer"] = "duck"
+    action: Literal["analyze", "export"]
+    mode: Literal["highlight", "episodes", "trailer"] = "highlight"
     regions: list[Region] = Field(default_factory=list, max_length=2000)
     ai: Literal["local", "deepseek", "vision"] = "local"
     length: int = Field(60, ge=5, le=3600)
@@ -182,17 +175,8 @@ def routes(api):
 
     @r.put(prefix)
     def save(pid: str, cfg: Settings):
-        p, folder, root = project(pid)
+        project(pid)
         settings = cfg.model_dump()
-        for flag, name in [("useVoice", "vocals"), ("useClean", "cleaned_audio")]:
-            if settings[flag] and not (root / (name + ".wav")).is_file():
-                raise HTTPException(400, "Chưa tạo track " + name)
-        if cfg.useClean or cfg.useVoice:
-            settings["audioSource"] = source_id(
-                api._safe_resolve_under(folder, p["video_file"])
-            )
-            if p.get("studio_source") != settings["audioSource"]:
-                raise HTTPException(409, "Video đã đổi. Cần xử lý lại âm thanh.")
         api.mutate_project(pid, lambda fresh: fresh.update(studio=settings))
         return settings
 
@@ -251,37 +235,6 @@ def routes(api):
             while not heavy.acquire(timeout=0.25):
                 cancellation.check_cancelled()
             try:
-                if req.action in ("scan", "apply"):
-                    source = source_id(video)
-                    if p.get("studio_source") != source:
-                        for name in ["cleaned_audio", "vocals", "no_vocals"]:
-                            (root / (name + ".wav")).unlink(missing_ok=True)
-                        api.mutate_project(
-                            pid,
-                            lambda fresh: fresh.update(
-                                studio_source=source, studio_scan={}
-                            ),
-                        )
-                    if req.action == "scan":
-                        result = audio_studio.scan(
-                            video, root, duration, req.deep, req.provider, progress
-                        )
-                        api.mutate_project(
-                            pid, lambda fresh: fresh.update(studio_scan=result)
-                        )
-                        return result
-                    if req.mode not in ("duck", "clean", "erase"):
-                        raise ValueError("Chọn chế độ lọc nhạc.")
-                    audio_studio.apply(
-                        video,
-                        root,
-                        duration,
-                        [v.model_dump() for v in req.regions],
-                        req.mode,
-                        req.gain,
-                        progress,
-                    )
-                    return {"file": "cleaned_audio.wav"}
                 if req.action == "analyze":
                     rows = studio_clip.analyze(
                         video, p, duration, req, api.load_settings(), progress

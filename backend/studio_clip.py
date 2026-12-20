@@ -12,7 +12,7 @@ import numpy as np
 import requests
 
 from backend import cancellation
-from backend.audio_studio import ff
+from backend.ffmpeg_utils import ff
 from backend.render_service import export_project_video, _video_has_audio_stream
 
 SIZES = {

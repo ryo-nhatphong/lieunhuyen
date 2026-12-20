@@ -1063,7 +1063,7 @@ function renderProjectSelector() {
   state.projects.forEach((p) => {
     const opt = document.createElement("option");
     opt.value = p.id;
-    opt.textContent = `${p.name} (${p.cues_count} câu)`;
+    opt.textContent = `${p.name} (${p.cues_count} ${t("st.cuesUnit")})`;
     sel.appendChild(opt);
   });
 }
@@ -1248,7 +1248,10 @@ function renderCueList() {
 
   if (el("cuePageInfo")) {
     el("cuePageInfo").textContent = `${state.cuePage}/${totalPages}`;
-    el("cuePageInfo").title = `Trang ${state.cuePage} / ${totalPages} (${indexedCues.length} câu)`;
+    el("cuePageInfo").title = t("st.pageInfoTitle")
+      .replace("{page}", state.cuePage)
+      .replace("{total}", totalPages)
+      .replace("{n}", indexedCues.length);
   }
   if (el("btnCuePrevPage")) el("btnCuePrevPage").disabled = state.cuePage <= 1;
   if (el("btnCueNextPage")) el("btnCueNextPage").disabled = state.cuePage >= totalPages;
@@ -1285,24 +1288,24 @@ function renderCueList() {
         </div>
         <div style="display:flex; gap:6px; align-items:center;">
           ${hasTts ? `
-            <button class="btn btn-sm btn-emerald" data-play-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Nghe thử âm thanh">
-              Nghe${speedTag}
+            <button class="btn btn-sm btn-emerald" data-play-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="${t("st.play")}">
+              ${t("st.play")}${speedTag}
             </button>
-            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 6px; font-size:11px;" title="Tạo lại giọng đọc">
+            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 6px; font-size:11px;" title="${t("st.genVoiceCueTitle")}">
               ↺
             </button>
           ` : `
-            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="Tạo giọng đọc cho câu này">
-              Tạo giọng
+            <button class="btn btn-sm" data-tts-idx="${idx}" style="padding:2px 8px; font-size:11px;" title="${t("st.genVoiceCueTitle")}">
+              ${t("mod.genVoice")}
             </button>
           `}
         </div>
       </div>
       <div class="cue-text-pair">
         <input type="text" class="cue-input-zh" value="${(cue.source_text || "").replace(/"/g, "&quot;")}"
-          placeholder="Phụ đề gốc tiếng Trung..." data-zh-idx="${idx}" />
+          placeholder="${t("st.srcPlaceholder")}" data-zh-idx="${idx}" />
         <input type="text" class="cue-input-vi" value="${(cue.translated_text || "").replace(/"/g, "&quot;")}"
-          placeholder="Bản dịch tiếng Việt..." data-vi-idx="${idx}" />
+          placeholder="${t("st.viPlaceholder")}" data-vi-idx="${idx}" />
       </div>
     `;
 
@@ -2667,7 +2670,7 @@ function renderTimeline() {
     ? ` [Cửa sổ Timeline: ${formatTimeMs(winStartSec * 1000)} → ${formatTimeMs(winEndSec * 1000)}]`
     : "";
   const origVolPct = Math.round(((state.project.audio_settings || {}).original_volume ?? 0.25) * 100);
-  vClip.textContent = `[Video] ${state.project.name} (${state.project.width}x${state.project.height}) · Âm gốc: ${origVolPct}%${winLabel}`;
+  vClip.textContent = `[Video] ${state.project.name} (${state.project.width}x${state.project.height}) · ${t("st.origVolShort")} ${origVolPct}%${winLabel}`;
   vClip.dataset.tlAction = "video-select";
   vClip.dataset.idx = 0;
   rowVideo.appendChild(vClip);
@@ -2687,7 +2690,7 @@ function renderTimeline() {
     clip.style.width = `${Math.max(18, (bEndSec - bStartSec) * state.pxPerSec)}px`;
     clip.innerHTML = `
       <div class="tl-handle tl-handle-left" data-tl-action="blur-trim-l" data-idx="${bIdx}"></div>
-      <span>[Mờ] ${escapeTimelineHtml(b.name || `Vùng mờ #${bIdx + 1}`)} (Sigma ${b.sigma || 24})</span>
+      <span>[${t("st.blurTag")}] ${escapeTimelineHtml(b.name || `${t("st.blurRegion")} #${bIdx + 1}`)} (Sigma ${b.sigma || 24})</span>
       <div class="tl-handle tl-handle-right" data-tl-action="blur-trim-r" data-idx="${bIdx}"></div>
     `;
     clip.dataset.tlAction = "blur-move";
@@ -2759,7 +2762,7 @@ function renderTimeline() {
       const ttsLeftPx = ((schedStartMs - winStartMs) / 1000.0) * state.pxPerSec;
       tClip.style.left = `${ttsLeftPx}px`;
       tClip.style.width = `${Math.max(20, (ttsDur / 1000.0) * state.pxPerSec)}px`;
-      const statusIcon = c.tts_audio_url ? (isOverflowWarn ? "[Tràn] " : "[TTS] ") : "[Chưa TTS] ";
+      const statusIcon = c.tts_audio_url ? (isOverflowWarn ? `[${t("st.overflowTag")}] ` : "[TTS] ") : `[${t("st.pendingTtsTag")}] `;
       const speedBadge = c.tts_speed && c.tts_speed !== 1.0 ? ` · ${c.tts_speed}x` : "";
       const volBadge = c.volume !== undefined && c.volume !== 1.0 ? ` · ${Math.round(c.volume * 100)}%` : "";
       tClip.innerHTML = `<span>${statusIcon}${escapeTimelineHtml(c.voice_type)}${speedBadge}${volBadge}</span>`;
@@ -5074,11 +5077,13 @@ function setupKeyboardShortcuts() {
 
 window.addEventListener("DOMContentLoaded", () => {
   window.CineI18n?.onChange(() => {
+    renderProjectSelect();
     if (state.project) {
       updateAutoContextBadge(state.project);
       renderCueList();
       renderVoiceList();
       renderExportsList();
+      renderTimeline();
       const vid = el("mainVideo");
       if (el("btnPlayPause") && vid) {
         el("btnPlayPause").textContent = vid.paused ? window.t("st.play") : window.t("st.pause");

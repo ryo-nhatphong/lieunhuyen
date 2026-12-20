@@ -3,15 +3,13 @@
     dialog = $("Studio"),
     store = window.CineWeaveSubtitle.store;
   let fonts = [],
-    page = "audio",
+    page = "stt",
     p,
     layers = [],
     current = 0,
     undo = [],
     redo = [],
-    audioRows = [],
     clips = [],
-    scan = {},
     timer,
     stopAt = Infinity,
     busy = false;
@@ -22,8 +20,7 @@
       (e) => ($("Custom").hidden = e.target.value !== "custom"),
     );
   const video = () => $("Video"),
-    player = () =>
-      $("Listen").value && page === "audio" ? $("Audio") : video();
+    player = () => video();
   const projectUrl = () => "/api/projects/" + encodeURIComponent(p.id);
   const api = () => projectUrl() + "/studio";
   const media = (name) =>
@@ -69,7 +66,7 @@
     return data;
   }
   function prefs() {
-    const cfg = { layers, dictionary: {} };
+    const cfg = { layers, dictionary: {}, tts_engine: "auto_sami" };
     for (const n of dialog.querySelectorAll("[data-pref]"))
       cfg[n.dataset.pref] =
         n.type === "checkbox"
@@ -88,11 +85,12 @@
     }
     return cfg;
   }
+  const tr = (k, fb) => (window.t ? window.t(k) : fb);
   async function save() {
     const settings = await request(api(), "PUT", prefs());
     p.studio = settings;
     if (state.project?.id === p.id) state.project.studio = settings;
-    message("Đã lưu thiết lập");
+    message(tr("stu.saved", "Đã lưu thiết lập"));
   }
   async function upload(input, url) {
     const data = new FormData();
@@ -318,33 +316,18 @@
     render();
   }
   function regions() {
-    return page === "audio" ? audioRows : clips;
+    return clips;
   }
   function drawWave() {
     const canvas = $("Wave"),
       ctx = canvas.getContext("2d"),
       w = canvas.width,
       h = canvas.height,
-      d = video().duration || scan.duration || 1;
+      d = video().duration || 1;
     ctx.clearRect(0, 0, w, h);
-    const levels = scan.levels || [];
-    ctx.fillStyle = "#476685";
-    levels.forEach((n, i) =>
-      ctx.fillRect(
-        (w * i) / levels.length,
-        (h * (1 - n)) / 2,
-        Math.max(1, w / levels.length),
-        Math.max(2, n * h),
-      ),
-    );
-    if (["audio", "clips"].includes(page))
+    if (page === "clips")
       for (const r of regions()) {
-        ctx.fillStyle =
-          r.status === "match"
-            ? "#e6616190"
-            : page === "clips"
-              ? "#3089ea70"
-              : "#eaa93365";
+        ctx.fillStyle = "#2563eb70";
         ctx.fillRect((r.start * w) / d, 0, ((r.end - r.start) * w) / d, h);
       }
     ctx.fillStyle = "#fff";
@@ -360,37 +343,20 @@
     const wrap = $("Rows"),
       list = regions();
     if (!list.length)
-      wrap.append(
-        el(
-          "p",
-          page === "clips"
-            ? "Phân tích video hoặc thêm đoạn từ vị trí phát."
-            : "Quét để tìm vùng nhạc hoặc thêm vùng thủ công.",
-        ),
-      );
+      wrap.append(el("p", tr("stu.emptyClips", "Phân tích video hoặc thêm đoạn từ vị trí phát.")));
     list.forEach((r, i) => {
       const row = el("div", null, "cwRow"),
         check = el("input");
       check.type = "checkbox";
       check.checked = !!r.checked;
       check.onchange = () => (r.checked = check.checked);
-      check.setAttribute("aria-label", "Chọn vùng " + (i + 1));
-      const name =
-        r.title ||
-        { match: "Bài hát", suspect: "Nghi có nhạc", error: "Lỗi nhận diện" }[
-          r.status
-        ] ||
-        "Vùng " + (i + 1);
+      check.setAttribute("aria-label", "Clip " + (i + 1));
+      const name = r.title || "#" + (i + 1);
       row.append(
         check,
         el(
           "span",
-          [
-            name,
-            r.artist,
-            r.album,
-            r.score != null ? Math.round(r.score) + " điểm" : "",
-          ]
+          [name, r.score != null ? Math.round(r.score) + " pt" : ""]
             .filter(Boolean)
             .join(" · "),
           "title",
@@ -402,10 +368,7 @@
         n.min = 0;
         n.step = 0.1;
         n.value = +r[key].toFixed(3);
-        n.setAttribute(
-          "aria-label",
-          key === "start" ? "Đầu (giây)" : "Cuối (giây)",
-        );
+        n.setAttribute("aria-label", key === "start" ? "Start (s)" : "End (s)");
         n.onchange = () => {
           r[key] = +n.value;
           drawWave();
@@ -413,8 +376,8 @@
         row.append(n);
       }
       row.append(
-        button("Phát", () => seek(r.start, r.end)),
-        button("Xóa", () => {
+        button(tr("stu.play", "Phát"), () => seek(r.start, r.end)),
+        button(tr("stu.delete", "Xóa"), () => {
           list.splice(i, 1);
           render();
         }),
@@ -450,10 +413,10 @@
         ? report.language +
           " · " +
           report.cached +
-          " đoạn từ cache · " +
+          " cached · " +
           report.duplicates +
-          " câu trùng"
-        : "Chưa có báo cáo SRT v2.";
+          " dup"
+        : tr("stu.noReport", "Chưa có báo cáo SRT v2.");
       for (const item of [
         ...(report.issues || []),
         ...(report.ocr || []),
@@ -465,10 +428,10 @@
           ),
         );
     }
-    if (page === "clips" || page === "audio") rows();
+    if (page === "clips") rows();
     $("Files").replaceChildren(
       ...(p.studio_outputs || []).map((name) => {
-        const n = el("a", "Tải " + name);
+        const n = el("a", tr("stu.download", "Tải") + " " + name);
         n.href = media(name);
         n.download = name;
         return n;
@@ -479,9 +442,9 @@
   async function run(action) {
     if (busy) return;
     busy = true;
-    $("Pause").textContent = "Tạm dừng";
+    $("Pause").textContent = tr("stu.pause", "Tạm dừng");
     $("Pause").hidden = $("Stop").hidden = false;
-    message("Đang chuẩn bị…");
+    message(tr("stu.preparing", "Đang chuẩn bị…"));
     try {
       await window.cinePrepareClose?.();
       await save();
@@ -490,10 +453,7 @@
         regions: regions()
           .filter((r) => r.checked)
           .map(({ start, end }) => ({ start, end })),
-        mode: page === "audio" ? $("Mode").value : $("ClipMode").value,
-        provider: $("Provider").value,
-        deep: $("Depth").value === "deep",
-        gain: +$("Gain").value / 100,
+        mode: $("ClipMode").value,
         ai: $("AI").value,
         avoid: $("Avoid").checked,
         scenes: $("Scenes").checked,
@@ -504,54 +464,21 @@
         ratio: $("Ratio").value,
       };
       if (
-        action === "scan" &&
-        req.provider !== "offline" &&
-        !confirm(
-          "Gửi mẫu âm thanh đến dịch vụ nhận diện? Dịch vụ có thể tính phí.",
-        )
-      )
-        return;
-      if (
         action === "analyze" &&
         req.ai !== "local" &&
         !confirm("Gửi dữ liệu đến dịch vụ AI đã chọn và sử dụng hạn mức API?")
       )
         return;
       const result = await request(api() + "/run", "POST", req);
-      if (action === "scan") {
-        scan = result;
-        audioRows = result.regions;
-      }
-      if (action === "apply") {
-        $("Listen").value = "cleaned_audio";
-        listen();
-      }
       if (action === "analyze")
         clips = result.regions.map((x) => ({ ...x, checked: true }));
       if (action === "export") p.studio_outputs = result.files;
       render();
-      message(
-        action === "scan"
-          ? "Đã quét · " + audioRows.length + " vùng"
-          : "Đã hoàn thành",
-      );
+      message(tr("stu.done", "Đã hoàn thành"));
     } finally {
       busy = false;
       $("Pause").hidden = $("Stop").hidden = true;
     }
-  }
-  function listen() {
-    const a = $("Audio");
-    const time = a.hidden ? video().currentTime : a.currentTime;
-    video().pause();
-    a.pause();
-    a.hidden = !$("Listen").value;
-    if (!a.hidden) {
-      const url = new URL(media($("Listen").value + ".wav"));
-      url.searchParams.set("v", Date.now());
-      a.src = url.href;
-      a.currentTime = time;
-    } else video().currentTime = time;
   }
   async function resources() {
     const data = await request("/api/studio/system");
@@ -562,7 +489,9 @@
       data.ram +
       "% · " +
       data.free +
-      " GB trống · " +
+      " " +
+      tr("stu.freeGb", "GB trống") +
+      " · " +
       data.encoder;
     if (busy) {
       const job = await request(projectUrl() + "/progress");
@@ -574,7 +503,6 @@
     for (const n of dialog.querySelectorAll("[data-page]"))
       n.onclick = () => {
         if (!busy) {
-          $("Audio").pause();
           page = n.dataset.page;
           render();
         }
@@ -584,7 +512,6 @@
     $("Close").onclick = () => dialog.close();
     dialog.onclose = () => {
       video().pause();
-      $("Audio").pause();
       clearInterval(timer);
     };
     $("Save").onclick = safe(save);
@@ -638,20 +565,19 @@
       player().paused ? seek(player().currentTime) : player().pause();
     $("Wave").onclick = (e) =>
       seek((e.offsetX / $("Wave").clientWidth) * video().duration);
-    for (const a of [video(), $("Audio")])
-      a.ontimeupdate = () => {
-        if (a !== player()) return;
-        if (a.currentTime >= stopAt) {
-          a.pause();
-          stopAt = Infinity;
-        }
-        $("Time").textContent =
-          a.currentTime.toFixed(1) +
-          " / " +
-          (video().duration || 0).toFixed(1) +
-          " s";
-        drawWave();
-      };
+    video().ontimeupdate = () => {
+      const a = video();
+      if (a.currentTime >= stopAt) {
+        a.pause();
+        stopAt = Infinity;
+      }
+      $("Time").textContent =
+        a.currentTime.toFixed(1) +
+        " / " +
+        (video().duration || 0).toFixed(1) +
+        " s";
+      drawWave();
+    };
     video().onloadedmetadata = () => {
       $("Frame").style.width =
         "min(100%, " +
@@ -661,37 +587,11 @@
         "px)";
       drawWave();
     };
-    $("Audio").onerror = () =>
-      message(
-        "Chưa có track này. Hãy tách giọng hoặc lọc âm thanh trước.",
-        true,
-      );
-    $("Listen").onchange = listen;
-    $("Restore").onclick = safe(async () => {
-      dialog
-        .querySelectorAll("[data-pref^=use]")
-        .forEach((n) => (n.checked = false));
-      $("Listen").value = "";
-      listen();
-      await save();
-    });
-    $("All").onclick = () => {
-      const v = !audioRows.every((r) => r.checked);
-      audioRows.forEach((r) => (r.checked = v));
-      render();
-    };
-    $("Match").onclick = () => {
-      audioRows.forEach((r) => (r.checked = r.status === "match"));
-      render();
-    };
-    $("Add").onclick = $("NewClip").onclick = () => {
+    $("NewClip").onclick = () => {
       const t = player().currentTime;
       regions().push({
         start: t,
-        end: Math.min(
-          video().duration || t + 10,
-          t + (page === "audio" ? 10 : +$("Length").value),
-        ),
+        end: Math.min(video().duration || t + 10, t + +$("Length").value),
         checked: true,
       });
       render();
@@ -792,16 +692,24 @@
     });
   }
   async function open(next) {
-    if (!state.project) return showToast("Hãy mở dự án trước.", true);
+    if (!state.project) return showToast(tr("stu.openProjectFirst", "Hãy mở dự án trước."), true);
     if (busy) {
       dialog.showModal();
       timer = setInterval(() => resources().catch(() => {}), 2000);
       return;
     }
     if (!dialog.children.length) {
-      dialog.innerHTML = await (await fetch("/studio.html")).text();
+      dialog.innerHTML = await (await fetch("/studio.html?v=3404")).text();
       bind();
+      window.CineI18n?.onChange(() => {
+        window.CineI18n.apply(dialog);
+        if (dialog.open) {
+          render();
+          resources().catch(() => {});
+        }
+      });
     }
+    window.CineI18n?.apply(dialog);
     p = state.project;
     const [data, config] = await Promise.all([
       request(projectUrl()),
@@ -813,7 +721,7 @@
       studio_outputs: data.studio_outputs,
       stt_report: data.stt_report,
     });
-    page = next;
+    page = next && next !== "audio" ? next : "stt";
     message();
     $("Project").textContent = p.name;
     const cfg = p.studio || {};
@@ -824,13 +732,12 @@
           cfg[n.dataset.pref] ??
           (n.tagName === "SELECT" ? n.options[0].value : n.defaultValue);
     }
-    const engine = dialog.querySelector('[data-pref="tts_engine"]');
-    for (const option of engine.options)
-      option.disabled = !config.sami_configured && option.value !== "capcut_only";
-    engine.value = config.sami_configured
-      ? cfg.tts_engine ?? (cfg.sami === false ? "capcut_only" : config.default_tts_engine)
-      : "capcut_only";
-    $("SamiHint").hidden = config.sami_configured;
+    const hint = $("SamiHint");
+    if (hint) {
+      hint.textContent = config.sami_configured
+        ? tr("stu.samiReady", "SAMI đã sẵn sàng · Tự động phối hợp SAMI tốc độ cao và CapCut dự phòng cùng giọng.")
+        : tr("stu.samiFallback", "Đang dùng CapCut Multi-Cue (SAMI sẽ tự kích hoạt ngay khi có cấu hình máy chủ).");
+    }
     $("Dictionary").value = Object.entries(cfg.dictionary || {})
       .map(([k, v]) => k + " = " + v)
       .join("\n");
@@ -838,11 +745,7 @@
     current = 0;
     undo = [];
     redo = [];
-    scan = data.studio_scan || {};
-    audioRows = scan.regions || [];
     clips = (data.studio_clips || []).map((r) => ({ ...r, checked: true }));
-    $("Listen").value = "";
-    $("Audio").hidden = true;
     $("Source").value =
       p.cues?.find((c) => c.id === state.selectedCueId)?.translated_text ||
       "Nhận 10000 linh thạch và 50% EXP.";
@@ -856,7 +759,7 @@
     timer = setInterval(() => resources().catch(() => {}), 2000);
   }
   $("Launch").onclick = () =>
-    open("audio").catch((e) => showToast(e.message, true));
+    open("stt").catch((e) => showToast(e.message, true));
   window.openCineStudio = (page) =>
     open(page).catch((e) => showToast(e.message, true));
   document.querySelectorAll("[data-open-studio]").forEach((button) => {

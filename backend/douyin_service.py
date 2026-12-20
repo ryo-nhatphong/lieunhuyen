@@ -90,7 +90,7 @@ def scan(url):
 
 
 def download(info, output, progress):
-    from backend.audio_studio import ff
+    from backend.ffmpeg_utils import ff
     from backend.studio_clip import verify
 
     entry, stream = info

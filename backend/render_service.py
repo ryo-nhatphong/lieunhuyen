@@ -2175,11 +2175,7 @@ def _export_project_video_impl(
             return_pcm=True,
         )
 
-    bed=project_dir/'studio'/'cleaned_audio.wav'
-    if not cfg.get('useClean'):
-        bed=video_path
-    elif not bed.is_file() or cfg.get('audioSource')!=source_id(video_path):
-        raise ValueError('Cần tạo lại âm thanh đã lọc cho video này.')
+    bed = video_path
     source_has_audio = _video_has_audio_stream(bed)
     paced_orig_pcm = None
     audio_inputs = []
