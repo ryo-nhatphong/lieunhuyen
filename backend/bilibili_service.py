@@ -30,9 +30,53 @@ def _build_pooled_session(
     return sess
 
 
+def _http_get_retry(
+    url: str,
+    *,
+    params: Optional[Dict[str, Any]] = None,
+    headers: Optional[Dict[str, str]] = None,
+    timeout: Tuple[int, int] = (15, 30),
+    retries: int = 3,
+    allow_redirects: bool = True,
+) -> requests.Response:
+    last_exc: Optional[Exception] = None
+    for attempt in range(max(1, retries)):
+        if _is_active_download_cancelled():
+            raise InterruptedError("Đã hủy tải video theo yêu cầu.")
+        try:
+            return requests.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=timeout,
+                allow_redirects=allow_redirects,
+            )
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                time.sleep(1.0 * (attempt + 1))
+    assert last_exc is not None
+    raise last_exc
+
+
+def _collect_stream_urls(item: Dict[str, Any]) -> List[str]:
+    urls: List[str] = []
+    for k in ("baseUrl", "base_url", "url"):
+        val = item.get(k)
+        if isinstance(val, str) and val.strip() and val.strip() not in urls:
+            urls.append(val.strip())
+    for k in ("backupUrl", "backup_url"):
+        vals = item.get(k)
+        if isinstance(vals, list):
+            for val in vals:
+                if isinstance(val, str) and val.strip() and val.strip() not in urls:
+                    urls.append(val.strip())
+    return urls
+
+
 def probe_range_total(session: requests.Session, url: str) -> Optional[int]:
     try:
-        with session.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=12) as resp:
+        with session.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=(15, 25)) as resp:
             if resp.status_code != 206:
                 return None
             cr = resp.headers.get("Content-Range", "")
@@ -89,7 +133,7 @@ def parallel_range_download(
     total_bytes = probe_range_total(sess, url)
     if not total_bytes or total_bytes < 1024 * 1024:
         # Fallback single pooled stream if small (<1MB) or server ignores Range 206
-        with sess.get(url, stream=True, timeout=60) as dl:
+        with sess.get(url, stream=True, timeout=(15, 90)) as dl:
             dl.raise_for_status()
             tot = int(dl.headers.get("Content-Length") or 0)
             done = 0
@@ -128,7 +172,7 @@ def parallel_range_download(
                 if _is_active_download_cancelled():
                     raise InterruptedError("Đã hủy tải video theo yêu cầu.")
                 try:
-                    with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=30) as resp:
+                    with sess.get(url, headers={"Range": f"bytes={cursor}-{end}"}, stream=True, timeout=(15, 45)) as resp:
                         if resp.status_code in (429, 503):
                             raise RuntimeError(f"CDN throttled ({resp.status_code})")
                         if resp.status_code != 206:
@@ -309,11 +353,12 @@ class BilibiliService:
             return ""
         if "b23.tv/" in val:
             try:
-                r = requests.get(
+                r = _http_get_retry(
                     val,
                     headers={"User-Agent": self.UA},
                     allow_redirects=False,
-                    timeout=8,
+                    timeout=(15, 25),
+                    retries=3,
                 )
                 loc = r.headers.get("Location")
                 if loc:
@@ -367,7 +412,7 @@ class BilibiliService:
         progress_callback: Optional[Callable[[int, int, str], None]],
     ) -> Optional[Dict[str, Any]]:
         """Attempt Bilibili DASH (fnval=16) download to unlock true 1080p+ (qn>=80) and mux losslessly."""
-        play_resp = requests.get(
+        play_resp = _http_get_retry(
             "https://api.bilibili.com/x/player/playurl",
             params={
                 "avid": aid,
@@ -378,7 +423,8 @@ class BilibiliService:
                 "fourk": 1 if qn >= 120 else 0,
             },
             headers=headers,
-            timeout=12,
+            timeout=(15, 30),
+            retries=3,
         ).json()
         if play_resp.get("code") != 0:
             return None
@@ -406,11 +452,11 @@ class BilibiliService:
         if v_height < 1000 and v_qn < 80:
             return None
 
-        v_url = best_v.get("baseUrl") or best_v.get("base_url") or ((best_v.get("backupUrl") or [None])[0])
+        v_urls = _collect_stream_urls(best_v)
         audios_sorted = sorted(audios, key=lambda a: int(a.get("bandwidth") or 0), reverse=True)
         best_a = audios_sorted[0]
-        a_url = best_a.get("baseUrl") or best_a.get("base_url") or ((best_a.get("backupUrl") or [None])[0])
-        if not v_url or not a_url:
+        a_urls = _collect_stream_urls(best_a)
+        if not v_urls or not a_urls:
             return None
 
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
@@ -425,10 +471,10 @@ class BilibiliService:
                     pct = 18 + int((cur / max(1, tot)) * 62)
                     progress_callback(min(82, pct), 100, desc)
 
-            # Download DASH video + audio simultaneously so audio download latency is completely hidden
+            # Download DASH video + audio simultaneously, rotating through backupUrl mirrors on timeout
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as dash_pool:
-                fut_v = dash_pool.submit(self._download_fast, v_url, headers, tmp_v, _v_prog, 16)
-                fut_a = dash_pool.submit(self._download_fast, a_url, headers, tmp_a, None, 8)
+                fut_v = dash_pool.submit(self._download_any_url, v_urls, headers, tmp_v, _v_prog, 16)
+                fut_a = dash_pool.submit(self._download_any_url, a_urls, headers, tmp_a, None, 8)
                 fut_v.result()
                 fut_a.result()
 
@@ -480,11 +526,12 @@ class BilibiliService:
             "Cookie": cookie,
         }
 
-        view_resp = requests.get(
+        view_resp = _http_get_retry(
             "https://api.bilibili.com/x/web-interface/view",
             params={"bvid": bvid},
             headers=headers,
-            timeout=12,
+            timeout=(15, 30),
+            retries=3,
         ).json()
         if view_resp.get("code") != 0:
             raise RuntimeError(
@@ -512,7 +559,7 @@ class BilibiliService:
                 if sub_url.startswith("//"):
                     sub_url = "https:" + sub_url
                 if sub_url:
-                    sub_json = requests.get(sub_url, headers=headers, timeout=10).json()
+                    sub_json = _http_get_retry(sub_url, headers=headers, timeout=(10, 20), retries=2).json()
                     for idx, item in enumerate(sub_json.get("body") or [], start=1):
                         content = str(item.get("content") or "").strip()
                         if not content:
@@ -559,13 +606,13 @@ class BilibiliService:
                 dash_info = None
 
         if not dash_info:
-            cdn_url = None
+            cdn_urls: List[str] = []
             qn_candidates: List[int] = []
             for q_try in (qn, 80, 64, 32, 16):
                 if q_try not in qn_candidates:
                     qn_candidates.append(q_try)
             for try_qn in qn_candidates:
-                play_resp = requests.get(
+                play_resp = _http_get_retry(
                     "https://api.bilibili.com/x/player/playurl",
                     params={
                         "avid": aid,
@@ -576,19 +623,21 @@ class BilibiliService:
                         "fourk": 0,
                     },
                     headers=headers,
-                    timeout=12,
+                    timeout=(15, 30),
+                    retries=3,
                 ).json()
                 if play_resp.get("code") == 0:
                     durls = (play_resp.get("data") or {}).get("durl") or []
-                    if durls and durls[0].get("url"):
-                        cdn_url = durls[0]["url"]
-                        break
+                    if durls:
+                        cdn_urls = _collect_stream_urls(durls[0])
+                        if cdn_urls:
+                            break
 
-            if not cdn_url:
+            if not cdn_urls:
                 raise RuntimeError("Không lấy được luồng MP4 trực tiếp từ Bilibili playurl API.")
 
             output_mp4.parent.mkdir(parents=True, exist_ok=True)
-            self._download_fast(cdn_url, headers, output_mp4, progress_callback)
+            self._download_any_url(cdn_urls, headers, output_mp4, progress_callback)
 
         return {
             "bvid": bvid,
@@ -636,12 +685,14 @@ class BilibiliService:
         output_mp4: Path,
         progress_callback: Optional[Callable[[int, int, str], None]],
     ) -> None:
-        with requests.get(url, headers=headers, stream=True, timeout=60) as dl:
+        with requests.get(url, headers=headers, stream=True, timeout=(15, 90)) as dl:
             dl.raise_for_status()
             total_bytes = int(dl.headers.get("Content-Length") or 0)
             downloaded = 0
             with output_mp4.open("wb") as f:
                 for chunk in dl.iter_content(chunk_size=131072):
+                    if _is_active_download_cancelled():
+                        raise InterruptedError("Đã hủy tải video theo yêu cầu.")
                     if not chunk:
                         continue
                     f.write(chunk)
@@ -667,8 +718,36 @@ class BilibiliService:
                 part_size=part_size,
                 label="Bilibili",
             )
+        except InterruptedError:
+            raise
         except Exception:
             self._download_single_stream(url, headers, output_mp4, progress_callback)
+
+    def _download_any_url(
+        self,
+        urls: List[str],
+        headers: Dict[str, str],
+        output_mp4: Path,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+        max_workers: int = 16,
+        part_size: int = 4 * 1024 * 1024,
+    ) -> None:
+        last_exc: Optional[Exception] = None
+        for idx, url in enumerate(urls):
+            if _is_active_download_cancelled():
+                raise InterruptedError("Đã hủy tải video theo yêu cầu.")
+            try:
+                self._download_fast(url, headers, output_mp4, progress_callback, max_workers=max_workers, part_size=part_size)
+                return
+            except InterruptedError:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                print(f"[BilibiliService] CDN mirror {idx + 1}/{len(urls)} failed: {exc}")
+                output_mp4.unlink(missing_ok=True)
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("Không có URL CDN hợp lệ để tải Bilibili.")
 
 
 bili_svc = BilibiliService()

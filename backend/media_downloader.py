@@ -33,6 +33,32 @@ def _ensure_yt_dlp() -> None:
         )
 
 
+def _ensure_ca_bundle() -> None:
+    """Point SSL_CERT_FILE to certifi's CA bundle if missing/broken (common on Linux cloud venvs)."""
+    try:
+        cur = os.environ.get("SSL_CERT_FILE", "").strip()
+        if cur and Path(cur).is_file():
+            return
+        import certifi
+        ca = certifi.where()
+        if ca and Path(ca).is_file():
+            os.environ["SSL_CERT_FILE"] = ca
+    except Exception:
+        pass
+
+
+def _is_ssl_cert_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in (
+        "certificate_verify_failed",
+        "certificate verify failed",
+        "unable to get local issuer",
+        "ssl:",
+        "sslerror",
+        "self-signed certificate",
+    ))
+
+
 def normalize_input_url(raw_token: str) -> str:
     """Normalize BV IDs, Hongguo share text/IDs, and raw URLs into full target URLs."""
     token = (raw_token or "").strip()
@@ -272,55 +298,70 @@ class MediaDownloaderService:
 
         if non_hg_urls:
             _ensure_yt_dlp()
+            _ensure_ca_bundle()
             ydl_opts: Dict[str, Any] = {
                 "quiet": True,
                 "no_warnings": True,
                 "extract_flat": "in_playlist",
                 "playlistend": max_playlist_items,
+                "socket_timeout": 35,
                 "http_headers": {"User-Agent": CHROME_UA},
             }
 
             cookie_file = storage_dir(Path(__file__).resolve().parent.parent / "data/cookies") / "downloader.txt"
             if cookie_file.exists():
                 ydl_opts["cookiefile"] = str(cookie_file)
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                for root_url in non_hg_urls:
-                    info = ydl.extract_info(root_url, download=False)
-                    if not info:
-                        continue
-                    if "entries" in info and info["entries"]:
-                        pl_title = info.get("title") or "Playlist"
-                        for item in info["entries"]:
-                            if not item:
-                                continue
-                            item_url = item.get("webpage_url") or item.get("url") or ""
-                            if not item_url:
-                                continue
-                            if not item_url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
-                                item_url = f"https://www.youtube.com/watch?v={item_url}"
-                            entries.append(
+
+            def _extract_probe(opts: Dict[str, Any]) -> List[Dict[str, Any]]:
+                out_entries: List[Dict[str, Any]] = []
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    for root_url in non_hg_urls:
+                        info = ydl.extract_info(root_url, download=False)
+                        if not info:
+                            continue
+                        if "entries" in info and info["entries"]:
+                            pl_title = info.get("title") or "Playlist"
+                            for item in info["entries"]:
+                                if not item:
+                                    continue
+                                item_url = item.get("webpage_url") or item.get("url") or ""
+                                if not item_url:
+                                    continue
+                                if not item_url.startswith("http") and info.get("extractor_key") == "YoutubeTab":
+                                    item_url = f"https://www.youtube.com/watch?v={item_url}"
+                                out_entries.append(
+                                    {
+                                        "title": item.get("title") or item_url,
+                                        "thumbnail": item.get("thumbnail") or "",
+                                        "url": item_url,
+                                        "duration_sec": int(item.get("duration") or 0),
+                                        "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
+                                        "playlist_title": pl_title,
+                                        "selected": True,
+                                    }
+                                )
+                        else:
+                            out_entries.append(
                                 {
-                                    "title": item.get("title") or item_url,
-                                    "thumbnail": item.get("thumbnail") or "",
-                                    "url": item_url,
-                                    "duration_sec": int(item.get("duration") or 0),
-                                    "extractor": item.get("extractor_key") or info.get("extractor_key") or "Web",
-                                    "playlist_title": pl_title,
+                                    "title": info.get("title") or root_url,
+                                    "thumbnail": info.get("thumbnail") or "",
+                                    "url": info.get("webpage_url") or root_url,
+                                    "duration_sec": int(info.get("duration") or 0),
+                                    "extractor": info.get("extractor_key") or "Web",
+                                    "playlist_title": "",
                                     "selected": True,
                                 }
                             )
-                    else:
-                        entries.append(
-                            {
-                                "title": info.get("title") or root_url,
-                                "thumbnail": info.get("thumbnail") or "",
-                                "url": info.get("webpage_url") or root_url,
-                                "duration_sec": int(info.get("duration") or 0),
-                                "extractor": info.get("extractor_key") or "Web",
-                                "playlist_title": "",
-                                "selected": True,
-                            }
-                        )
+                return out_entries
+
+            try:
+                entries.extend(_extract_probe(ydl_opts))
+            except Exception as exc:
+                if not _is_ssl_cert_error(exc):
+                    raise
+                retry_opts = dict(ydl_opts)
+                retry_opts["nocheckcertificate"] = True
+                entries.extend(_extract_probe(retry_opts))
 
         return {"items": entries, "total": len(entries)}
 
@@ -396,6 +437,7 @@ class MediaDownloaderService:
                         progress_callback(5, 100, "Đang thử tải Douyin bằng yt-dlp...")
 
         _ensure_yt_dlp()
+        _ensure_ca_bundle()
         work_dir = output_mp4.parent
         temp_prefix = work_dir / "_dl_media"
         fmt_selector = _format_selector_for_quality(quality)
@@ -434,6 +476,13 @@ class MediaDownloaderService:
             elif status == "finished":
                 progress_callback(88, 100, "🔧 Đang đóng gói Video + Audio bằng FFmpeg...")
 
+        http_headers: Dict[str, str] = {"User-Agent": CHROME_UA}
+        if is_bili:
+            bili_cookie = bili_svc._load_user_cookie_header()
+            if bili_cookie:
+                http_headers["Cookie"] = bili_cookie
+            http_headers["Referer"] = "https://www.bilibili.com/"
+
         ydl_opts: Dict[str, Any] = {
             "format": fmt_selector,
             "outtmpl": f"{temp_prefix}.%(ext)s",
@@ -444,11 +493,11 @@ class MediaDownloaderService:
             "throttledratelimit": 102400,
             "retries": 6,
             "fragment_retries": 6,
-            "socket_timeout": 25,
+            "socket_timeout": 35,
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
-            "http_headers": {"User-Agent": CHROME_UA},
+            "http_headers": http_headers,
             "progress_hooks": [_hook],
         }
 
@@ -468,90 +517,105 @@ class MediaDownloaderService:
         cookie_file = storage_dir(Path(__file__).resolve().parent.parent / "data/cookies") / "downloader.txt"
         if cookie_file.exists():
             ydl_opts["cookiefile"] = str(cookie_file)
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(target_url, download=False)
-            if not info:
-                raise RuntimeError("Không trích xuất được thông tin video từ URL.")
 
-            req_streams = list(
-                info.get("requested_formats")
-                or info.get("requested_downloads")
-                or ([info] if info.get("url") else [])
-            )
-            can_turbo_range = bool(req_streams) and all(
-                s.get("url")
-                and str(s.get("protocol", "")).lower() in ("http", "https")
-                and not s.get("fragments")
-                for s in req_streams
-            )
+        def _run_ytdlp_download(opts: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            nonlocal turbo_done
+            turbo_done = False
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                extracted = ydl.extract_info(target_url, download=False)
+                if not extracted:
+                    raise RuntimeError("Không trích xuất được thông tin video từ URL.")
 
-            if can_turbo_range:
-                extractor_lbl = str(info.get("extractor_key") or tuned["label"])
-                stream_files: List[Path] = []
-                try:
-                    def _dl_stream(idx_s: Tuple[int, Dict[str, Any]]) -> Path:
-                        idx, s = idx_s
-                        ext = str(s.get("ext") or "mp4").lstrip(".")
-                        out_part = work_dir / f"_dl_stream_{idx}.{ext}"
-                        s_headers = dict(ydl_opts["http_headers"])
-                        s_headers.update(info.get("http_headers") or {})
-                        s_headers.update(s.get("http_headers") or {})
-                        workers_here = fast_threads if idx == 0 else 8
-                        parallel_range_download(
-                            url=str(s["url"]),
-                            headers=s_headers,
-                            output_path=out_part,
-                            progress_callback=progress_callback if idx == 0 else None,
-                            max_workers=workers_here,
-                            part_size=chunk_size,
-                            label=extractor_lbl,
-                            cookiejar=getattr(ydl, "cookiejar", None),
-                        )
-                        return out_part
+                req_streams = list(
+                    extracted.get("requested_formats")
+                    or extracted.get("requested_downloads")
+                    or ([extracted] if extracted.get("url") else [])
+                )
+                can_turbo_range = bool(req_streams) and all(
+                    s.get("url")
+                    and str(s.get("protocol", "")).lower() in ("http", "https")
+                    and not s.get("fragments")
+                    for s in req_streams
+                )
 
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=min(2, len(req_streams))) as sp:
-                        stream_files = list(sp.map(_dl_stream, enumerate(req_streams)))
+                if can_turbo_range:
+                    extractor_lbl = str(extracted.get("extractor_key") or tuned["label"])
+                    stream_files: List[Path] = []
+                    try:
+                        def _dl_stream(idx_s: Tuple[int, Dict[str, Any]]) -> Path:
+                            idx, s = idx_s
+                            ext = str(s.get("ext") or "mp4").lstrip(".")
+                            out_part = work_dir / f"_dl_stream_{idx}.{ext}"
+                            s_headers = dict(opts["http_headers"])
+                            s_headers.update(extracted.get("http_headers") or {})
+                            s_headers.update(s.get("http_headers") or {})
+                            workers_here = fast_threads if idx == 0 else 8
+                            parallel_range_download(
+                                url=str(s["url"]),
+                                headers=s_headers,
+                                output_path=out_part,
+                                progress_callback=progress_callback if idx == 0 else None,
+                                max_workers=workers_here,
+                                part_size=chunk_size,
+                                label=extractor_lbl,
+                                cookiejar=getattr(ydl, "cookiejar", None),
+                            )
+                            return out_part
 
-                    if fetch_subs and info.get("requested_subtitles"):
-                        sub_sess = requests.Session()
-                        sub_sess.headers.update(ydl_opts["http_headers"])
-                        for lang_key, sub_meta in (info.get("requested_subtitles") or {}).items():
-                            sub_url = sub_meta.get("url") if isinstance(sub_meta, dict) else None
-                            sub_ext = (sub_meta.get("ext") or "vtt") if isinstance(sub_meta, dict) else "vtt"
-                            if not sub_url:
-                                continue
-                            try:
-                                sr = sub_sess.get(sub_url, timeout=15)
-                                if sr.ok and sr.content:
-                                    (work_dir / f"_dl_media.{lang_key}.{sub_ext}").write_bytes(sr.content)
-                            except Exception:
-                                pass
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=min(2, len(req_streams))) as sp:
+                            stream_files = list(sp.map(_dl_stream, enumerate(req_streams)))
 
-                    if progress_callback:
-                        progress_callback(89, 100, "🔧 Đang đóng gói luồng Video + Audio gốc bằng FFmpeg...")
+                        if fetch_subs and extracted.get("requested_subtitles"):
+                            sub_sess = requests.Session()
+                            sub_sess.headers.update(opts["http_headers"])
+                            for lang_key, sub_meta in (extracted.get("requested_subtitles") or {}).items():
+                                sub_url = sub_meta.get("url") if isinstance(sub_meta, dict) else None
+                                sub_ext = (sub_meta.get("ext") or "vtt") if isinstance(sub_meta, dict) else "vtt"
+                                if not sub_url:
+                                    continue
+                                try:
+                                    sr = sub_sess.get(sub_url, timeout=15)
+                                    if sr.ok and sr.content:
+                                        (work_dir / f"_dl_media.{lang_key}.{sub_ext}").write_bytes(sr.content)
+                                except Exception:
+                                    pass
 
-                    merged_tmp = work_dir / "_dl_media.mp4"
-                    if len(stream_files) == 1 and stream_files[0].suffix.lower() == ".mp4":
-                        shutil.move(str(stream_files[0]), str(merged_tmp))
-                        turbo_done = True
-                    elif stream_files:
-                        mux_cmd = [FFMPEG_EXE, "-y"]
-                        for sf in stream_files:
-                            mux_cmd.extend(["-i", str(sf)])
-                        mux_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(merged_tmp)])
-                        mux_res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=600)
-                        if mux_res.returncode == 0 and merged_tmp.exists():
+                        if progress_callback:
+                            progress_callback(89, 100, "🔧 Đang đóng gói luồng Video + Audio gốc bằng FFmpeg...")
+
+                        merged_tmp = work_dir / "_dl_media.mp4"
+                        if len(stream_files) == 1 and stream_files[0].suffix.lower() == ".mp4":
+                            shutil.move(str(stream_files[0]), str(merged_tmp))
                             turbo_done = True
-                        for sf in stream_files:
+                        elif stream_files:
+                            mux_cmd = [FFMPEG_EXE, "-y"]
+                            for sf in stream_files:
+                                mux_cmd.extend(["-i", str(sf)])
+                            mux_cmd.extend(["-c", "copy", "-movflags", "+faststart", str(merged_tmp)])
+                            mux_res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=600)
+                            if mux_res.returncode == 0 and merged_tmp.exists():
+                                turbo_done = True
+                            for sf in stream_files:
+                                sf.unlink(missing_ok=True)
+                    except Exception as exc:
+                        print(f"[MediaDownloader] Turbo Range fallback: {exc}")
+                        for sf in work_dir.glob("_dl_stream_*"):
                             sf.unlink(missing_ok=True)
-                except Exception as exc:
-                    print(f"[MediaDownloader] Turbo Range fallback: {exc}")
-                    for sf in work_dir.glob("_dl_stream_*"):
-                        sf.unlink(missing_ok=True)
-                    turbo_done = False
+                        turbo_done = False
 
-            if not turbo_done:
-                info = ydl.extract_info(target_url, download=True)
+                if not turbo_done:
+                    extracted = ydl.extract_info(target_url, download=True)
+                return extracted
+
+        try:
+            info = _run_ytdlp_download(ydl_opts)
+        except Exception as exc:
+            if not _is_ssl_cert_error(exc):
+                raise
+            print(f"[MediaDownloader] yt-dlp SSL cert error, retrying with nocheckcertificate: {exc}")
+            retry_opts = dict(ydl_opts)
+            retry_opts["nocheckcertificate"] = True
+            info = _run_ytdlp_download(retry_opts)
 
         if not info:
             raise RuntimeError("Không trích xuất được thông tin video từ URL.")
