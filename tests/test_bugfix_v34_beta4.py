@@ -153,11 +153,15 @@ def test_ambiguous_spelling_needs_review():
     assert cue["translated_text"] == "Lí Minh!" and film_names.pending(cue, rules)[0]
 
 
-def test_sami_config(monkeypatch):
+def test_sami_config(monkeypatch, tmp_path):
+    from backend import config as cfg
+    monkeypatch.setattr(cfg, "DATA_DIR", tmp_path)
     monkeypatch.delenv("CW_SAMI_DISABLE", raising=False)
     monkeypatch.delenv("CW_SAMI_TOKENS", raising=False)
     monkeypatch.delenv("CW_SAMI_URL", raising=False)
     monkeypatch.delenv("CW_SAMI_TOKEN", raising=False)
+    monkeypatch.delenv("CW_SAMI_APP_KEY", raising=False)
+    monkeypatch.delenv("CW_SAMI_SECRET_KEY", raising=False)
     assert not sami.is_configured()
     client = TestClient(main.app)
     assert client.get("/api/studio/config").json() == {"sami_configured": False, "default_tts_engine": "capcut_only"}

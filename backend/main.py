@@ -39,7 +39,7 @@ from backend.render_service import export_project_video, FFMPEG_EXE
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(version="3.4.0-beta.4", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+app = FastAPI(version="3.4.0", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -443,7 +443,7 @@ def health_check() -> Dict[str, Any]:
         "status": "ok",
         "app": "cineweave",
         "display_name": "CineWeave Studio",
-        "version": "3.4.0-beta.4",
+        "version": "3.4.0",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
