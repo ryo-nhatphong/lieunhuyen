@@ -46,6 +46,10 @@
       <button type="button" class="step-btn" id="btnFastCapCutSTT">
         <span class="step-num" aria-hidden="true">1</span>
         <span data-i18n="st.step1">Extract SRT</span>
+        <span class="stt-mode-pill" id="sttModePill">ASR</span>
+      </button>
+      <button type="button" class="step-btn stt-opt-btn" id="btnSttOptions" aria-haspopup="true" aria-expanded="false" data-i18n-aria="st.sttOptionsAria" aria-label="SRT extraction options" data-i18n-title="st.sttOptionsTitle" title="SRT mode &amp; auto-layout options">
+        <svg class="cw-ico cw-ico-xs" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <span class="step-arrow" aria-hidden="true">›</span>
       <button type="button" class="step-btn step-emphasis" id="btnTranslateGemini">
@@ -460,9 +464,10 @@
                 <button type="button" class="btn btn-sm" id="btnAlignBlurToSub" data-i18n="st.alignSub">Sub → Blur</button>
               </div>
             </div>
-            <label class="chip-toggle" style="margin-bottom:6px;">
+            <label class="chip-toggle chip-link-lock" style="margin-bottom:6px;">
               <input type="checkbox" id="chkSubFollowBlur" checked />
-              <span data-i18n="st.subFollowBlur">Subtitle follows blur</span>
+              <svg class="cw-ico cw-ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span data-i18n="st.subFollowBlur">Link Blur ↔ Subtitle</span>
             </label>
             <div class="slider-row">
               <span class="field-label">X: <b id="lblBlurX">7</b>%</span>
@@ -722,6 +727,55 @@
     </label>
     <div class="inline-action-row">
       <button type="button" class="btn btn-sm btn-primary" id="btnQuotaResumeNow" style="flex:1; justify-content:center;" data-i18n="st.quotaRetryNow">Retry now</button>
+    </div>
+  </div>
+
+  <!-- SRT 2-MODE & AUTO-LAYOUT OPTIONS POPOVER -->
+  <div class="stt-options-popover" id="sttOptionsPopover" role="dialog" aria-labelledby="sttOptTitle" hidden>
+    <div class="stt-opt-head">
+      <b id="sttOptTitle" data-i18n="st.sttOptTitle">SRT Extraction Mode</b>
+      <button type="button" class="btn btn-sm" id="btnCloseSttOptions" data-i18n-aria="shell.close" aria-label="Close">✕</button>
+    </div>
+    <div class="stt-opt-field">
+      <label class="field-label" for="sttModeSelect" data-i18n="st.sttModeLabel">Mode</label>
+      <select id="sttModeSelect">
+        <option value="audio" data-i18n="st.sttModeAudio">Audio (CapCut ASR)</option>
+        <option value="hardsub" data-i18n="st.sttModeHardsub">Hardsub OCR (Offline · No 429)</option>
+      </select>
+    </div>
+    <label class="chip-toggle stt-opt-check">
+      <input type="checkbox" id="chkSttAutoLayout" checked />
+      <span data-i18n="st.sttAutoLayout">Auto-link Blur &amp; Subtitle position</span>
+    </label>
+    <div class="stt-opt-field" id="sttLayoutModeRow">
+      <label class="field-label" for="sttLayoutModeSelect" data-i18n="st.sttLayoutModeLabel">Blur layout</label>
+      <select id="sttLayoutModeSelect">
+        <option value="dynamic" data-i18n="st.sttLayoutDynamic">Dynamic (multi-segment)</option>
+        <option value="unified" data-i18n="st.sttLayoutUnified">Unified band (single box)</option>
+      </select>
+    </div>
+    <label class="chip-toggle stt-opt-check">
+      <input type="checkbox" id="chkSttResume" checked />
+      <span data-i18n="st.sttResumeCkpt">Resume saved checkpoints</span>
+    </label>
+    <div class="inline-action-row" style="margin-top:4px;">
+      <button type="button" class="btn btn-sm btn-primary" id="btnRunSttFromPopover" style="flex:1; justify-content:center;" data-i18n="st.sttRunNow">Extract SRT now</button>
+    </div>
+  </div>
+
+  <!-- CAPCUT STT RATE LIMIT PAUSED CARD (v4.3.0) -->
+  <div class="quota-countdown-card" id="sttRateLimitCard" role="alert">
+    <div class="quota-card-head">
+      <b class="quota-card-title" id="sttRateLimitTitle" data-i18n="st.sttPausedTitle">CapCut STT paused — rate limit reached</b>
+      <button type="button" class="btn btn-sm" id="btnCloseSttRateCard" data-i18n-aria="shell.close" aria-label="Close">✕</button>
+    </div>
+    <div class="quota-card-msg" id="sttRateLimitMsg" data-i18n="st.sttPausedDesc">
+      Completed chunks are safely saved. Resume with 1 worker without starting over.
+    </div>
+    <div class="quota-timer-display" id="sttRateLimitTimer">10:00</div>
+    <div class="inline-action-row" style="gap:8px;">
+      <button type="button" class="btn btn-sm btn-primary" id="btnSttResumeOneWorker" style="flex:1; justify-content:center;" data-i18n="st.sttResumeOneWorker">Resume remaining (1 worker)</button>
+      <button type="button" class="btn btn-sm" id="btnSttSwitchHardsub" data-i18n="st.sttSwitchHardsub">Use Hardsub OCR</button>
     </div>
   </div>
 

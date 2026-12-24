@@ -1,6 +1,6 @@
-# CineWeave Studio 3.4.0 (Liễu Như Yên)
+# CineWeave Studio 3.4.1 (Liễu Như Yên)
 
-[Ghi chú phát hành chính thức v3.4.0](docs/RELEASE_v3.4.0.md)
+[Ghi chú phát hành chính thức v3.4.1](docs/RELEASE_v3.4.1.md) · [v3.4.0](docs/RELEASE_v3.4.0.md)
 
 [Hướng dẫn Cloud và thay đổi](docs/STUDIO_3_4.md) · [Kiểm thử và giới hạn](docs/QA_3_4.md)
 

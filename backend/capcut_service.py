@@ -267,7 +267,7 @@ def extract_audio_for_stt(
     base_cmd.extend(["-i", str(video_path)])
     if duration_sec is not None and duration_sec > 0:
         base_cmd.extend(["-t", f"{duration_sec:.2f}"])
-    tail = ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", str(out_mp3)]
+    tail = ["-vn", "-ac", "1", "-ar", "16000", "-b:a", "32k", str(out_mp3)]
     if clean_voice:
         af_cmd = base_cmd + ["-af", "highpass=f=100,lowpass=f=7600,afftdn=nf=-25,dynaudnorm=f=150:g=15"] + tail
         res = cancellation.run(af_cmd, capture_output=True, timeout=300)
@@ -575,108 +575,131 @@ class CapCutService:
         media_path: Path,
         language: str = "zh-CN",
         smart_merge: bool = True,
-        chunk_duration_sec: int = 600,
+        chunk_duration_sec: Optional[int] = None,
         progress_callback: Optional[Any] = None,
-        studio=None, original=None,
+        studio=None,
+        original=None,
+        workers: Optional[int] = None,
+        resume: bool = True,
+        fallback_local_whisper: bool = False,
     ) -> Dict[str, Any]:
         """
         Upload audio to CapCut STT (same engine as CapCut Auto Captions) and return cues + .srt string.
-        Automatically chunks long videos (up to 60+ hours) into 10-minute segments processed in parallel!
+        v4.3.0: Always-on Session checkpoint + manifest locking, adaptive chunk sizing, single-extract per chunk,
+        and AIMD lazy worker queue that downgrades to 1 worker immediately on the first 429.
         """
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from collections import deque
+        from concurrent.futures import FIRST_COMPLETED, wait
+        from dataclasses import replace
+        import uuid
 
+        from backend import subtitle_engine as engine
+        from backend.capcut_tts_native import make_fresh_capcut_client
+        from backend.hardsub_ocr import build_qa_report
+        from backend.tab_context import ContextPool
+
+        media_path = Path(media_path)
         total_dur_ms = get_media_duration_ms(media_path) or 10000
         total_dur_sec = total_dur_ms / 1000.0
 
-        # Build chunk intervals (each 600s = 10 mins)
-        chunks = []
-        from backend import subtitle_engine as engine
-        from backend.capcut_tts_native import make_fresh_capcut_client
-        from backend.tab_context import ContextPool
-        from dataclasses import replace
-        session=None
-        if studio and studio.get("stt") in engine.PRESETS:
-            session=engine.Session(media_path,total_dur_sec,language,studio)
-            chunks=session.chunks
-            language=session.language
-        elif total_dur_sec <= chunk_duration_sec + 60:
-            chunks.append((0, 0.0, None))
-        else:
-            idx = 0
-            cur_s = 0.0
-            while cur_s < total_dur_sec:
-                chunks.append((idx, cur_s, min(float(chunk_duration_sec), total_dur_sec - cur_s)))
-                cur_s += chunk_duration_sec
-                idx += 1
+        is_studio_v2 = bool(studio and studio.get("stt") in engine.PRESETS)
+        session_cfg: Dict[str, Any] = dict(studio) if isinstance(studio, dict) else {}
+        if chunk_duration_sec is not None and not session_cfg.get("chunk"):
+            session_cfg["chunk"] = int(chunk_duration_sec)
+        if workers is not None:
+            session_cfg["workers"] = max(1, min(2, int(workers)))
+
+        session = engine.Session(media_path, total_dur_sec, language, session_cfg, resume=resume)
+        chunks = session.chunks
+        language = session.language
 
         if progress_callback:
             progress_callback(10, 100, f"⚡ Đang tách âm thanh & gửi lên CapCut ASR ({len(chunks)} phân đoạn)...")
 
         done_cnt = 0
-        gate = session.gate if session else engine.SttGate()
+        gate = session.gate
         if progress_callback:
             gate.on_wait = lambda seconds: progress_callback(
                 15 + round(done_cnt * 75 / len(chunks)) if len(chunks) > 1 else 35,
-                100, f"CapCut giới hạn tách SRT. Chờ {seconds} giây rồi thử lại đoạn đang dở."
+                100,
+                f"CapCut giới hạn tách SRT (đã tự hạ về 1 luồng). Chờ {seconds} giây rồi thử lại đoạn đang dở.",
             )
+
+        def _recognize_with_audio(chunk_info, upload_target: Path):
+            c_idx, start_s, _ = chunk_info
+            last_err: Optional[Exception] = None
+            sub_result = None
+            for attempt in range(3):
+                try:
+                    local_client = make_fresh_capcut_client(timeout=90.0)
+                    stt_res = local_client.transcribe_file(
+                        upload_target,
+                        language=language,
+                        translation_language="vi-VN",
+                        use_translation=False,
+                        timeout=240.0,
+                    )
+                    sub_result = local_client.extract_subtitles(stt_res)
+                    last_err = None
+                    break
+                except cancellation.TaskCancelled:
+                    raise
+                except Exception as exc:
+                    if engine.is_stt_rate_limit(exc):
+                        raise  # The whole STT job must pause together.
+                    last_err = exc
+                    if attempt < 2:
+                        jitter = ((hash((c_idx, attempt, int(time.time()))) & 0xFF) / 255.0) * 0.6
+                        time.sleep(1.5 * (attempt + 1) + jitter)
+            if last_err is not None or sub_result is None:
+                raise RuntimeError(f"Phân đoạn {c_idx + 1} thất bại sau 3 lần thử: {last_err}") from last_err
+            offset_ms = int(round(start_s * 1000))
+            chunk_utts = []
+            for u in sub_result.utterances:
+                chunk_utts.append(
+                    Utterance(
+                        text=u.text,
+                        start_time=int(u.start_time) + offset_ms,
+                        end_time=int(u.end_time) + offset_ms,
+                        words=[
+                            replace(w, start_time=w.start_time + offset_ms, end_time=w.end_time + offset_ms)
+                            for w in (u.words or [])
+                        ]
+                        if (is_studio_v2 and u.words)
+                        else u.words,
+                        translation_text=u.translation_text,
+                    )
+                )
+            return c_idx, chunk_utts
 
         def _process_chunk(chunk_info):
             cancellation.check_cancelled()
-            return session.run(chunk_info, _recognize) if session else gate.run(chunk_info, _recognize)
+            # Short-circuit from cache without touching FFmpeg
+            cached = session.load_cached_chunk(chunk_info)
+            if cached is not None:
+                with session.lock:
+                    session.report["cached"] = session.report.get("cached", 0) + 1
+                return cached
 
-        def _recognize(chunk_info):
             c_idx, start_s, dur_s = chunk_info
-            import uuid
             temp_audio = media_path.parent / f"_stt_chunk_{c_idx:04d}_{uuid.uuid4().hex}.mp3"
+            # Extract MP3 ONCE per chunk and reuse across all SttGate retries
             try:
-                extract_audio_for_stt(session.audio if session else media_path, temp_audio, start_sec=start_s, duration_sec=dur_s)
+                extract_audio_for_stt(
+                    session.audio if session.audio.exists() else media_path,
+                    temp_audio,
+                    start_sec=start_s,
+                    duration_sec=dur_s,
+                )
                 upload_target = temp_audio
             except Exception as exc:
-                if not session and len(chunks) == 1 and media_path.stat().st_size <= 40 * 1024 * 1024:
+                if len(chunks) == 1 and (not media_path.exists() or media_path.stat().st_size <= 40 * 1024 * 1024):
                     upload_target = media_path
                 else:
                     raise RuntimeError(f"Không tách được âm thanh phân đoạn {c_idx + 1}: {exc}") from exc
 
             try:
-                last_err: Optional[Exception] = None
-                sub_result = None
-                for attempt in range(3):
-                    try:
-                        local_client = make_fresh_capcut_client(timeout=90.0)
-                        stt_res = local_client.transcribe_file(
-                            upload_target,
-                            language=language,
-                            translation_language="vi-VN",
-                            use_translation=False,
-                            timeout=240.0,
-                        )
-                        sub_result = local_client.extract_subtitles(stt_res)
-                        last_err = None
-                        break
-                    except cancellation.TaskCancelled:
-                        raise
-                    except Exception as exc:
-                        if engine.is_stt_rate_limit(exc):
-                            raise  # The whole STT job must pause together.
-                        last_err = exc
-                        if attempt < 2:
-                            jitter = ((hash((c_idx, attempt, int(time.time()))) & 0xFF) / 255.0) * 0.6
-                            time.sleep(1.5 * (attempt + 1) + jitter)
-                if last_err is not None or sub_result is None:
-                    raise RuntimeError(f"Phân đoạn {c_idx + 1} thất bại sau 3 lần thử: {last_err}") from last_err
-                offset_ms = int(round(start_s * 1000))
-                chunk_utts = []
-                for u in sub_result.utterances:
-                    chunk_utts.append(
-                        Utterance(
-                            text=u.text,
-                            start_time=int(u.start_time) + offset_ms,
-                            end_time=int(u.end_time) + offset_ms,
-                            words=[replace(w,start_time=w.start_time+offset_ms,end_time=w.end_time+offset_ms) for w in (u.words or [])] if session else u.words,
-                            translation_text=u.translation_text,
-                        )
-                    )
-                return c_idx, chunk_utts
+                return session.run(chunk_info, lambda ch: _recognize_with_audio(ch, upload_target))
             finally:
                 if temp_audio.exists():
                     try:
@@ -684,43 +707,178 @@ class CapCutService:
                     except Exception:
                         pass
 
-        all_utterances: List[Utterance] = []
-        if len(chunks) == 1:
-            if progress_callback:
-                progress_callback(35, 100, "⚡ CapCut ASR đang nhận diện giọng nói và mốc thời gian...")
-            _, utts = _process_chunk(chunks[0])
-            all_utterances.extend(utts)
-            if progress_callback:
-                progress_callback(85, 100, f"✅ Đã nhận diện {len(all_utterances)} câu thoại, đang quét tên nhân vật...")
-        else:
-            chunk_results = {}
-            with ContextPool(max_workers=min(session.workers, 2) if session else 2) as pool:
-                futs = {pool.submit(_process_chunk, ch): ch[0] for ch in chunks}
-                for fut in as_completed(futs):
-                    c_idx, utts = fut.result()
+        def _fallback_whisper_chunk(chunk_info) -> Tuple[int, List[Utterance]]:
+            from faster_whisper import WhisperModel
+
+            c_idx, start_s, dur_s = chunk_info
+            temp_audio = media_path.parent / f"_stt_whisper_{c_idx:04d}_{uuid.uuid4().hex}.mp3"
+            try:
+                extract_audio_for_stt(
+                    session.audio if session.audio.exists() else media_path,
+                    temp_audio,
+                    start_sec=start_s,
+                    duration_sec=dur_s,
+                )
+                model = WhisperModel(
+                    os.getenv("CW_WHISPER_MODEL", "base"),
+                    device="cpu",
+                    compute_type="int8",
+                )
+                lang_code = (language or "zh-CN").split("-")[0]
+                segs, _ = model.transcribe(str(temp_audio), language=lang_code, vad_filter=True)
+                offset_ms = int(round(start_s * 1000))
+                utts = [
+                    Utterance(
+                        text=(s.text or "").strip(),
+                        start_time=int(round(s.start * 1000)) + offset_ms,
+                        end_time=int(round(s.end * 1000)) + offset_ms,
+                    )
+                    for s in segs
+                    if (s.text or "").strip()
+                ]
+                return c_idx, utts
+            finally:
+                if temp_audio.exists():
+                    try:
+                        temp_audio.unlink()
+                    except Exception:
+                        pass
+
+        # Pre-load cached chunks first so Resume doesn't waste workers on already-saved segments
+        chunk_results: Dict[int, List[Utterance]] = {}
+        pending_chunks = deque()
+        for ch in chunks:
+            cached = session.load_cached_chunk(ch)
+            if cached is not None:
+                chunk_results[cached[0]] = cached[1]
+                with session.lock:
+                    session.report["cached"] = session.report.get("cached", 0) + 1
+            else:
+                pending_chunks.append(ch)
+        done_cnt = len(chunk_results)
+
+        def _raise_paused(exc: engine.SttRateLimitPaused) -> None:
+            saved = len(chunk_results)
+            total = len(chunks)
+            failed_num = exc.chunk_index + 1
+            msg = (
+                f"CapCut đang giới hạn tách SRT ở đoạn {failed_num}/{total}. "
+                f"Đã lưu an toàn {saved}/{total} đoạn — bấm Tiếp tục (1 luồng) để chạy nốt không cần làm lại từ đầu."
+            )
+            raise engine.SttRateLimitPaused(
+                msg,
+                chunk_index=exc.chunk_index,
+                saved_chunks=saved,
+                total_chunks=total,
+                retry_after_sec=exc.retry_after_sec,
+                resume_at_iso=exc.resume_at_iso,
+            ) from exc
+
+        if pending_chunks:
+            if len(chunks) == 1:
+                if progress_callback:
+                    progress_callback(35, 100, "⚡ CapCut ASR đang nhận diện giọng nói và mốc thời gian...")
+                try:
+                    c_idx, utts = _process_chunk(pending_chunks.popleft())
                     chunk_results[c_idx] = utts
                     done_cnt += 1
-                    if progress_callback:
-                        pct = 15 + int(round((done_cnt / len(chunks)) * 75))
-                        progress_callback(
-                            pct,
-                            100,
-                            f"⚡ Đã tách phụ đề {done_cnt}/{len(chunks)} phân đoạn...",
-                        )
+                except engine.SttRateLimitPaused as exc:
+                    if fallback_local_whisper:
+                        try:
+                            c_idx, utts = _fallback_whisper_chunk(chunks[0])
+                            chunk_results[c_idx] = utts
+                            done_cnt += 1
+                            session.report["fallback_whisper"] = True
+                        except Exception:
+                            _raise_paused(exc)
+                    else:
+                        _raise_paused(exc)
+                if progress_callback:
+                    progress_callback(85, 100, f"✅ Đã nhận diện {len(chunk_results.get(0, []))} câu thoại...")
+            else:
+                # Lazy queue bounded dynamically by gate.active_limit (immediately drops 2 -> 1 on first 429)
+                pool_max = max(1, min(2, session.workers))
+                paused_exc: Optional[engine.SttRateLimitPaused] = None
+                in_flight: Dict[Any, Tuple[int, float, float]] = {}
+                failed_chunks: List[Tuple[int, float, float]] = []
+
+                with ContextPool(max_workers=pool_max) as pool:
+                    while pending_chunks or in_flight:
+                        cancellation.check_cancelled()
+                        while (
+                            pending_chunks
+                            and not gate.blocked
+                            and paused_exc is None
+                            and len(in_flight) < max(1, min(pool_max, gate.active_limit))
+                        ):
+                            ch = pending_chunks.popleft()
+                            fut = pool.submit(_process_chunk, ch)
+                            in_flight[fut] = ch
+
+                        if not in_flight:
+                            break
+
+                        done_futs, _ = wait(list(in_flight.keys()), return_when=FIRST_COMPLETED)
+                        for fut in done_futs:
+                            ch = in_flight.pop(fut)
+                            try:
+                                c_idx, utts = fut.result()
+                                chunk_results[c_idx] = utts
+                                done_cnt += 1
+                                if progress_callback:
+                                    pct = 15 + int(round((done_cnt / len(chunks)) * 75))
+                                    mode_tag = "1 luồng" if gate.active_limit == 1 else f"{gate.active_limit} luồng"
+                                    progress_callback(
+                                        pct,
+                                        100,
+                                        f"⚡ Đã tách phụ đề {done_cnt}/{len(chunks)} phân đoạn ({mode_tag})...",
+                                    )
+                            except engine.SttRateLimitPaused as exc:
+                                failed_chunks.append(ch)
+                                if paused_exc is None:
+                                    paused_exc = exc
+
+                if paused_exc is not None:
+                    remaining = failed_chunks + list(pending_chunks)
+                    if fallback_local_whisper and remaining:
+                        try:
+                            for ch in remaining:
+                                cancellation.check_cancelled()
+                                c_idx, utts = _fallback_whisper_chunk(ch)
+                                chunk_results[c_idx] = utts
+                                done_cnt += 1
+                                if progress_callback:
+                                    pct = 15 + int(round((done_cnt / len(chunks)) * 75))
+                                    progress_callback(pct, 100, f"🎙️ Whisper cục bộ {done_cnt}/{len(chunks)} phân đoạn...")
+                            session.report["fallback_whisper"] = True
+                        except Exception:
+                            _raise_paused(paused_exc)
+                    else:
+                        _raise_paused(paused_exc)
+
+        all_utterances: List[Utterance] = []
+        if len(chunks) > 1:
+            all_utterances, session.report["duplicates"] = engine.reconcile(
+                [chunk_results[i] for i in sorted(chunk_results)]
+            )
+        else:
             for c_idx in sorted(chunk_results.keys()):
                 all_utterances.extend(chunk_results[c_idx])
 
-        if session:
-            if len(chunks)>1:
-                all_utterances,session.report['duplicates']=engine.reconcile([chunk_results[i] for i in sorted(chunk_results)])
-            if not all_utterances:
-                raise ValueError('Không tìm thấy thoại. Giữ nguyên phụ đề hiện tại.')
-            if studio.get('ocr'):
-                from backend.srt_refiner import refine_cues_with_hardsub_ocr
-                copies=[replace(u) for u in all_utterances]
-                refine_cues_with_hardsub_ocr(original or media_path,copies,max_workers=2)
-                session.report['ocr']=[{'ms':u.start_time,'reason':v.text} for u,v in zip(all_utterances,copies) if u.text!=v.text]
-            session.inspect(all_utterances,total_dur_sec)
+        if is_studio_v2 and not all_utterances:
+            raise ValueError("Không tìm thấy thoại. Giữ nguyên phụ đề hiện tại.")
+        if is_studio_v2 and studio and studio.get("ocr"):
+            from backend.srt_refiner import refine_cues_with_hardsub_ocr
+
+            copies = [replace(u) for u in all_utterances]
+            refine_cues_with_hardsub_ocr(original or media_path, copies, max_workers=2)
+            session.report["ocr"] = [
+                {"ms": u.start_time, "reason": v.text}
+                for u, v in zip(all_utterances, copies)
+                if u.text != v.text
+            ]
+        session.inspect(all_utterances, total_dur_sec)
+
         if smart_merge and all_utterances:
             if progress_callback:
                 progress_callback(90, 100, "🎯 Đang phân tích tone giọng (Pitch F0) & ngắt câu hội thoại...")
@@ -749,12 +907,15 @@ class CapCutService:
                     "volume": 1.0,
                 }
             )
+        session.report["mode"] = "audio"
+        session.report["qa"] = build_qa_report(cues, total_dur_ms=total_dur_ms)
         return {
+            "mode": "audio",
             "cues": cues,
             "srt_content": final_sub.to_srt(use_translation=False),
             "total": len(cues),
             "chunks_processed": len(chunks),
-            "quality": session.report if session else {},
+            "quality": session.report,
         }
 
     def generate_tts_file(

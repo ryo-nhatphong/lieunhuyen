@@ -3956,24 +3956,204 @@ function setupTopbarActions() {
   if (el("btnDownloadSrt")) el("btnDownloadSrt").addEventListener("click", triggerSrtDownload);
   if (el("btnQuickDlSrt")) el("btnQuickDlSrt").addEventListener("click", triggerSrtDownload);
 
-  // 1. Fast CapCut STT (.SRT extraction) with Live Progress Bar
-  el("btnFastCapCutSTT").addEventListener("click", async () => {
+  // 1. 2-Mode SRT Extraction (v4.3.0: Audio ASR / Offline Hardsub OCR + Auto-Layout + 429 Resume)
+  const STT_OPTS_KEY = "cw_stt_opts_v43";
+  let sttRateLimitTimer = null;
+
+  const loadSttOpts = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STT_OPTS_KEY) || "{}");
+      return {
+        mode: raw.mode === "hardsub" ? "hardsub" : "audio",
+        auto_layout: raw.auto_layout !== false,
+        layout_mode: raw.layout_mode === "unified" ? "unified" : "dynamic",
+        resume: raw.resume !== false,
+      };
+    } catch {
+      return { mode: "audio", auto_layout: true, layout_mode: "dynamic", resume: true };
+    }
+  };
+
+  const syncSttOptionsUI = () => {
+    const modeSel = el("sttModeSelect");
+    const chkAuto = el("chkSttAutoLayout");
+    const layoutSel = el("sttLayoutModeSelect");
+    const layoutRow = el("sttLayoutModeRow");
+    const pill = el("sttModePill");
+    const mode = modeSel ? modeSel.value : "audio";
+    if (pill) {
+      pill.textContent = mode === "hardsub" ? "OCR" : "ASR";
+      pill.classList.toggle("is-ocr", mode === "hardsub");
+    }
+    if (layoutRow && chkAuto) {
+      layoutRow.style.opacity = chkAuto.checked ? "1" : "0.45";
+      if (layoutSel) layoutSel.disabled = !chkAuto.checked;
+    }
+    try {
+      localStorage.setItem(
+        STT_OPTS_KEY,
+        JSON.stringify({
+          mode,
+          auto_layout: chkAuto ? chkAuto.checked : true,
+          layout_mode: layoutSel ? layoutSel.value : "dynamic",
+          resume: el("chkSttResume") ? el("chkSttResume").checked : true,
+        })
+      );
+    } catch {}
+  };
+
+  (() => {
+    const saved = loadSttOpts();
+    if (el("sttModeSelect")) el("sttModeSelect").value = saved.mode;
+    if (el("chkSttAutoLayout")) el("chkSttAutoLayout").checked = saved.auto_layout;
+    if (el("sttLayoutModeSelect")) el("sttLayoutModeSelect").value = saved.layout_mode;
+    if (el("chkSttResume")) el("chkSttResume").checked = saved.resume;
+    syncSttOptionsUI();
+  })();
+
+  ["sttModeSelect", "chkSttAutoLayout", "sttLayoutModeSelect", "chkSttResume"].forEach((id) => {
+    if (el(id)) el(id).addEventListener("change", syncSttOptionsUI);
+  });
+
+  const closeSttPopover = () => {
+    const pop = el("sttOptionsPopover");
+    if (pop) pop.hidden = true;
+    if (el("btnSttOptions")) el("btnSttOptions").setAttribute("aria-expanded", "false");
+  };
+
+  if (el("btnSttOptions") && el("sttOptionsPopover")) {
+    el("btnSttOptions").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const pop = el("sttOptionsPopover");
+      const open = pop.hidden;
+      pop.hidden = !open;
+      el("btnSttOptions").setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        const rect = el("btnSttOptions").getBoundingClientRect();
+        pop.style.top = `${Math.round(rect.bottom + 6)}px`;
+        pop.style.left = `${Math.max(165, Math.min(window.innerWidth - 165, Math.round(rect.left)))}px`;
+      }
+    });
+    if (el("btnCloseSttOptions")) el("btnCloseSttOptions").addEventListener("click", closeSttPopover);
+    document.addEventListener("click", (e) => {
+      const pop = el("sttOptionsPopover");
+      if (pop && !pop.hidden && !pop.contains(e.target) && e.target !== el("btnSttOptions") && !el("btnSttOptions").contains(e.target)) {
+        closeSttPopover();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeSttPopover();
+    });
+  }
+
+  const hideSttRateLimitCard = () => {
+    if (sttRateLimitTimer) {
+      clearInterval(sttRateLimitTimer);
+      sttRateLimitTimer = null;
+    }
+    if (el("sttRateLimitCard")) el("sttRateLimitCard").classList.remove("active");
+  };
+
+  const showSttRateLimitCard = (data) => {
+    const card = el("sttRateLimitCard");
+    if (!card) {
+      showToast(data.message || "CapCut tạm giới hạn tách SRT.", true);
+      return;
+    }
+    hideSttRateLimitCard();
+    const saved = Number(data.saved_chunks || 0);
+    const total = Number(data.total_chunks || 0);
+    const failed = Number(data.failed_chunk || 0);
+    let remainSec = Math.max(10, parseInt(data.retry_after_sec || 600, 10));
+    let timeHint = "";
+    if (data.resume_at_iso) {
+      try {
+        const dt = new Date(data.resume_at_iso);
+        if (!Number.isNaN(dt.getTime())) {
+          timeHint = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        }
+      } catch {}
+    }
+    const isEn = (window.CineWeaveI18n?.getLang?.() || "vi") === "en";
+    if (el("sttRateLimitMsg")) {
+      el("sttRateLimitMsg").textContent = isEn
+        ? `Paused at segment ${failed}/${total}. Safely saved ${saved}/${total} segments${timeHint ? ` · Recommended retry around ${timeHint}` : ""}. Resume with 1 worker without starting over.`
+        : `Dừng tạm ở đoạn ${failed}/${total}. Đã lưu an toàn ${saved}/${total} đoạn${timeHint ? ` · Khuyến nghị thử lại khoảng ${timeHint}` : ""}. Bấm tiếp tục với 1 luồng, không cần làm lại từ đầu.`;
+    }
+    const renderTick = () => {
+      const mins = Math.floor(remainSec / 60);
+      const secs = remainSec % 60;
+      if (el("sttRateLimitTimer")) {
+        el("sttRateLimitTimer").textContent = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+      }
+    };
+    renderTick();
+    card.classList.add("active");
+    sttRateLimitTimer = setInterval(() => {
+      remainSec = Math.max(0, remainSec - 1);
+      renderTick();
+      if (remainSec <= 0) {
+        clearInterval(sttRateLimitTimer);
+        sttRateLimitTimer = null;
+      }
+    }, 1000);
+  };
+
+  if (el("btnCloseSttRateCard")) el("btnCloseSttRateCard").addEventListener("click", hideSttRateLimitCard);
+
+  const runSttExtraction = async (overrides = {}) => {
     if (!state.project) return;
+    closeSttPopover();
+    hideSttRateLimitCard();
+
+    const mode = overrides.mode || (el("sttModeSelect") ? el("sttModeSelect").value : "audio");
+    const auto_layout = overrides.auto_layout !== undefined
+      ? Boolean(overrides.auto_layout)
+      : (el("chkSttAutoLayout") ? el("chkSttAutoLayout").checked : true);
+    const layout_mode = overrides.layout_mode || (el("sttLayoutModeSelect") ? el("sttLayoutModeSelect").value : "dynamic");
+    const resume = overrides.resume !== undefined
+      ? Boolean(overrides.resume)
+      : (el("chkSttResume") ? el("chkSttResume").checked : true);
+
     const btn = el("btnFastCapCutSTT");
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
-    btn.textContent = "Đang tách...";
-    startProgressPolling(state.project.id, "⚡ Đang tách phụ đề .SRT (CapCut ASR)...");
+    const isEn = (window.CineWeaveI18n?.getLang?.() || "vi") === "en";
+    btn.textContent = isEn ? "Extracting..." : "Đang tách...";
+    const pollMsg = mode === "hardsub"
+      ? (isEn ? "Scanning Hardsub OCR (offline)..." : "🎞️ Đang quét Hardsub OCR (offline)...")
+      : (isEn ? "Extracting SRT via CapCut ASR..." : "⚡ Đang tách phụ đề .SRT (CapCut ASR)...");
+    startProgressPolling(state.project.id, pollMsg);
     let sttFailed = false;
     cancelPendingAutosave();
     try {
+      const payload = {
+        language: state.project.studio?.language || "zh-CN",
+        smart_merge: true,
+        mode,
+        auto_layout,
+        layout_mode,
+        resume,
+      };
+      if (overrides.workers) payload.workers = overrides.workers;
+      if (overrides.fallback_local_whisper) payload.fallback_local_whisper = true;
+
       const res = await fetch(`/api/projects/${state.project.id}/capcut-stt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ language: state.project.studio?.language || "zh-CN", smart_merge: true }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Lỗi CapCut STT");
+      if (res.status === 429 && data && data.code === "STT_RATE_LIMIT_PAUSED") {
+        sttFailed = true;
+        showSttRateLimitCard(data);
+        return;
+      }
+      if (!res.ok) throw new Error(data.detail || data.message || "Lỗi tách phụ đề SRT");
       state.project = data.project;
+      if (data.layout && data.layout.linked && el("chkSubFollowBlur")) {
+        el("chkSubFollowBlur").checked = true;
+      }
       renderAllViews();
       showToast(data.message || "Đã tách phụ đề .SRT thành công!");
     } catch (err) {
@@ -3982,9 +4162,27 @@ function setupTopbarActions() {
     } finally {
       stopProgressPolling(sttFailed);
       btn.disabled = false;
-      btn.textContent = "⚡ 1. Tách .SRT";
+      btn.innerHTML = origHtml;
+      syncSttOptionsUI();
     }
-  });
+  };
+
+  el("btnFastCapCutSTT").addEventListener("click", () => runSttExtraction());
+  if (el("btnRunSttFromPopover")) el("btnRunSttFromPopover").addEventListener("click", () => runSttExtraction());
+  if (el("btnSttResumeOneWorker")) {
+    el("btnSttResumeOneWorker").addEventListener("click", () =>
+      runSttExtraction({ mode: "audio", workers: 1, resume: true })
+    );
+  }
+  if (el("btnSttSwitchHardsub")) {
+    el("btnSttSwitchHardsub").addEventListener("click", () => {
+      if (el("sttModeSelect")) {
+        el("sttModeSelect").value = "hardsub";
+        syncSttOptionsUI();
+      }
+      runSttExtraction({ mode: "hardsub", resume: true });
+    });
+  }
 
   // 2. Gemini AI Translation (Chỉ 1 chế độ duy nhất chuẩn Hán-Việt) + Stop on Free Quota Limit
   const runTranslation = async (forceSkipTranslated = null) => {

@@ -2,8 +2,8 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.4.0`
-> **Cập nhật lần cuối:** 2026-12-21
+> **Phiên bản hiện tại:** `v3.4.1`
+> **Cập nhật lần cuối:** 2026-12-24
 > **Trạng thái v3.3.2 (lưu lịch sử):** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
 
 ---
@@ -30,6 +30,7 @@
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
 
+- **Phiên bản v3.4.1 (2026-12-24):** Tách SRT **2 Mode** (`Hardsub OCR` offline 100% không bị 429 dùng FFmpeg pipe 5 FPS + Top-Hat Stroke Change Detector + RapidVideOCR Concat-Batch OCR + checkpoint `.stt_ocr/`, và `Audio CapCut ASR` chống 429 với Adaptive Chunk 300s/480s/600s, audio 32k, always-on Session checkpoint + `manifest.json`, `SttGate v2` AIMD tự hạ về 1 luồng ngay sau 429 đầu tiên, persistent cooldown và nút **Tiếp tục tách nốt (1 luồng)**); **tự động liên kết Hardsub → Blur (Dynamic đa đoạn / Unified 1 dải) → Phụ đề** (`posX/posY`, cỡ chữ 3.2–3.8%, `sigma` 18–28) kèm khóa liên kết Blur ↔ Phụ đề.
 - **Phiên bản v3.4.0 chính thức (2026-12-21):** Lồng tiếng **SAMI Hybrid TTS** siêu tốc (~290–300 câu/phút) tự dự phòng CapCut cùng giọng; **Pacing v2 + Visual Split Timeline** hiển thị trực tiếp các đoạn giãn hình và badge nhảy nhanh; tích hợp đầy đủ **SAMI + Gemini + DeepSeek + Bilibili cookie** vào két mã hóa `data/api_keys.vault`; tinh gọn giao diện tối giản (gỡ tab Audio Studio / quét bản quyền, chuẩn hóa 100% EN i18n); bổ sung tự xoay mirror `backupUrl` + retry Bilibili và tự xử lý chứng chỉ SSL `yt-dlp` trên cloud Linux.
 - **Phiên bản v3.4.0-beta.3 (2026-12-20):** Nâng giới hạn batch TTS song song lên 6 (`AUTO_BATCH_LIMIT = 6`), bảo vệ DPAPI cho `settings.json` & cookie cục bộ, bổ sung `douyin_service.py`, cập nhật `subtitle_engine.py` / `render_service.py` / `media_downloader.py` và đồng bộ `data/api_keys.vault` đã mã hóa.
 - **Phiên bản v3.3.3 (2026-12-14):** Cách dịch cũ cho Gemini/DeepSeek trên nền QA34, giữ bản dịch đã có. Không dùng AI Local, kho đã duyệt là tùy chọn. Giữ các bản vá dữ liệu, TTS, Timeline và xuất video.

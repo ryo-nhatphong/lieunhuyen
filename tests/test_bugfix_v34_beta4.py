@@ -81,7 +81,7 @@ def test_recover_25_chunks(monkeypatch):
     clock.monotonic.side_effect = range(0, 10000, 200)
     monkeypatch.setattr(engine, "time", clock)
     assert [gate.run((i,), recognize) for i in range(25)] == list(range(25))
-    assert waits == [20, 40, 60, 90, 120] and not gate.blocked
+    assert waits == [30, 60, 120, 240, 420] and not gate.blocked
     assert engine._stt_delay(Mock(retry_after="150"), 0) == 150
 
 

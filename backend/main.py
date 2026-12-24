@@ -39,7 +39,7 @@ from backend.render_service import export_project_video, FFMPEG_EXE
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
-app = FastAPI(version="3.4.0", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
+app = FastAPI(version="3.4.1", title="CineWeave Studio — Dịch & Lồng Tiếng Phim Trung Quốc", telemetry={"tracing": False, "metrics": False, "logs": False, "auto_configure": False})
 
 app.add_middleware(
     CORSMiddleware,
@@ -277,9 +277,16 @@ class VoicePreviewPayload(BaseModel):
 
 
 class CapCutSTTPayload(BaseModel):
-    retry_ms: Optional[int] = Field(default=None,ge=0)
+    retry_ms: Optional[int] = Field(default=None, ge=0)
     language: str = "zh-CN"
     smart_merge: bool = True
+    mode: str = "audio"  # "audio" | "hardsub"
+    workers: Optional[int] = Field(default=None, ge=1, le=2)
+    resume: bool = True
+    fallback_local_whisper: bool = False
+    auto_layout: bool = True
+    layout_mode: str = "dynamic"  # "dynamic" | "unified"
+    roi: Optional[Dict[str, float]] = None
 
 
 class ExtractCharsPayload(BaseModel):
@@ -443,7 +450,7 @@ def health_check() -> Dict[str, Any]:
         "status": "ok",
         "app": "cineweave",
         "display_name": "CineWeave Studio",
-        "version": "3.4.0",
+        "version": "3.4.1",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
@@ -1936,88 +1943,192 @@ def cancel_project_job(project_id: str) -> Dict[str, Any]:
     return {"ok": True}
 
 
+@app.get("/api/projects/{project_id}/hardsub-roi")
+def get_hardsub_roi_suggestion(project_id: str, force_refresh: bool = False) -> Dict[str, Any]:
+    """Step 0 Auto-ROI: scan ~12-16 timestamps to suggest hardsub OCR ROI before running Mode 1."""
+    from backend.hardsub_ocr import suggest_hardsub_roi
+
+    proj = load_project(project_id)
+    proj_dir = PROJECTS_DIR / project_id
+    video_path = proj_dir / proj["video_file"]
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file video của dự án")
+    return suggest_hardsub_roi(
+        video_path,
+        duration_ms=int(proj.get("duration_ms") or 0),
+        num_samples=16,
+        force_refresh=force_refresh,
+    )
+
+
 @app.post("/api/projects/{project_id}/capcut-stt")
-def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Dict[str, Any]:
+def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Any:
     """
-    Fast CapCut STT extraction (Lấy file .SRT nhanh như CapCut) with real-time progress bar.
+    2-Mode SRT extraction (v4.3.0):
+      - mode="hardsub": Offline Hardsub OCR (zero 429 rate limits) with Auto-ROI & Concat-Batch OCR.
+      - mode="audio": CapCut ASR with always-on checkpoint, AIMD 1-worker downgrade & structured HTTP 429 resume.
+    Optionally auto-links detected hardsub coordinates to Blur regions (dynamic/unified) and Subtitle style.
     """
+    from backend import subtitle_engine as engine
+    from backend.hardsub_ocr import OcrDependencyMissing, extract_hardsub_cues
+    from backend.layout_linker import (
+        apply_layout_to_project,
+        build_layout_from_boxes,
+        build_layout_from_detector,
+    )
+
     proj = load_project(project_id)
     proj_dir = PROJECTS_DIR / project_id
     video_path = proj_dir / proj["video_file"]
     if not video_path.exists():
         raise HTTPException(status_code=404, detail="Không tìm thấy file video của dự án")
 
-    initial_cues=json.dumps(proj.get("cues"),sort_keys=True)
-    _start_job(project_id, "stt", "⚡ Đang tách phụ đề .SRT bằng CapCut ASR...", 100)
+    stt_mode = "hardsub" if str(payload.mode or "audio").strip().lower() == "hardsub" else "audio"
+    layout_mode = "unified" if str(payload.layout_mode or "dynamic").strip().lower() == "unified" else "dynamic"
+
+    initial_cues = json.dumps(proj.get("cues"), sort_keys=True)
+    start_label = (
+        "🎞️ Đang tách phụ đề .SRT bằng Hardsub OCR (offline)..."
+        if stt_mode == "hardsub"
+        else "⚡ Đang tách phụ đề .SRT bằng CapCut ASR..."
+    )
+    _start_job(project_id, "stt", start_label, 100)
     try:
-        cfg=proj.get('studio') or {}
-        opts={'studio':{**cfg,'retry_ms':payload.retry_ms},'original':video_path} if cfg.get('stt') else {}
-        if payload.retry_ms is not None and not opts:
-            raise ValueError('Chọn SRT v2 trước khi tách lại một vùng.')
-        res = capcut_svc.fast_transcribe_to_cues(
-            video_path, **opts,
-            language=payload.language,
-            smart_merge=payload.smart_merge,
-            progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
-        )
-        cues = res["cues"]
-        if payload.retry_ms is not None:
-            # Carry edits, translation and voice metadata across identical recognition results.
-            saved={(c['start_ms'],c['end_ms'],c['source_text']):c for c in proj.get('cues',[])}
-            for index,c in enumerate(cues):
-                keep=saved.get((c['start_ms'],c['end_ms'],c['source_text']))
-                if keep:
-                    cues[index]={**keep,'index':index+1}
-                else:
-                    c['id']='cue-'+uuid.uuid4().hex[:16]
-        if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
-            cues = proj["cues"]
-            utts = [
-                Utterance(
-                    text=c.get("source_text", ""),
-                    start_time=c["start_ms"],
-                    end_time=c["end_ms"],
+        cfg = proj.get("studio") or {}
+        layout_result: Optional[Dict[str, Any]] = None
+
+        if stt_mode == "hardsub":
+            res = extract_hardsub_cues(
+                video_path,
+                roi=payload.roi,
+                resume=payload.resume,
+                max_workers=payload.workers,
+                progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
+            )
+            cues = res["cues"]
+            if payload.auto_layout and cues:
+                _update_job(project_id, 95, 100, "🔗 Đang tự động liên kết vùng Blur ↔ Phụ đề...")
+                layout_result = build_layout_from_boxes(
+                    cues,
+                    total_dur_ms=int(res.get("duration_ms") or proj.get("duration_ms") or 0),
+                    layout_mode=layout_mode,
                 )
-                for c in cues
-            ]
-            srt_str = SubtitleResult(utterances=utts).to_srt()
-            _finish_job(project_id, extra={"detail": f"✅ Đã tách xong {len(cues)} câu phụ đề."})
-            return {
-                "project": proj,
-                "srt_content": srt_str,
-                "message": "Đã trích xuất .SRT từ lời thoại mẫu (4 câu thoại tiếng Trung).",
-            }
+        else:
+            opts = {"studio": {**cfg, "retry_ms": payload.retry_ms}, "original": video_path} if cfg.get("stt") else {}
+            if payload.retry_ms is not None and not opts:
+                raise ValueError("Chọn SRT v2 trước khi tách lại một vùng.")
+            res = capcut_svc.fast_transcribe_to_cues(
+                video_path,
+                **opts,
+                language=payload.language,
+                smart_merge=payload.smart_merge,
+                workers=payload.workers,
+                resume=payload.resume,
+                fallback_local_whisper=payload.fallback_local_whisper,
+                progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
+            )
+            cues = res["cues"]
+            if payload.retry_ms is not None:
+                # Carry edits, translation and voice metadata across identical recognition results.
+                saved = {(c["start_ms"], c["end_ms"], c["source_text"]): c for c in proj.get("cues", [])}
+                for index, c in enumerate(cues):
+                    keep = saved.get((c["start_ms"], c["end_ms"], c["source_text"]))
+                    if keep:
+                        cues[index] = {**keep, "index": index + 1}
+                    else:
+                        c["id"] = "cue-" + uuid.uuid4().hex[:16]
+            if not cues and project_id == "demo-cdrama-01" and proj.get("cues"):
+                cues = proj["cues"]
+                utts = [
+                    Utterance(
+                        text=c.get("source_text", ""),
+                        start_time=c["start_ms"],
+                        end_time=c["end_ms"],
+                    )
+                    for c in cues
+                ]
+                srt_str = SubtitleResult(utterances=utts).to_srt()
+                _finish_job(project_id, extra={"detail": f"✅ Đã tách xong {len(cues)} câu phụ đề."})
+                return {
+                    "project": proj,
+                    "srt_content": srt_str,
+                    "mode": stt_mode,
+                    "message": "Đã trích xuất .SRT từ lời thoại mẫu (4 câu thoại tiếng Trung).",
+                }
+            if payload.auto_layout and cues:
+                try:
+                    _update_job(project_id, 95, 100, "🔗 Đang tự động đặt vùng Blur ↔ Phụ đề...")
+                    layout_result = build_layout_from_detector(
+                        video_path,
+                        duration_ms=int(proj.get("duration_ms") or 0),
+                        cues=cues,
+                        layout_mode=layout_mode,
+                    )
+                except Exception:
+                    layout_result = None
 
         def _apply_stt(fresh: Dict[str, Any]) -> None:
             cancellation.check_cancelled()
-            if json.dumps(fresh.get("cues"),sort_keys=True)!=initial_cues or fresh.get("video_file")!=proj.get("video_file"):
+            if json.dumps(fresh.get("cues"), sort_keys=True) != initial_cues or fresh.get("video_file") != proj.get("video_file"):
                 raise ValueError("Dự án đã thay đổi. Giữ nguyên phụ đề vừa chỉnh.")
-            if fresh.get("cues") and cfg.get("stt"):
-                backup=proj_dir/".stt"/"before.json"
+            if fresh.get("cues") and (cfg.get("stt") or stt_mode == "hardsub"):
+                backup = proj_dir / ".stt" / "before.json"
                 backup.parent.mkdir(exist_ok=True)
-                temp=backup.with_suffix(".tmp")
-                temp.write_text(json.dumps({k:fresh.get(k) for k in ("cues","pacing_plan","stt_report","video_file")}),encoding="utf8")
+                temp = backup.with_suffix(".tmp")
+                temp.write_text(
+                    json.dumps({k: fresh.get(k) for k in ("cues", "pacing_plan", "stt_report", "video_file")}),
+                    encoding="utf8",
+                )
                 temp.replace(backup)
             fresh["cues"] = cues
-            report=res.get("quality",{})
+            report = dict(res.get("quality") or {})
             if report:
-                names=[g.get('zh_name') for g in fresh.get('glossary') or [] if isinstance(g,dict) and g.get('zh_name')]
-                report['names']=[{'ms':c['start_ms'],'reason':'Tên nhân vật: '+name}
-                    for c in cues for name in names if name in c['source_text']][:100]
-            fresh["stt_report"]=report
+                names = [g.get("zh_name") for g in fresh.get("glossary") or [] if isinstance(g, dict) and g.get("zh_name")]
+                report["names"] = [
+                    {"ms": c["start_ms"], "reason": "Tên nhân vật: " + name}
+                    for c in cues
+                    for name in names
+                    if name in c["source_text"]
+                ][:100]
+            if layout_result is not None:
+                report["layout"] = {
+                    "linked": bool(layout_result.get("linked")),
+                    "mode": layout_result.get("layout_mode"),
+                    "segment_count": int(layout_result.get("segment_count") or 0),
+                }
+            fresh["stt_report"] = report
+            if layout_result and layout_result.get("linked"):
+                apply_layout_to_project(fresh, layout_result)
             _invalidate_pacing_plan(fresh)
 
         proj = mutate_project(project_id, _apply_stt)
 
-        _finish_job(project_id, extra={"detail": f"✅ Đã tách xong {len(cues)} câu phụ đề."})
+        mode_label = "Hardsub OCR (offline)" if stt_mode == "hardsub" else "CapCut ASR"
+        layout_note = (
+            f" · Đã liên kết {layout_result['segment_count']} vùng Blur ↔ Phụ đề"
+            if (layout_result and layout_result.get("linked"))
+            else ""
+        )
+        msg = f"Đã tách {len(cues)} câu phụ đề (.SRT) bằng {mode_label}{layout_note}."
+        _finish_job(project_id, extra={"detail": f"✅ {msg}"})
         return {
             "project": proj,
             "srt_content": res["srt_content"],
-            "message": f"Đã tách nhanh {len(cues)} câu phụ đề (.SRT) bằng CapCut STT!",
+            "mode": stt_mode,
+            "layout": layout_result,
+            "quality": proj.get("stt_report") or {},
+            "message": msg,
         }
+    except engine.SttRateLimitPaused as exc:
+        body = exc.to_dict()
+        _finish_job(project_id, error=body["message"], extra=body)
+        return JSONResponse(status_code=429, content=body)
+    except OcrDependencyMissing as exc:
+        _finish_job(project_id, error=str(exc))
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except Exception as exc:
         _finish_job(project_id, error=str(exc))
-        raise HTTPException(status_code=500, detail=f"Lỗi tách phụ đề CapCut STT: {exc}") from exc
+        raise HTTPException(status_code=500, detail=f"Lỗi tách phụ đề STT: {exc}") from exc
 
 
 @app.post("/api/projects/{project_id}/import-srt")
