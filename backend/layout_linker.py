@@ -310,6 +310,10 @@ def build_layout_from_boxes(
         "posY": pos_y,
         "fontSize": font_size,
         "font_size": font_size,
+        "bgEnabled": False,
+        "bg_enabled": False,
+        "bgOpacity": 0,
+        "bg_opacity": 0.0,
     }
 
     return {
@@ -396,6 +400,10 @@ def build_layout_from_detector(
         "posY": pos_y,
         "fontSize": font_size,
         "font_size": font_size,
+        "bgEnabled": False,
+        "bg_enabled": False,
+        "bgOpacity": 0,
+        "bg_opacity": 0.0,
     }
     return {
         "linked": True,

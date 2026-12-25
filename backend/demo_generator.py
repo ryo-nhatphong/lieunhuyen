@@ -275,7 +275,8 @@ def ensure_demo_project() -> Dict[str, Any]:
             "stroke_width": 3,
             "shadow_opacity": 0.65,
             "bg_color": "#090D16",
-            "bg_opacity": 0.65,
+            "bg_enabled": False,
+            "bg_opacity": 0.0,
             "pos_x_pct": 50.0,
             "pos_y_pct": 84.0,
             "display_mode": "vi",  # "vi", "bilingual", "zh", "hidden"

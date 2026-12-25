@@ -737,9 +737,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         main_lines = _wrap_ass_lines(main_t, font_family, px_size, max_text_w, spacing, weight, bool(italic_tag))
         sec_lines = _wrap_ass_lines(sec_t, font_family, sec_px_size, max_text_w, spacing, weight, bool(italic_tag)) if sec_t else []
 
-        # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing
-        bg_enabled = bool(st.get("bg_enabled", True))
-        bg_opacity = float(st.get("bg_opacity", 0.65))
+        # Layer 0: Optional rounded-corner background box via ASS \p1 vector drawing (OFF by default)
+        bg_enabled = bool(st.get("bg_enabled", False))
+        bg_opacity = float(st.get("bg_opacity", 0.0))
         if bg_enabled and bg_opacity > 0.01:
             text_w, text_h = _estimate_ass_text_box(
                 main_lines, font_family, px_size, spacing, line_h, sec_lines, sec_px_size, weight, bool(italic_tag)
@@ -822,7 +822,8 @@ def render_subtitle_card_png(
     stroke_color = hex_to_rgba(style.get("stroke_color", "#000000"), 1.0)
     stroke_width = max(0, int(round(float(style.get("stroke_width", 3)) * scale_factor)))
     shadow_opacity = float(style.get("shadow_opacity", 0.65))
-    bg_opacity = float(style.get("bg_opacity", 0.45))
+    bg_enabled = bool(style.get("bg_enabled", style.get("bgEnabled", False)))
+    bg_opacity = float(style.get("bg_opacity", 0.0)) if bg_enabled else 0.0
     bg_color = hex_to_rgba(style.get("bg_color", "#000000"), bg_opacity)
 
     max_box_w = int(video_w * 0.88)
@@ -2274,7 +2275,7 @@ def _export_project_video_impl(
         "192k",
         str(mixed_audio_path),
     ])
-    audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+    audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(900, int(total_dur_sec * 0.25)))
     if narration_track_path and narration_track_path.suffix.lower() == ".pcm":
         narration_track_path.unlink(missing_ok=True)
     if paced_orig_pcm and paced_orig_pcm.exists():

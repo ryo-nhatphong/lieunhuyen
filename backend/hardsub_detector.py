@@ -547,7 +547,7 @@ def detect_hardsub_region(
 
     # Measure background luminance on active subtitle frames directly from in-memory ROI (0ms)
     bg_luma = float(np.mean(roi[active_idx, top_i : bot_i + 1, x_scan_l:x_scan_r])) if roi.size else 100.0
-    bg_opacity = 0.55 if bg_luma > 155.0 else 0.38
+    bg_opacity = 0.0
 
     raw_fs = (blur_h - 1.8) / 2.55
     font_size = round(
