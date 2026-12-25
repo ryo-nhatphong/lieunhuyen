@@ -15,10 +15,10 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
 
-from capcut_tts_api.models import Utterance, Word
-
 from backend import cancellation
 from backend.config import DATA_DIR, FFMPEG_EXE
+
+from capcut_tts_api.models import Utterance, Word
 
 PRESETS = {"fast": (300, 1, 4), "balanced": (180, 1.5, 4), "accurate": (120, 2, 2)}
 
@@ -315,7 +315,7 @@ class SttGate:
             with self.lock:
                 SttGate.next_start = max(self.next_start, mono_now + rem)
                 if state.get("interval"):
-                    SttGate.interval = max(self.interval, min(20.0, float(state["interval"])))
+                    SttGate.interval = max(self.interval, min(45.0, float(state["interval"])))
                 SttGate.recovering = True
                 SttGate.consecutive_429 = max(self.consecutive_429, int(state.get("consecutive_429") or 1))
             self.active_limit = 1
@@ -361,7 +361,7 @@ class SttGate:
                 wall_now = _wall_time()
                 with self.lock:
                     SttGate.next_start = max(self.next_start, time.monotonic() + delay)
-                    SttGate.interval = min(20.0, max(6.0, self.interval * 1.6))
+                    SttGate.interval = min(45.0, max(6.0, self.interval * 1.6))
                     SttGate.successes = 0
                     SttGate.recovering = True
                     SttGate.epoch += 1

@@ -1137,7 +1137,7 @@ def _build_paced_orig_audio_pcm(
         "-i", str(video_path),
         "-vn", "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", str(raw_pcm),
     ])
-    dec = cancellation.run(dec_cmd, capture_output=True, timeout=300)
+    dec = cancellation.run(dec_cmd, capture_output=True, timeout=900)
     if dec.returncode != 0 or not raw_pcm.exists() or raw_pcm.stat().st_size == 0:
         return None
     edge_fade = int(round(0.003 * sample_rate))  # 3ms micro-fade without dropping samples
@@ -1838,7 +1838,7 @@ def _render_chapters_parallel(
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=600,
+                    timeout=900,
                 )
             if ch_proc.returncode == 0 and ch_mp4.exists() and ch_mp4.stat().st_size > 0:
                 break
@@ -1957,7 +1957,7 @@ def _render_chapters_parallel(
         mux_cmd.extend(["-t", f"{total_render_s:.3f}", "-i", str(video_path), "-map", "0:v", "-map", "1:a?", "-c:v", "copy", "-c:a", "aac", "-shortest"])
     mux_cmd.extend(["-movflags", "+faststart", str(stage_mux)])
     try:
-        mux_proc = cancellation.run(mux_cmd, cwd=str(temp_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        mux_proc = cancellation.run(mux_cmd, cwd=str(temp_dir), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200)
         if mux_proc.returncode != 0 or not stage_mux.exists():
             raise RuntimeError(f"Lỗi ghép các chương xuất video: {(mux_proc.stderr or '')[-500:]}")
         cancellation.check_cancelled()

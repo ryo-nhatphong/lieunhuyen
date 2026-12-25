@@ -1,4 +1,4 @@
-﻿"""Cancellable, source-preserving concatenation of heterogeneous video clips."""
+"""Cancellable, source-preserving concatenation of heterogeneous video clips."""
 import os
 from pathlib import Path
 import re
@@ -284,7 +284,7 @@ def merge_videos(paths, output, cancelled, progress):
                     gpu_enc, _ = build_video_encoder_args(use_hw_encoder, gop=gop, cq_mode=True)
                     _run(args + gpu_enc + common_tail, cancelled)
                 else:
-                    cpu_enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0']
+                    cpu_enc = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0']
                     _run(args + cpu_enc + common_tail, cancelled)
             return encoded_names
 

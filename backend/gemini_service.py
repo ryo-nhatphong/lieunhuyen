@@ -578,6 +578,20 @@ Transcript:
                 if m:
                     result[int(m.group(1))] = m.group(2).strip()
 
+        # Reject placeholder punctuation-only outputs (e.g. "...", "…", "---") on real dialogue cues
+        if result and batch_cues:
+            src_by_idx = {
+                int(c.get("index", 0)): str(c.get("source_text") or "").strip()
+                for c in batch_cues
+                if c.get("index") is not None
+            }
+            for k in list(result.keys()):
+                val = result[k]
+                if not re.search(r"[^\W_]", val, re.UNICODE):
+                    src = src_by_idx.get(k, "")
+                    if len(re.findall(r"[^\W_]", src, re.UNICODE)) >= 2:
+                        del result[k]
+
         return result
 
     def translate_cues(
