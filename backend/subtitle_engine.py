@@ -110,6 +110,37 @@ def plan(seconds, target, pad, silences):
     ]
 
 
+def _trim_boundary_overlap(prev_text: str, next_text: str) -> Tuple[str, str, bool]:
+    """
+    Detect and strip partial suffix-prefix repetition across an ASR chunk boundary
+    (e.g., '...简直像' || '简直像开胃小菜...' or '...谁告诉' || '谁告诉你...').
+    Returns (new_prev_text, new_next_text, trimmed_flag).
+    """
+    p = str(prev_text or "").strip()
+    n = str(next_text or "").strip()
+    if not p or not n:
+        return p, n, False
+    # Check longest suffix of p matching prefix of n (up to 16 chars)
+    max_k = min(len(p), len(n), 16)
+    best_k = 0
+    for k in range(max_k, 1, -1):
+        sub = p[-k:]
+        if n.startswith(sub):
+            cjk_cnt = len(re.findall(r"[\u3400-\u9fff]", sub))
+            if cjk_cnt >= 2 or len(re.sub(r"\W", "", sub)) >= 4:
+                best_k = k
+                break
+    if best_k <= 0:
+        return p, n, False
+    # Keep the overlapping phrase in whichever cue has more surrounding context,
+    # preferring to keep it at the start of next_text unless prev_text would become empty.
+    if len(p) - best_k >= 2:
+        return p[:-best_k].rstrip(), n, True
+    if len(n) - best_k >= 2:
+        return p, n[best_k:].lstrip(), True
+    return p, n, False
+
+
 def reconcile(groups):
     """Only compare across adjoining batches, never collapse repeats within one batch."""
 
@@ -132,35 +163,81 @@ def reconcile(groups):
                 overlap = min(other.end_time, item.end_time) - max(
                     other.start_time, item.start_time
                 )
-                shorter = max(
-                    1,
-                    min(
-                        other.end_time - other.start_time,
-                        item.end_time - item.start_time,
-                    ),
-                )
-                if overlap / shorter < 0.6:
-                    continue
+                other_dur = max(1, other.end_time - other.start_time)
+                item_dur = max(1, item.end_time - item.start_time)
+                shorter = min(other_dur, item_dur)
+                gap = item.start_time - other.end_time
                 a, b = clean(other.text), clean(item.text)
-                if (
-                    a
+
+                # Case 1: Full or near-full duplicate across overlapping pad window
+                is_overlap_dup = overlap / shorter >= 0.6
+                # Case 2: Tiny <250ms boundary fragment whose text is contained in/similar to adjoining cue
+                is_tiny_frag_dup = (
+                    gap <= 500
+                    and shorter < 250
+                    and a
                     and b
                     and (
-                        a == b
-                        or min(len(a), len(b)) >= 4
-                        and (
-                            a in b
-                            or b in a
-                            or SequenceMatcher(None, a, b).ratio() >= 0.88
-                        )
+                        a in b
+                        or b in a
+                        or (min(len(a), len(b)) >= 4 and SequenceMatcher(None, a, b).ratio() >= 0.72)
                     )
-                ):
-                    if len(b) > len(a):
-                        out[i] = item
-                    removed += 1
-                    duplicate = True
-                    matched.add(i)
-                    break
+                )
+
+                if is_overlap_dup or is_tiny_frag_dup:
+                    if (
+                        a
+                        and b
+                        and (
+                            a == b
+                            or is_tiny_frag_dup
+                            or (
+                                min(len(a), len(b)) >= 4
+                                and (
+                                    a in b
+                                    or b in a
+                                    or SequenceMatcher(None, a, b).ratio() >= 0.88
+                                )
+                            )
+                        )
+                    ):
+                        if len(b) > len(a):
+                            merged_item = Utterance(
+                                text=item.text,
+                                start_time=min(other.start_time, item.start_time),
+                                end_time=max(other.end_time, item.end_time),
+                                words=getattr(item, "words", None),
+                            )
+                            out[i] = merged_item
+                        else:
+                            out[i] = Utterance(
+                                text=other.text,
+                                start_time=min(other.start_time, item.start_time),
+                                end_time=max(other.end_time, item.end_time),
+                                words=getattr(other, "words", None),
+                            )
+                        removed += 1
+                        duplicate = True
+                        matched.add(i)
+                        break
+
+                # Case 3: Partial head-tail phrase overlap across adjoining chunk boundary
+                if -1500 <= gap <= 2500 and i == previous - 1:
+                    new_prev, new_next, trimmed = _trim_boundary_overlap(other.text, item.text)
+                    if trimmed:
+                        out[i] = Utterance(
+                            text=new_prev,
+                            start_time=other.start_time,
+                            end_time=other.end_time,
+                            words=getattr(other, "words", None),
+                        )
+                        item = Utterance(
+                            text=new_next,
+                            start_time=item.start_time,
+                            end_time=item.end_time,
+                            words=getattr(item, "words", None),
+                        )
+                        break
             if not duplicate:
                 out.append(item)
     return sorted(out, key=lambda u: u.start_time), removed

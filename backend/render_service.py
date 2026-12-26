@@ -286,6 +286,9 @@ def _compute_adaptive_bitrate(src_kbps: int, vw: int, vh: int, quality_mode: str
     if quality_mode == "original_crf16":
         target_kbps = min(8500 if is_hd1080 else 5000, max(2800 if is_hd1080 else 1800, int(src_kbps * 1.25)))
         crf_val = "19"
+    elif quality_mode == "fast_long_film":
+        target_kbps = min(7500 if is_hd1080 else 4500, max(2500 if is_hd1080 else 1600, int(src_kbps * 1.15)))
+        crf_val = "18"
     else:
         target_kbps = min(6000 if is_hd1080 else 3800, max(2200 if is_hd1080 else 1400, int(src_kbps * 1.15)))
         crf_val = "21"
@@ -305,6 +308,7 @@ def build_video_encoder_args(
     crf_val: str = "19",
     gop: int = 60,
     cq_mode: bool = False,
+    cpu_preset: str = "veryfast",
 ) -> Tuple[List[str], str]:
     """Return (ffmpeg_video_codec_args, human_label) using the verified driver-compatible profile."""
     g = str(max(24, int(gop)))
@@ -326,12 +330,13 @@ def build_video_encoder_args(
             ]
         return args, label
 
+    eff_preset = cpu_preset if cpu_preset in ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium") else "veryfast"
     args = [
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", crf_val,
+        "-c:v", "libx264", "-preset", eff_preset, "-crf", crf_val,
         "-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{maxrate_kbps * 2}k",
         "-g", g, "-pix_fmt", "yuv420p",
     ]
-    return args, f"🎬 Đang kết xuất Video CPU (CRF {crf_val} veryfast)"
+    return args, f"🎬 Đang kết xuất Video CPU (CRF {crf_val} {eff_preset})"
 
 
 def _probe_video_fps(video_path: Path) -> str:
@@ -1571,18 +1576,19 @@ def _compute_chapter_hash(
 
 
 def _prune_chapter_cache(cache_dir: Path, keep_names: set) -> None:
-    """Evict oldest chapter cache files when cache exceeds _CHAPTER_CACHE_MAX_FILES."""
+    """Evict oldest chapter cache files when cache exceeds dynamic limit."""
     try:
         if not cache_dir.exists():
             return
         files = [p for p in cache_dir.iterdir() if p.is_file() and p.suffix == ".mp4"]
-        if len(files) <= _CHAPTER_CACHE_MAX_FILES:
+        eff_max = max(_CHAPTER_CACHE_MAX_FILES, len(keep_names) + 50)
+        if len(files) <= eff_max:
             return
         evictable = sorted(
             (p for p in files if p.name not in keep_names),
             key=lambda p: p.stat().st_mtime,
         )
-        excess = len(files) - _CHAPTER_CACHE_MAX_FILES
+        excess = len(files) - eff_max
         for p in evictable[:excess]:
             p.unlink(missing_ok=True)
     except OSError:
@@ -1862,11 +1868,21 @@ def _render_chapters_parallel(
         cached_count = sum(1 for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)
         pending = [j for j in jobs if not (j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)]
 
-        # Respect per-card/driver safe concurrency (older drivers / consumer GPUs may cap concurrent sessions)
+        # Respect per-card/driver safe concurrency; on CPU (libx264), run 2-3 parallel chapter
+        # workers with balanced -threads so serial filtergraphs (trim/avgblur/ass) saturate all cores.
         prof_max_w = int((_VERIFIED_PROFILES.get(encoder_name) or {}).get("max_workers", 2))
-        if encoder_name != "libx264" and len(pending) > 1 and not force_single_worker and prof_max_w > 1:
-            workers = min(_GLOBAL_RENDER_MAX_WORKERS, prof_max_w, len(pending))
-            per_worker_threads = max(2, (os.cpu_count() or 4) // workers)
+        cpu_cnt = os.cpu_count() or 4
+        if len(pending) > 1 and not force_single_worker:
+            if encoder_name != "libx264" and prof_max_w > 1:
+                workers = min(_GLOBAL_RENDER_MAX_WORKERS, prof_max_w, len(pending))
+                per_worker_threads = max(2, cpu_cnt // workers)
+            elif encoder_name == "libx264" and cpu_cnt >= 4:
+                cpu_max_w = 3 if cpu_cnt >= 8 else 2
+                workers = min(cpu_max_w, len(pending))
+                per_worker_threads = max(1, cpu_cnt // workers)
+            else:
+                workers = 1
+                per_worker_threads = 0
         else:
             workers = 1
             per_worker_threads = 0
@@ -2163,126 +2179,180 @@ def _export_project_video_impl(
                 valid_tts_cues.append(c)
 
     mixed_audio_path = temp_dir / "mixed_audio.m4a"
+    audio_cache_dir = project_dir / "_render_cache" / "audio"
+    audio_cache_dir.mkdir(parents=True, exist_ok=True)
+    bgm_rel = project.get("bgm_file")
+    try:
+        vid_stat = video_path.stat()
+        audio_sig = {
+            "v": 1,
+            "video": [video_path.name, vid_stat.st_size, vid_stat.st_mtime_ns],
+            "clip": [round(clip_start_s, 3), round(clip_end_s, 3), round(total_dur_sec, 3)],
+            "vols": [
+                round(orig_vol, 3),
+                round(tts_master_vol, 3),
+                round(bgm_vol, 3),
+                bool(play_tts),
+                bool(use_pacing_slowdown),
+                bool(vocal_reduction),
+                bool(auto_ducking),
+                round(ducking_ratio, 3),
+            ],
+            "bgm": str(bgm_rel or ""),
+            "pacing": len(pacing_segments),
+            "tts": [
+                (
+                    c.get("tts_file"),
+                    int(c.get("start_ms", 0)),
+                    int(c.get("end_ms", 0)),
+                    round(float(c.get("tts_speed", 1.0)), 3),
+                    round(float(c.get("volume", 1.0)), 3),
+                )
+                for c in valid_tts_cues
+            ],
+        }
+        audio_cache_key = hashlib.sha256(
+            json.dumps(audio_sig, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()[:24]
+    except Exception:
+        audio_cache_key = ""
+    audio_cache_file = audio_cache_dir / f"mixed_{audio_cache_key}.m4a" if audio_cache_key else None
+    has_mixed_audio = False
 
-    # Assemble timeline narration track directly as lossless 24kHz PCM (eliminates double AAC encode!)
-    narration_track_path = None
-    if valid_tts_cues:
-        narration_track_path = _build_timeline_narration_track(
-            project_dir=project_dir,
-            cues=valid_tts_cues,
-            total_dur_sec=total_dur_sec,
-            offset_ms=eff_offset_ms,
-            temp_dir=temp_dir,
-            return_pcm=True,
-        )
-
-    bed = video_path
-    source_has_audio = _video_has_audio_stream(bed)
-    paced_orig_pcm = None
-    audio_inputs = []
-    use_silent_bed = (not source_has_audio) or (use_pacing_slowdown and orig_vol <= 0.01)
-    if not use_silent_bed:
-        if use_pacing_slowdown and orig_vol > 0.01 and len(pacing_segments) > 25:
-            paced_orig_pcm = _build_paced_orig_audio_pcm(
-                bed,
-                pacing_segments,
-                total_dur_sec,
-                temp_dir,
-                clip_start_s=clip_start_s,
-                clip_end_s=clip_end_s,
-            )
-        if paced_orig_pcm and paced_orig_pcm.exists():
-            audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(paced_orig_pcm)])
-        else:
-            if clip_start_s > 0:
-                audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
-            if not use_pacing_slowdown:
-                audio_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
-            audio_inputs.extend(["-i", str(bed)])
+    if audio_cache_file and audio_cache_file.is_file() and audio_cache_file.stat().st_size > 1024:
+        shutil.copy2(audio_cache_file, mixed_audio_path)
+        has_mixed_audio = True
+        if progress_callback:
+            progress_callback(18, 100, "⚡ Tái sử dụng Master Audio (mixed_audio.m4a) từ cache...")
     else:
-        # Silent or muted-with-pacing base bed matching exact total_dur_sec so amix never truncates TTS/BGM
-        audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
-        orig_vol = 0.0
-
-    filter_parts = []
-    orig_chain = "[0:a]"
-    if use_pacing_slowdown and not use_silent_bed and orig_vol > 0.01 and not paced_orig_pcm:
-        filter_parts.append(_build_pacing_audio_filter(pacing_segments, "[0:a]", "[a_orig_paced]", base_orig_ms=offset_ms))
-        orig_chain = "[a_orig_paced]"
-    orig_filters = [f"volume={orig_vol:.3f}"]
-    if vocal_reduction and orig_vol > 0.01:
-        orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
-    orig_filters.append(f"apad=whole_dur={total_dur_sec:.3f}")
-    filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig_raw]")
-
-    has_tts = bool(narration_track_path and narration_track_path.exists())
-    if has_tts:
-        tts_idx = audio_inputs.count("-i")
-        if narration_track_path.suffix.lower() == ".pcm":
-            audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(narration_track_path)])
-        else:
-            audio_inputs.extend(["-i", str(narration_track_path)])
-        if auto_ducking and orig_vol > 0.01 and ducking_ratio > 0.01:
-            sc_ratio = max(1.0, min(20.0, 1.0 + ducking_ratio * 24.0))
-            filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f},asplit=2[a_tts_sc][a_tts]")
-            filter_parts.append(
-                f"[a_orig_raw][a_tts_sc]sidechaincompress=threshold=0.015:ratio={sc_ratio:.1f}:attack=40:release=250:makeup=1[a_orig]"
+        # Assemble timeline narration track directly as lossless 24kHz PCM (eliminates double AAC encode!)
+        narration_track_path = None
+        if valid_tts_cues:
+            narration_track_path = _build_timeline_narration_track(
+                project_dir=project_dir,
+                cues=valid_tts_cues,
+                total_dur_sec=total_dur_sec,
+                offset_ms=eff_offset_ms,
+                temp_dir=temp_dir,
+                return_pcm=True,
             )
+
+        bed = video_path
+        source_has_audio = _video_has_audio_stream(bed)
+        paced_orig_pcm = None
+        audio_inputs = []
+        use_silent_bed = (not source_has_audio) or (use_pacing_slowdown and orig_vol <= 0.01)
+        if not use_silent_bed:
+            if use_pacing_slowdown and orig_vol > 0.01 and len(pacing_segments) > 25:
+                paced_orig_pcm = _build_paced_orig_audio_pcm(
+                    bed,
+                    pacing_segments,
+                    total_dur_sec,
+                    temp_dir,
+                    clip_start_s=clip_start_s,
+                    clip_end_s=clip_end_s,
+                )
+            if paced_orig_pcm and paced_orig_pcm.exists():
+                audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(paced_orig_pcm)])
+            else:
+                if clip_start_s > 0:
+                    audio_inputs.extend(["-ss", f"{clip_start_s:.2f}"])
+                if not use_pacing_slowdown:
+                    audio_inputs.extend(["-t", f"{total_dur_sec:.3f}"])
+                audio_inputs.extend(["-i", str(bed)])
+        else:
+            # Silent or muted-with-pacing base bed matching exact total_dur_sec so amix never truncates TTS/BGM
+            audio_inputs.extend(["-f", "lavfi", "-t", f"{total_dur_sec:.3f}", "-i", "anullsrc=r=24000:cl=mono"])
+            orig_vol = 0.0
+
+        filter_parts = []
+        orig_chain = "[0:a]"
+        if use_pacing_slowdown and not use_silent_bed and orig_vol > 0.01 and not paced_orig_pcm:
+            filter_parts.append(_build_pacing_audio_filter(pacing_segments, "[0:a]", "[a_orig_paced]", base_orig_ms=offset_ms))
+            orig_chain = "[a_orig_paced]"
+        orig_filters = [f"volume={orig_vol:.3f}"]
+        if vocal_reduction and orig_vol > 0.01:
+            orig_filters.append("equalizer=f=1000:width_type=h:width=1800:g=-9")
+        orig_filters.append(f"apad=whole_dur={total_dur_sec:.3f}")
+        filter_parts.append(f"{orig_chain}{','.join(orig_filters)}[a_orig_raw]")
+
+        has_tts = bool(narration_track_path and narration_track_path.exists())
+        if has_tts:
+            tts_idx = audio_inputs.count("-i")
+            if narration_track_path.suffix.lower() == ".pcm":
+                audio_inputs.extend(["-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(narration_track_path)])
+            else:
+                audio_inputs.extend(["-i", str(narration_track_path)])
+            if auto_ducking and orig_vol > 0.01 and ducking_ratio > 0.01:
+                sc_ratio = max(1.0, min(20.0, 1.0 + ducking_ratio * 24.0))
+                filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f},asplit=2[a_tts_sc][a_tts]")
+                filter_parts.append(
+                    f"[a_orig_raw][a_tts_sc]sidechaincompress=threshold=0.015:ratio={sc_ratio:.1f}:attack=40:release=250:makeup=1[a_orig]"
+                )
+            else:
+                filter_parts.append("[a_orig_raw]acopy[a_orig]")
+                filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f}[a_tts]")
+            mix_labels = ["[a_orig]", "[a_tts]"]
         else:
             filter_parts.append("[a_orig_raw]acopy[a_orig]")
-            filter_parts.append(f"[{tts_idx}:a]volume={tts_master_vol:.3f}[a_tts]")
-        mix_labels = ["[a_orig]", "[a_tts]"]
-    else:
-        filter_parts.append("[a_orig_raw]acopy[a_orig]")
-        mix_labels = ["[a_orig]"]
+            mix_labels = ["[a_orig]"]
 
-    bgm_rel = project.get("bgm_file")
-    has_bgm = bool(bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01)
-    if has_bgm:
-        bgm_idx = audio_inputs.count("-i")
-        audio_inputs.extend(["-stream_loop", "-1", "-i", str(project_dir / bgm_rel)])
-        lbl = "[a_bgm]"
-        filter_parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.3f},atrim=0:{total_dur_sec:.2f}{lbl}")
-        mix_labels.append(lbl)
+        has_bgm = bool(bgm_rel and (project_dir / bgm_rel).exists() and bgm_vol > 0.01)
+        if has_bgm:
+            bgm_idx = audio_inputs.count("-i")
+            audio_inputs.extend(["-stream_loop", "-1", "-i", str(project_dir / bgm_rel)])
+            lbl = "[a_bgm]"
+            filter_parts.append(f"[{bgm_idx}:a]volume={bgm_vol:.3f},atrim=0:{total_dur_sec:.2f}{lbl}")
+            mix_labels.append(lbl)
 
-    if len(mix_labels) > 1:
-        filter_parts.append(
-            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50[a_out]"
-        )
-    else:
-        filter_parts.append("[a_orig]alimiter=limit=0.97:attack=5:release=50[a_out]")
+        if len(mix_labels) > 1:
+            filter_parts.append(
+                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50[a_out]"
+            )
+        else:
+            filter_parts.append("[a_orig]alimiter=limit=0.97:attack=5:release=50[a_out]")
 
-    audio_filter_str = ";".join(filter_parts)
-    audio_cmd = [FFMPEG_EXE, "-y", *audio_inputs]
-    if len(audio_filter_str) >= 6000:
-        audio_filter_script = temp_dir / "audio_filter.txt"
-        audio_filter_script.write_text(audio_filter_str, encoding="utf-8")
-        audio_cmd.extend(["-/filter_complex", str(audio_filter_script)])
-    else:
-        audio_cmd.extend(["-filter_complex", audio_filter_str])
-    audio_cmd.extend([
-        "-map",
-        "[a_out]",
-        "-t",
-        f"{total_dur_sec:.3f}",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        str(mixed_audio_path),
-    ])
-    audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(900, int(total_dur_sec * 0.25)))
-    if narration_track_path and narration_track_path.suffix.lower() == ".pcm":
-        narration_track_path.unlink(missing_ok=True)
-    if paced_orig_pcm and paced_orig_pcm.exists():
-        paced_orig_pcm.unlink(missing_ok=True)
-    has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
-    if not has_mixed_audio and (has_tts or has_bgm or bed!=video_path):
-        raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
+        audio_filter_str = ";".join(filter_parts)
+        audio_cmd = [FFMPEG_EXE, "-y", *audio_inputs]
+        if len(audio_filter_str) >= 6000:
+            audio_filter_script = temp_dir / "audio_filter.txt"
+            audio_filter_script.write_text(audio_filter_str, encoding="utf-8")
+            audio_cmd.extend(["-/filter_complex", str(audio_filter_script)])
+        else:
+            audio_cmd.extend(["-filter_complex", audio_filter_str])
+        audio_cmd.extend([
+            "-map",
+            "[a_out]",
+            "-t",
+            f"{total_dur_sec:.3f}",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            str(mixed_audio_path),
+        ])
+        audio_proc = cancellation.run(audio_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=max(900, int(total_dur_sec * 0.25)))
+        if narration_track_path and narration_track_path.suffix.lower() == ".pcm":
+            narration_track_path.unlink(missing_ok=True)
+        if paced_orig_pcm and paced_orig_pcm.exists():
+            paced_orig_pcm.unlink(missing_ok=True)
+        has_mixed_audio = audio_proc.returncode == 0 and mixed_audio_path.exists()
+        if not has_mixed_audio and (has_tts or has_bgm or bed != video_path):
+            raise RuntimeError(f"Lỗi trộn âm thanh FFmpeg (TTS/BGM): {(audio_proc.stderr or '')[-500:]}")
+        if has_mixed_audio and audio_cache_file:
+            try:
+                tmp_ac = audio_cache_dir / f"{audio_cache_file.stem}_{os.getpid()}.tmp"
+                shutil.copy2(mixed_audio_path, tmp_ac)
+                os.replace(tmp_ac, audio_cache_file)
+                cached_audios = sorted(audio_cache_dir.glob("mixed_*.m4a"), key=lambda p: p.stat().st_mtime)
+                for old_a in cached_audios[:-3]:
+                    old_a.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     # -------------------------------------------------------------------------
     # FAST SOFTSUB / ORIGINAL STREAM-COPY MODE (500x speed, 100% original video stream!)

@@ -6,6 +6,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from typing import Any, Dict, Optional
 from backend.config import FFMPEG_EXE
 
 
@@ -162,57 +163,156 @@ def compute_episode_markers(paths, cancelled=None):
     return markers
 
 
+def _probe_stream_profile(probe: str) -> Optional[Dict[str, Any]]:
+    """Extract normalized video/audio stream profile from FFmpeg probe stderr."""
+    v_line = next((line for line in probe.splitlines() if 'Video:' in line), '')
+    a_line = next((line for line in probe.splitlines() if 'Audio:' in line), '')
+    if not v_line or not a_line:
+        return None
+    v_codec_m = re.search(r'Video:\s*([a-zA-Z0-9_]+)', v_line)
+    dims_m = re.search(r'\b(\d{2,5})x(\d{2,5})\b', v_line)
+    a_codec_m = re.search(r'Audio:\s*([a-zA-Z0-9_]+)', a_line)
+    sr_m = re.search(r'\b(\d{4,6})\s*Hz\b', a_line)
+    if not (v_codec_m and dims_m and a_codec_m and sr_m):
+        return None
+    fps_val = float(_probe_fps(probe))
+    ch = 1 if re.search(r'\bmono\b', a_line, re.I) else 2
+    return {
+        "v_codec": v_codec_m.group(1).lower(),
+        "width": int(dims_m.group(1)),
+        "height": int(dims_m.group(2)),
+        "fps": fps_val,
+        "a_codec": a_codec_m.group(1).lower(),
+        "sample_rate": int(sr_m.group(1)),
+        "channels": ch,
+        "has_rotation": 'displaymatrix' in probe.lower(),
+    }
+
+
+def _profiles_stream_compatible(a: Dict[str, Any], b: Dict[str, Any], fps_tol: float = 1.0) -> bool:
+    """Return True if two clips can be stream-copy concatenated (allowing |Δfps| <= fps_tol)."""
+    if a["has_rotation"] or b["has_rotation"]:
+        return False
+    return (
+        a["v_codec"] == b["v_codec"]
+        and a["width"] == b["width"]
+        and a["height"] == b["height"]
+        and a["a_codec"] == b["a_codec"]
+        and a["sample_rate"] == b["sample_rate"]
+        and a["channels"] == b["channels"]
+        and abs(a["fps"] - b["fps"]) <= fps_tol
+    )
+
+
+def _concat_via_mpegts(paths, folder, cancelled, progress):
+    """Lossless H.264+AAC stream-copy concat via MPEG-TS (handles slight VFR/CFR & timebase diffs)."""
+    ts_files = []
+    for idx, p in enumerate(paths):
+        progress(f'Đang nối nhanh (stream-copy) tập {idx + 1}/{len(paths)}…')
+        ts_path = folder / f'part_{idx:04d}.ts'
+        _run(
+            [
+                '-i', str(p),
+                '-map', '0:v:0', '-map', '0:a:0',
+                '-c', 'copy',
+                '-bsf:v', 'h264_mp4toannexb',
+                '-f', 'mpegts',
+                str(ts_path),
+            ],
+            cancelled,
+        )
+        ts_files.append(ts_path)
+    out_mp4 = folder / 'ts_merged.mp4'
+    concat_spec = 'concat:' + '|'.join(str(p) for p in ts_files)
+    progress('Đang đóng gói MP4 (+faststart)…')
+    _run(
+        [
+            '-i', concat_spec,
+            '-c', 'copy',
+            '-bsf:a', 'aac_adtstoasc',
+            '-movflags', '+faststart',
+            str(out_mp4),
+        ],
+        cancelled,
+    )
+    for ts_path in ts_files:
+        ts_path.unlink(missing_ok=True)
+    if not out_mp4.is_file() or out_mp4.stat().st_size == 0:
+        return None
+    return out_mp4
+
+
 def try_stream_copy(paths, probes, folder, cancelled, progress):
     """Use bundled FFmpeg even on standalone Windows installations without ffprobe."""
+    profiles = [_probe_stream_profile(pr) for pr in probes]
+    if any(p is None for p in profiles):
+        return None
+    ref_prof = profiles[0]
+    if ref_prof["v_codec"] not in ("h264", "hevc") or ref_prof["a_codec"] != "aac":
+        return None
+    if not all(_profiles_stream_compatible(ref_prof, p, fps_tol=1.0) for p in profiles[1:]):
+        return None
+
+    # First check if strict MP4 concat demuxer is possible (fastest, zero intermediate TS)
+    exact_match = True
     reference = None
     durations = []
     for path, probe in zip(paths, probes):
         streams = [line.split(': ', 1)[-1] for line in probe.splitlines() if 'Stream #0:' in line]
-        is_supported_v = len(streams) == 2 and (
-            streams[0].startswith('Video: h264') or streams[0].startswith('Video: hevc')
-        )
-        if not is_supported_v or not streams[1].startswith('Audio: aac') or 'displaymatrix' in probe:
-            return None
-        if path.suffix.lower() != '.mp4' or abs(_probe_start_seconds(probe)) > 0.12:
-            return None
-        # Hash codec initialization data as well as comparing geometry, fps and stream time bases.
+        if len(streams) != 2 or path.suffix.lower() != '.mp4' or abs(_probe_start_seconds(probe)) > 0.12:
+            exact_match = False
+            break
         header = folder / 'header.txt'
         _run(['-i', str(path), '-map', '0', '-c', 'copy', '-frames:v', '0', '-frames:a', '0',
               '-f', 'framehash', str(header)], cancelled)
         signature = (header.read_bytes(), tuple(re.sub(r', [\d.]+ kb/s', '', s) for s in streams))
         if reference is not None and signature != reference:
-            return None
+            exact_match = False
+            break
         reference = signature
-        lengths = presentation_lengths(path)
+        try:
+            lengths = presentation_lengths(path)
+        except ValueError:
+            exact_match = False
+            break
         if any(abs(n - duration_seconds(probe)) > .25 for n in lengths):
-            return None
+            exact_match = False
+            break
         durations.append(max(lengths))
-    progress('Đang nối nhanh các tập tương thích…')
-    listing = folder / 'sources.txt'
-    # Paths in the generated list are restricted to local input; quote FFmpeg syntax.
-    def quote(path):
-        value = path.as_posix()
-        if '\n' in value or '\r' in value:
-            raise ValueError('Đường dẫn nhiều dòng')
-        return "'" + value.replace("'", "'\\''") + "'"
-    listing.write_text(''.join('file ' + quote(p) + '\n' for p in paths), encoding='utf-8')
-    output = folder / 'copy.mp4'
-    log = _run(['-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file', '-i', str(listing),
-                '-c', 'copy', '-movflags', '+faststart', str(output)], cancelled)
-    for previous, current in re.findall(r'previous: ([-\d]+), current: ([-\d]+)', log):
-        if int(previous) - int(current) > 1024:
-            return None
-    if 'corrupt' in log.lower() or 'out of order' in log.lower():
-        return None
-    # Scan each stream without decoding. Reject a truncated track even if the container duration looks right.
-    for stream in ('0:v:0', '0:a:0'):
-        report = folder / 'progress.txt'
-        _run(['-i', str(output), '-map', stream, '-c', 'copy', '-progress', str(report),
-              '-f', 'null', '-'], cancelled)
-        times = re.findall(r'^out_time_us=(\d+)$', report.read_text(), re.M)
-        if not times or abs(int(times[-1]) / 1e6 - sum(durations)) > .25 + .005 * len(paths):
-            return None
-    return output
+
+    if exact_match:
+        progress('Đang nối nhanh các tập tương thích…')
+        listing = folder / 'sources.txt'
+        def quote(path):
+            value = path.as_posix()
+            if '\n' in value or '\r' in value:
+                raise ValueError('Đường dẫn nhiều dòng')
+            return "'" + value.replace("'", "'\\''") + "'"
+        listing.write_text(''.join('file ' + quote(p) + '\n' for p in paths), encoding='utf-8')
+        output = folder / 'copy.mp4'
+        log = _run(['-f', 'concat', '-safe', '0', '-protocol_whitelist', 'file', '-i', str(listing),
+                    '-c', 'copy', '-movflags', '+faststart', str(output)], cancelled)
+        ok = True
+        for previous, current in re.findall(r'previous: ([-\d]+), current: ([-\d]+)', log):
+            if int(previous) - int(current) > 1024:
+                ok = False
+                break
+        if ok and 'corrupt' not in log.lower() and 'out of order' not in log.lower():
+            for stream in ('0:v:0', '0:a:0'):
+                report = folder / 'progress.txt'
+                _run(['-i', str(output), '-map', stream, '-c', 'copy', '-progress', str(report),
+                      '-f', 'null', '-'], cancelled)
+                times = re.findall(r'^out_time_us=(\d+)$', report.read_text(), re.M)
+                if not times or abs(int(times[-1]) / 1e6 - sum(durations)) > .25 + .005 * len(paths):
+                    ok = False
+                    break
+            if ok:
+                return output
+
+    # Fallback: same resolution/sample_rate/codec with |Δfps| <= 1.0 -> lossless MPEG-TS concat
+    if ref_prof["v_codec"] == "h264":
+        return _concat_via_mpegts(paths, folder, cancelled, progress)
+    return None
 
 
 def merge_videos(paths, output, cancelled, progress):
@@ -255,6 +355,59 @@ def merge_videos(paths, output, cancelled, progress):
         target_fps = _probe_fps(probes[0])
         hw_encoder = _best_hw_encoder()
         gop = max(24, int(round(float(target_fps) * 2)))
+
+        # Selective re-encode: if the reference clip is H.264+AAC and at least one clip matches it,
+        # only re-encode mismatched clips (e.g., a single 720p outro clip) and stream-copy the rest via MPEG-TS.
+        profiles = [_probe_stream_profile(pr) for pr in probes]
+        ref_prof = profiles[0]
+        if (
+            ref_prof is not None
+            and ref_prof["v_codec"] == "h264"
+            and ref_prof["a_codec"] == "aac"
+            and not ref_prof["has_rotation"]
+        ):
+            mismatched = [
+                i for i, pr in enumerate(profiles)
+                if pr is None or not _profiles_stream_compatible(ref_prof, pr, fps_tol=1.0)
+            ]
+            if 0 < len(mismatched) < len(paths):
+                try:
+                    prepared_paths = list(paths)
+                    target_sr = str(ref_prof["sample_rate"])
+                    target_ch = str(ref_prof["channels"])
+                    for idx in mismatched:
+                        source = paths[idx]
+                        probe = probes[idx]
+                        progress(f'Đang chuẩn hóa chọn lọc tập lệch thông số {idx + 1}/{len(paths)}…')
+                        norm_path = folder / f'norm_{idx:04d}.mp4'
+                        audio = 'Audio:' in probe
+                        length = duration_seconds(probe)
+                        if length <= 0:
+                            raise ValueError('Video có thời lượng không hợp lệ.')
+                        args = ['-i', str(source)]
+                        if not audio:
+                            args += ['-f', 'lavfi', '-i', f'anullsrc=r={target_sr}:cl=stereo']
+                        args += [
+                            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+                            '-g', str(gop), '-pix_fmt', 'yuv420p', '-threads', '0',
+                            '-map', '0:v:0', '-map', '0:a:0' if audio else '1:a:0',
+                            '-vf', f'scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1',
+                            '-r', target_fps,
+                            '-c:a', 'aac', '-ar', target_sr, '-ac', target_ch, '-b:a', '192k',
+                            '-af', 'apad', '-t', str(length),
+                            str(norm_path),
+                        ]
+                        _run(args, cancelled)
+                        prepared_paths[idx] = norm_path
+                    ts_merged = _concat_via_mpegts(prepared_paths, folder, cancelled, progress)
+                    if ts_merged:
+                        if cancelled():
+                            raise InterruptedError('Đã dừng gộp video.')
+                        os.replace(ts_merged, output)
+                        return
+                except (RuntimeError, ValueError):
+                    pass
+
         def _encode_all(use_hw_encoder):
             encoded_names = []
             for index, (source, probe) in enumerate(zip(paths, probes)):

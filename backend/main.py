@@ -196,6 +196,52 @@ _PROJECT_LOCKS: Dict[str, threading.RLock] = {}
 _PROJECT_SAVE_LOCK = threading.RLock()
 
 
+from contextlib import contextmanager
+try:
+    import fcntl as _fcntl
+except ImportError:  # Windows
+    _fcntl = None
+
+_PROJECT_FILE_LOCK_DEPTH = threading.local()
+
+
+@contextmanager
+def _project_file_lock(project_id: str):
+    """Cross-process exclusive advisory file lock per project_id (re-entrant per thread)."""
+    depths = getattr(_PROJECT_FILE_LOCK_DEPTH, "counts", None)
+    if depths is None:
+        depths = {}
+        _PROJECT_FILE_LOCK_DEPTH.counts = depths
+    cur = depths.get(project_id, 0)
+    if cur > 0 or _fcntl is None:
+        depths[project_id] = cur + 1
+        try:
+            yield
+        finally:
+            depths[project_id] = depths.get(project_id, 1) - 1
+            if depths[project_id] <= 0:
+                depths.pop(project_id, None)
+        return
+
+    proj_dir = PROJECTS_DIR / project_id
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = proj_dir / ".project.lock"
+    fh = open(lock_path, "a+")
+    try:
+        _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+        depths[project_id] = 1
+        try:
+            yield
+        finally:
+            depths.pop(project_id, None)
+            try:
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        fh.close()
+
+
 def _get_project_lock(project_id: str) -> threading.RLock:
     # All tabs use the same canonical project directory.
     with _PROJECT_LOCKS_GUARD:
@@ -222,7 +268,7 @@ def _invalidate_pacing_plan(proj: Dict[str, Any]) -> None:
 
 
 def load_project(project_id: str) -> Dict[str, Any]:
-    with _get_project_lock(project_id):
+    with _get_project_lock(project_id), _project_file_lock(project_id):
         proj_file = PROJECTS_DIR / project_id / "project.json"
         if not proj_file.exists():
             if project_id == "demo-cdrama-01":
@@ -239,7 +285,7 @@ def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
     payload = json.dumps(data, ensure_ascii=False, indent=2)
     target = proj_dir / "project.json"
     tmp_target = proj_dir / f"project.json.{uuid.uuid4().hex}.tmp"
-    with _get_project_lock(project_id):
+    with _get_project_lock(project_id), _project_file_lock(project_id):
         try:
             tmp_target.write_text(payload, encoding="utf-8")
             for attempt in range(4):
@@ -256,8 +302,8 @@ def save_project(project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def mutate_project(project_id: str, mutator: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
-    """Read-modify-write project.json atomically under per-project lock."""
-    with _get_project_lock(project_id):
+    """Read-modify-write project.json atomically under per-project thread + file lock."""
+    with _get_project_lock(project_id), _project_file_lock(project_id):
         proj = load_project(project_id)
         mutator(proj)
         return save_project(project_id, proj)
@@ -370,10 +416,11 @@ class RenderPayload(BaseModel):
     start_sec: Optional[float] = None
     end_sec: Optional[float] = None
     fast_softsub: bool = False
-    quality_mode: str = "original_crf16"  # "original_crf16" or "original_stream_copy"
+    quality_mode: str = "original_crf16"  # "original_crf16", "fast_long_film", or "original_stream_copy"
     custom_output_path: Optional[str] = None
     use_gpu: bool = True
     sample: bool = False
+    allow_partial_tts: bool = False
 
 
 # Exported videos live OUTSIDE working copies (temp), each in its own
@@ -2270,6 +2317,7 @@ def extract_characters_endpoint(project_id: str, payload: ExtractCharsPayload) -
             model=payload.model or proj.get("gemini_model", "gemini-3-flash-preview"),
             genre=payload.genre or proj.get("genre", "tien_hiep"),
             existing_glossary=proj.get("glossary") or [],
+            series_key=proj.get("name", ""),
         )
         def _apply_chars(fresh: Dict[str, Any]) -> None:
             fresh["glossary"] = res["glossary"]
@@ -3532,9 +3580,15 @@ def _export_preflight(project_id, proj, payload):
     if payload.sample:
         start = 0.0 if start is None else start
         end = start + 45
-    result = inspect_export(proj, PROJECTS_DIR / project_id, start=start, end=end,
-                            fast=payload.fast_softsub or payload.quality_mode == "original_stream_copy",
-                            custom_path=None if payload.sample else payload.custom_output_path)
+    result = inspect_export(
+        proj,
+        PROJECTS_DIR / project_id,
+        start=start,
+        end=end,
+        fast=payload.fast_softsub or payload.quality_mode == "original_stream_copy",
+        custom_path=None if payload.sample else payload.custom_output_path,
+        require_full_tts=not (payload.allow_partial_tts or payload.sample),
+    )
     return start, end, result
 
 

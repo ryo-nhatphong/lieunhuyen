@@ -114,21 +114,34 @@ def suggest_hardsub_roi(
     if det.get("detected") and det.get("hardsub_box"):
         hb = det["hardsub_box"]
         by = float(hb.get("y_pct", 80.0))
-        bh = float(hb.get("h_pct", 10.0))
-        # Pad generously upward & downward to accommodate episode-to-episode vertical shifts
-        roi_y0 = max(45.0 if is_portrait else 55.0, round(by - 12.0, 1))
-        roi_y1 = min(99.5, round(max(by + bh + 6.0, 99.0 if not is_portrait else 96.5), 1))
+        bh = float(hb.get("h_pct", 8.0))
+        conf = float(det.get("confidence", 0.0))
+        # Baseline Band Lock: keep vertical scan band tight (~9%–14% height) around the
+        # subtitle baseline so upper status panels, chat boxes, and watermarks are excluded.
+        if conf >= 0.45:
+            pad_up = 2.2
+            pad_down = 2.5
+            raw_y0 = max(55.0 if is_portrait else 65.0, by - pad_up)
+            raw_y1 = min(99.5, by + bh + pad_down)
+            band_h = max(9.0, min(14.0, raw_y1 - raw_y0))
+            center_y = by + bh / 2.0
+            roi_y0 = max(55.0 if is_portrait else 65.0, round(center_y - band_h / 2.0, 1))
+            roi_y1 = min(99.5, round(roi_y0 + band_h, 1))
+            roi_y0 = max(55.0 if is_portrait else 65.0, round(roi_y1 - band_h, 1))
+        else:
+            roi_y0 = max(50.0 if is_portrait else 62.0, round(by - 5.0, 1))
+            roi_y1 = min(99.5, round(by + bh + 4.0, 1))
         roi = {
             "x_pct": 4.0,
             "y_pct": roi_y0,
             "w_pct": 92.0,
-            "h_pct": round(max(14.0, roi_y1 - roi_y0), 1),
+            "h_pct": round(max(9.0, roi_y1 - roi_y0), 1),
         }
     else:
         roi = (
-            {"x_pct": 4.0, "y_pct": 56.0, "w_pct": 92.0, "h_pct": 40.0}
+            {"x_pct": 4.0, "y_pct": 72.0, "w_pct": 92.0, "h_pct": 18.0}
             if is_portrait
-            else {"x_pct": 4.0, "y_pct": 66.0, "w_pct": 92.0, "h_pct": 33.0}
+            else {"x_pct": 4.0, "y_pct": 78.0, "w_pct": 92.0, "h_pct": 16.0}
         )
 
     return {
@@ -862,12 +875,74 @@ def filter_static_watermarks(
     return kept, len(drop_indices)
 
 
+_OCR_UI_STATUS_RE = re.compile(
+    r"(?:[【「『\[][^】」』\]]{0,32}(?:精神|魅力|力量|敏捷|灵性值|生命值|属性值|超凡技能|使用次数)[^】」』\]]{0,24}[】」』\]J丁]?|"
+    r"(?:精神|魅力|力量|敏捷|灵性值|生命值|属性值|超凡技能|使用次数)\s*[:：]\s*[0-9A-Za-z\+\-\.]{1,10}[】」』\]J丁]?)"
+)
+_OCR_WATERMARK_TOKEN_RE = re.compile(
+    r"(?:^|\s)(?:Sta[l1]?R/?|Stag|Stu|taR|Sto|HP|UW|LDI|L\d{1,2}|QWERTY[A-Z]*|ASDFGH[A-Z]*|ZXCVBN[A-Z]*|符\d{2,4}|\d{2,3})(?=\s|$)",
+    re.IGNORECASE,
+)
+_OCR_PURE_ASCII_NUM_RE = re.compile(r"^[A-Za-z0-9_\-\.\,\:\;\!\?\+\=\/\(\)\[\]\s]+$")
+_OCR_COMMON_TYPOS: Tuple[Tuple[str, str], ...] = (
+    ("户体", "尸体"),
+    ("允换", "兑换"),
+    ("韩诚", "韩城"),
+    ("王若子", "王若梓"),
+    ("极月水晶", "极越水晶"),
+)
+
+
+def clean_ocr_subtitle_text(text: str) -> str:
+    """
+    Strip UI/status-panel overlays, watermark tokens, pure-ASCII/numeric noise,
+    and fix common Chinese OCR near-glyph misreads while preserving dialogue.
+    If multi-line OCR captured UI text above the subtitle baseline, keeps the
+    cleanest dialogue baseline line(s).
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+
+    raw_lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    cleaned_lines: List[str] = []
+    for ln in raw_lines:
+        s = _OCR_UI_STATUS_RE.sub(" ", ln)
+        s = _OCR_WATERMARK_TOKEN_RE.sub(" ", s)
+        # Strip stray leading/trailing ASCII watermark fragments glued to CJK (e.g. "StaR幽暗生物...")
+        s = re.sub(r"^(?:Sta[l1]?R|Stag|Sto|taR|HP|UW|L\d+)\s*", "", s)
+        s = re.sub(r"\s*(?:Sta[l1]?R|Stag|Stu|LDI|L\d+)/?$", "", s)
+        for bad, good in _OCR_COMMON_TYPOS:
+            if bad in s:
+                s = s.replace(bad, good)
+        s = re.sub(r"\s+", " ", s).strip(" /|")
+        if not s:
+            continue
+        if _OCR_PURE_ASCII_NUM_RE.match(s) and not _CJK_CHAR_RE.search(s):
+            continue
+        cleaned_lines.append(s)
+
+    if not cleaned_lines:
+        return ""
+    # If multiple lines remain and the last line (baseline) is dialogue while upper line looks like stat/UI
+    if len(cleaned_lines) >= 2:
+        bottom = cleaned_lines[-1]
+        if len(_CJK_CHAR_RE.findall(bottom)) >= 3:
+            kept_lines = [
+                ln for ln in cleaned_lines[:-1]
+                if not re.search(r"(?:精神|魅力|力量|敏捷|灵性值|属性值|超凡技|使用次数)\s*[:：]", ln)
+            ]
+            kept_lines.append(bottom)
+            cleaned_lines = kept_lines
+    return "\n".join(cleaned_lines).strip()
+
+
 def merge_adjacent_similar_cues(
     cues: List[Dict[str, Any]],
-    sim_threshold: float = 0.90,
-    max_gap_ms: int = 800,
+    sim_threshold: float = 0.85,
+    max_gap_ms: int = 1800,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Merge consecutive cues when normalized text similarity >= 0.90 and gap <= max_gap_ms."""
+    """Merge consecutive cues when normalized text similarity >= sim_threshold and gap <= max_gap_ms."""
     if not cues:
         return [], 0
 
@@ -912,7 +987,7 @@ def merge_adjacent_similar_cues(
 
 
 def is_garbage_subtitle(text: str, duration_ms: int, min_dur_ms: int = 250) -> bool:
-    """Return True for garbage cues (<250ms, punctuation-only, or repeated single-character noise)."""
+    """Return True for garbage cues (<250ms, punctuation-only, pure short ASCII/digits, or repeated char noise)."""
     if duration_ms < min_dur_ms:
         return True
     cleaned = str(text or "").strip()
@@ -925,6 +1000,10 @@ def is_garbage_subtitle(text: str, duration_ms: int, min_dur_ms: int = 250) -> b
         return True
     if _REPEAT_CHAR_RE.match(norm):
         return True
+    # Pure digits or tiny ASCII watermark tokens (e.g. "01", "110", "HP", "StaR", "QWERTYUIOP")
+    if _OCR_PURE_ASCII_NUM_RE.match(cleaned) and not _CJK_CHAR_RE.search(cleaned):
+        if norm.isdigit() or len(norm) <= 4 or re.search(r"qwerty|asdfgh|zxcvbn|star|stal", norm):
+            return True
     return False
 
 
@@ -1406,7 +1485,15 @@ def extract_hardsub_cues(
         all_raw.extend(chunk_results[c_idx])
 
     no_wm, wm_removed = filter_static_watermarks(all_raw, total_dur_ms=total_dur_ms, max_persist_ratio=0.40)
-    merged, dup_merged = merge_adjacent_similar_cues(no_wm, sim_threshold=0.90, max_gap_ms=800)
+    cleaned_ocr: List[Dict[str, Any]] = []
+    for c in no_wm:
+        txt = clean_ocr_subtitle_text(c.get("source_text", ""))
+        if not txt:
+            continue
+        c_copy = dict(c)
+        c_copy["source_text"] = txt
+        cleaned_ocr.append(c_copy)
+    merged, dup_merged = merge_adjacent_similar_cues(cleaned_ocr, sim_threshold=0.85, max_gap_ms=1800)
     final_cues, pp_stats = postprocess_cues(merged)
     qa = build_qa_report(final_cues, total_dur_ms=total_dur_ms)
 

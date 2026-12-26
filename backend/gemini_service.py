@@ -136,6 +136,144 @@ Danh sách câu thoại gốc cần xử lý:
 {transcript_block}"""
 
 
+_SERIES_PART_STRIP_RE = re.compile(
+    r"(?:[\s\-_|:：\(\[\{]*(?:phần|phan|mùa|mua|tập|tap|part|season|ep|episode|p)\s*\d+(?:\s*[\-~–]\s*\d+)?[\)\]\} ]*)+$",
+    re.IGNORECASE,
+)
+_COMMON_ZH_SURNAMES = set(
+    "赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏水窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳酆鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯昝管卢莫经房裘缪干解应宗丁宣贲邓郁单杭洪包诸左石崔吉钮龚程嵇邢滑裴陆荣翁荀羊於惠甄曲家封芮羿储靳汲邴糜松井段富巫乌焦巴弓牧隗山谷车侯宓蓬全郗班仰秋仲伊宫宁仇栾暴甘钭厉戎祖武符刘景詹束龙叶幸司韶郜黎蓟薄印宿白怀蒲邰从鄂索咸籍赖卓蔺屠蒙池乔阴郁胥能苍双闻莘党翟谭贡劳逄姬申扶堵冉宰郦雍郤璩桑桂濮牛寿通边扈燕冀郏浦尚农温别庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终暨居衡步都耿满弘匡国文寇广禄阙东欧殳沃利蔚越夔隆师巩厍聂晁勾敖融冷辛阚那简饶空曾毋沙乜养鞠须丰巢关蒯相查后荆红游竺权逯盖益桓公"
+)
+
+
+def normalize_series_key(project_name: str) -> str:
+    """Derive a stable series slug (e.g. 'Toàn Cầu Sát Cơ - Phần 2 (Mùa 3-4)' -> 'toan-cau-sat-co')."""
+    import unicodedata
+    raw = str(project_name or "").strip()
+    if not raw:
+        return ""
+    base = _SERIES_PART_STRIP_RE.sub("", raw).strip(" -_|:")
+    if not base:
+        base = raw
+    norm = unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", norm).strip("-")
+    return slug[:80]
+
+
+def _series_glossary_path(series_key: str) -> Path:
+    from backend.config import DATA_DIR
+    folder = DATA_DIR / "series_glossaries"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{series_key}.json"
+
+
+def load_series_glossary(series_key: str) -> List[Dict[str, Any]]:
+    """Load shared glossary entries for a series (if present)."""
+    key = normalize_series_key(series_key)
+    if not key:
+        return []
+    path = _series_glossary_path(key)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [x for x in data if isinstance(x, dict) and x.get("zh_name") and x.get("vi_name")]
+    except Exception:
+        return []
+
+
+def save_series_glossary(series_key: str, entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Merge and persist shared glossary entries for a series atomically."""
+    key = normalize_series_key(series_key)
+    if not key:
+        return []
+    existing = {e["zh_name"]: dict(e) for e in load_series_glossary(key)}
+    for item in entries or []:
+        if not isinstance(item, dict):
+            continue
+        zh = str(item.get("zh_name") or "").strip()
+        vi = str(item.get("vi_name") or "").strip()
+        if zh and vi:
+            prev = existing.get(zh, {})
+            if prev.get("approved") and not item.get("approved"):
+                continue
+            existing[zh] = {**prev, **item, "zh_name": zh, "vi_name": vi}
+    merged = list(existing.values())
+    path = _series_glossary_path(key)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    return merged
+
+
+def normalize_name_variants_and_candidates(
+    cues: List[Dict[str, Any]],
+    glossary: Optional[List[Dict[str, Any]]] = None,
+    min_freq: int = 3,
+) -> Dict[str, Any]:
+    """
+    Scan the full script to:
+      1. Detect 1-character OCR/ASR variants of canonical glossary names (len 3-4, Hamming == 1)
+         where the canonical name appears >= min_freq and >= 3x more often than the variant.
+      2. Collect frequent (>= min_freq) new 3-char Chinese proper-name candidates not yet in glossary,
+         pre-annotated with QuickTranslator Hán-Việt so Gemini never falls back to Pinyin.
+    """
+    from collections import Counter
+    full_text = "\n".join(str(c.get("source_text") or "") for c in cues)
+    known = {
+        str(g.get("zh_name") or "").strip(): str(g.get("vi_name") or "").strip()
+        for g in (glossary or [])
+        if isinstance(g, dict) and g.get("zh_name")
+    }
+    variant_replacements: Dict[str, str] = {}
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", full_text)
+    ngram_counts: Counter = Counter()
+    for run in cjk_runs:
+        n = len(run)
+        for L in (2, 3, 4):
+            for i in range(0, n - L + 1):
+                ngram_counts[run[i : i + L]] += 1
+
+    for canon in list(known.keys()):
+        L = len(canon)
+        if L < 3 or L > 4:
+            continue
+        c_cnt = ngram_counts.get(canon, 0)
+        if c_cnt < min_freq:
+            continue
+        for cand, v_cnt in ngram_counts.items():
+            if len(cand) != L or cand == canon or cand in known:
+                continue
+            if v_cnt * 3 > c_cnt:
+                continue
+            diffs = sum(1 for a, b in zip(canon, cand) if a != b)
+            if diffs == 1 and (cand[1:] == canon[1:] or cand[:-1] == canon[:-1]):
+                variant_replacements[cand] = canon
+
+    new_candidates: List[Dict[str, Any]] = []
+    seen_new = set(known.keys()) | set(variant_replacements.keys())
+    for tok, cnt in ngram_counts.most_common(400):
+        if cnt < min_freq or len(tok) != 3 or tok in seen_new:
+            continue
+        if tok[0] in _COMMON_ZH_SURNAMES:
+            hv = qt_engine.to_han_viet(tok, title_case=True)
+            new_candidates.append({"zh_name": tok, "vi_hint": hv, "count": cnt})
+            seen_new.add(tok)
+            if len(new_candidates) >= 40:
+                break
+
+    return {
+        "variant_replacements": variant_replacements,
+        "new_candidates": new_candidates,
+    }
+
+
+def _sample_script_lines_evenly(script_lines: List[str], limit: int = 240) -> List[str]:
+    if len(script_lines) <= limit:
+        return script_lines
+    step = len(script_lines) / float(limit)
+    return [script_lines[min(len(script_lines) - 1, int(i * step))] for i in range(limit)]
+
+
 class GeminiService:
     """
     Lightweight, resource-efficient Translation Engine:
@@ -464,16 +602,43 @@ class GeminiService:
         model: str = "gemini-3.5-flash",
         genre: str = "tien_hiep",
         existing_glossary: Optional[List[Dict[str, Any]]] = None,
+        series_key: str = "",
     ) -> Dict[str, Any]:
-        existing_map: Dict[str, Dict[str, Any]] = {
-            item["zh_name"]: dict(item)
-            for item in (existing_glossary or [])
-            if item.get("zh_name")
-        }
+        existing_map: Dict[str, Dict[str, Any]] = {}
+        # 1. Inherit shared Series Glossary first (if series_key provided)
+        if series_key:
+            for item in load_series_glossary(series_key):
+                existing_map[item["zh_name"]] = dict(item)
+        # 2. Overlay project-level existing glossary
+        for item in (existing_glossary or []):
+            if item.get("zh_name"):
+                existing_map[item["zh_name"]] = dict(item)
+
         combined_text = "\n".join(c.get("source_text", "") for c in cues)
         for item in BUILTIN_HAN_VIET_GLOSSARY:
             if item["zh_name"] in combined_text and item["zh_name"] not in existing_map:
                 existing_map[item["zh_name"]] = dict(item)
+
+        # 3. Pre-scan full script for 1-char OCR/ASR variants and frequent (>=3) new name candidates
+        precheck = normalize_name_variants_and_candidates(cues, list(existing_map.values()), min_freq=3)
+        variant_map = precheck.get("variant_replacements") or {}
+        if variant_map:
+            for c in cues:
+                src = str(c.get("source_text") or "")
+                for bad, canon in variant_map.items():
+                    if bad in src:
+                        src = src.replace(bad, canon)
+                c["source_text"] = src
+
+        new_candidates = precheck.get("new_candidates") or []
+        cand_hint_block = ""
+        if new_candidates:
+            lines_hint = [f"- {x['zh_name']} (gợi ý Hán-Việt: {x['vi_hint']}, xuất hiện {x['count']} lần)" for x in new_candidates[:25]]
+            cand_hint_block = (
+                "\nDanh sách ứng viên tên mới xuất hiện ≥ 3 lần toàn phim (hãy kiểm tra và đưa vào characters nếu đúng là tên nhân vật/địa danh, dùng chuẩn Hán-Việt, tuyệt đối không để Pinyin):\n"
+                + "\n".join(lines_hint)
+                + "\n"
+            )
 
         clean_keys = [k.strip() for k in api_keys if k and k.strip()]
         script_lines = [
@@ -481,11 +646,12 @@ class GeminiService:
             for c in cues
             if (c.get("source_text") or "").strip()
         ]
-        if clean_keys and script_lines:
-            prompt = f"""Bạn là chuyên gia biên dịch phim Cổ trang / Tiên hiệp / Kiếm hiệp Trung Quốc.
-Hãy đọc transcript bên dưới và trích xuất danh sách nhân vật, danh xưng, địa danh, tông môn xuất hiện kèm âm Hán-Việt chuẩn xác (tuyệt đối không để Pinyin).
+        sampled_lines = _sample_script_lines_evenly(script_lines, limit=240)
+        if clean_keys and sampled_lines:
+            prompt = f"""Bạn là chuyên gia biên dịch phim Cổ trang / Tiên hiệp / Kiếm hiệp / Huyền huyễn Trung Quốc.
+Hãy đọc transcript (lấy mẫu đều toàn phim) bên dưới và trích xuất danh sách nhân vật, danh xưng, địa danh, tông môn xuất hiện kèm âm Hán-Việt chuẩn xác (tuyệt đối không để Pinyin, ví dụ 明修成 -> Minh Tu Thành, KHÔNG viết Minh Xiu Thành).
 Lưu ý: Toàn bộ phim sử dụng chế độ Thuyết minh Đơn giọng đồng nhất 1 giọng đọc ('BV074_streaming') để đảm bảo âm lượng và tần số ổn định, không chia giọng theo nhân vật.
-
+{cand_hint_block}
 Trả về JSON:
 {{
   "characters": [
@@ -504,13 +670,15 @@ Trả về JSON:
 }}
 
 Transcript:
-{chr(10).join(script_lines[:200])}"""
+{chr(10).join(sampled_lines)}"""
             raw_json = self._call_gemini(prompt, clean_keys, model=model, temperature=0.1, json_mode=True)
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_json.strip())
             res = json.loads(cleaned)
             for char in res.get("characters") or []:
                 zh = (char.get("zh_name") or "").strip()
                 if not zh:
+                    continue
+                if zh in existing_map and existing_map[zh].get("approved"):
                     continue
                 qt_hv = qt_engine.to_han_viet(zh, title_case=True)
                 vi_name = (char.get("vi_name") or "").strip() or qt_hv
@@ -523,6 +691,11 @@ Transcript:
                     "pronouns": char.get("pronouns") or "Ta - Ngươi",
                     "voice_type": "BV074_streaming",
                 }
+            if series_key and existing_map:
+                try:
+                    save_series_glossary(series_key, list(existing_map.values()))
+                except Exception:
+                    pass
             cue_speakers = res.get("cue_speakers") or {}
             for c in cues:
                 sp = cue_speakers.get(str(c["index"]))

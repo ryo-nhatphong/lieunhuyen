@@ -372,6 +372,12 @@ def build_layout_from_detector(
     pad_x, pad_y = 1.5, 1.2
     x1 = _clamp(bx - pad_x, 0.0, 95.0)
     x2 = _clamp(bx + bw + pad_x, x1 + 10.0, 100.0)
+    vdims = det.get("video_dimensions") or {}
+    is_landscape = int(vdims.get("width") or 1920) >= int(vdims.get("height") or 1080)
+    if is_landscape and (x2 - x1) < 65.0:
+        cx = (x1 + x2) * 0.5
+        x1 = _clamp(cx - 32.5, 2.0, 33.0)
+        x2 = _clamp(x1 + 65.0, x1 + 65.0, 98.0)
     y1 = _clamp(by - pad_y, 0.0, 96.0)
     y2 = _clamp(by + bh + pad_y, y1 + 3.0, 100.0)
 
