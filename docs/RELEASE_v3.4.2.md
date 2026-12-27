@@ -7,7 +7,7 @@
 
 [Tải CineWeave Studio 3.4.2](https://raw.githubusercontent.com/ryo-nhatphong/lieunhuyen/refs/heads/release-assets/v3.4.2/CineWeave-Studio-3.4.2-win-x64.zip) · [Mã SHA-256 của gói ZIP](https://raw.githubusercontent.com/ryo-nhatphong/lieunhuyen/refs/heads/release-assets/v3.4.2/CineWeave-Studio-3.4.2-win-x64.zip.sha256)
 
-Giải nén vào thư mục mới và chạy `Cai_Dat_Tat_Ca.bat` khi có Internet. Gói này đã cập nhật hướng dẫn, bỏ kho khóa cục bộ và biên dịch lại launcher 3.4.2.0 bằng Mono. Launcher chưa ký số và chưa được chạy thử trên Windows. Mục **Source code** của GitHub vẫn trỏ tới tag gốc với launcher cũ.
+Giải nén vào thư mục mới và chạy `Cai_Dat_Tat_Ca.bat` khi có Internet. Gói này đã cập nhật hướng dẫn, khôi phục kho khóa đã mã hóa từ tag gốc v3.4.2 và biên dịch lại launcher 3.4.2.0 bằng Mono. Launcher chưa ký số và chưa được chạy thử trên Windows. Mục **Source code** của GitHub vẫn trỏ tới tag gốc với launcher cũ.
 
 **Kiểm tra lại trên Linux** — 11/11 mô-đun và 23/23 kiểm thử JavaScript đạt. Python có 239 ca đạt, 1 bỏ qua và 4 lỗi cũng tái hiện trên bản gốc. Ba ca kiểm tra xuất video khi thiếu giọng đọc và một ca kiểm tra OCR tại ranh giới đoạn sau khi FFmpeg thử lại. Hãy kiểm tra đủ giọng đọc và rà soát phụ đề trước khi xuất phim dài.
 
