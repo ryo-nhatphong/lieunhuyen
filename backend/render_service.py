@@ -1543,6 +1543,7 @@ def _compute_chapter_hash(
     ch_blur_specs: List[Dict[str, Any]],
     ch_cues: List[Dict[str, Any]],
     sub_style: Dict[str, Any],
+    target_frames: int = 0,
 ) -> str:
     """Compute a deterministic hash for one chapter so unchanged chapters are reused across exports."""
     st = video_path.stat()
@@ -1557,9 +1558,10 @@ def _compute_chapter_hash(
         for c in ch_cues
     ]
     payload = {
-        "v": 3,
+        "v": 4,
         "src": [video_path.name, st.st_size, st.st_mtime_ns],
         "bounds": [orig_start_ms, orig_end_ms, render_start_ms, render_end_ms],
+        "target_frames": int(target_frames),
         "pacing": pacing_segs or [],
         "enc": [encoder, src_fps_str, vw, vh, target_kbps, target_gop, quality_mode],
         "color": [
@@ -1628,6 +1630,26 @@ def _paced_chapters(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return chapters
 
 
+def _compute_chapter_frame_budgets(chapters_spec: List[Dict[str, Any]], fps: float) -> List[int]:
+    """
+    Compute exact per-chapter frame counts anchored to the cumulative render timeline so
+    multi-chapter renders (200-500+ chapters) accumulate zero rounding drift (<= 0.5 frame).
+    """
+    if not chapters_spec:
+        return []
+    fps_val = max(1.0, float(fps))
+    base_render_ms = int(chapters_spec[0]["render_start_ms"])
+    emitted = 0
+    budgets: List[int] = []
+    for spec in chapters_spec:
+        rel_end_s = max(0.0, (int(spec["render_end_ms"]) - base_render_ms) / 1000.0)
+        cum_end_frame = int(round(rel_end_s * fps_val))
+        ch_frames = max(1, cum_end_frame - emitted)
+        budgets.append(ch_frames)
+        emitted += ch_frames
+    return budgets
+
+
 def _render_chapters_parallel(
     chapters_spec: List[Dict[str, Any]],
     video_path: Path,
@@ -1667,6 +1689,7 @@ def _render_chapters_parallel(
     use_pacing = bool(pacing_segments)
 
     def _prepare_jobs(encoder_name: str) -> List[Dict[str, Any]]:
+        frame_budgets = _compute_chapter_frame_budgets(chapters_spec, float(src_fps_str))
         jobs = []
         for idx, spec in enumerate(chapters_spec):
             ch_orig_start_ms = int(spec["orig_start_ms"])
@@ -1674,6 +1697,7 @@ def _render_chapters_parallel(
             ch_render_start_ms = int(spec["render_start_ms"])
             ch_render_end_ms = int(spec["render_end_ms"])
             ch_render_dur_s = max(0.05, (ch_render_end_ms - ch_render_start_ms) / 1000.0)
+            ch_target_frames = frame_budgets[idx]
             ch_segs = spec.get("pacing_segs")
 
             ch_blur_specs: List[Dict[str, Any]] = []
@@ -1730,6 +1754,7 @@ def _render_chapters_parallel(
                 ch_blur_specs=ch_blur_specs,
                 ch_cues=ch_cues,
                 sub_style=sub_style,
+                target_frames=ch_target_frames,
             )
             cache_file = chapter_cache_dir / f"{ch_hash[:20]}.mp4"
             jobs.append({
@@ -1740,6 +1765,7 @@ def _render_chapters_parallel(
                 "render_end_ms": ch_render_end_ms,
                 "orig_dur_s": max(0.05, (ch_orig_end_ms - ch_orig_start_ms) / 1000.0),
                 "render_dur_s": ch_render_dur_s,
+                "target_frames": ch_target_frames,
                 "pacing_segs": ch_segs,
                 "blur_specs": ch_blur_specs,
                 "cues": ch_cues,
@@ -1766,6 +1792,13 @@ def _render_chapters_parallel(
         if job["pacing_segs"]:
             ch_filters.append(_build_pacing_video_filter(job["pacing_segs"], cur_v, "[v_paced]", base_orig_ms=job["orig_start_ms"]))
             cur_v = "[v_paced]"
+
+        # Guarantee clean t=0 CFR timeline and tail clone padding so trim upper-bound rounding
+        # never drops frames short of the cumulative chapter frame budget.
+        ch_filters.append(
+            f"{cur_v}setpts=PTS-STARTPTS,fps={src_fps_str},tpad=stop_mode=clone:stop_duration=2.0[v_sync]"
+        )
+        cur_v = "[v_sync]"
 
         if abs(b_val - 1.0) > 0.02 or abs(c_val - 1.0) > 0.02 or abs(s_val - 1.0) > 0.02:
             ff_b = round(b_val - 1.0, 3)
@@ -1819,18 +1852,25 @@ def _render_chapters_parallel(
                 c.extend(get_hwaccel_decode_args(encoder_name))
             # Input seek rebases timestamps before chapter-local filters run.
             orig_s = job["orig_start_ms"] / 1000.0
-            c.extend(["-ss", f"{orig_s:.3f}", "-t", f"{job['orig_dur_s'] + 0.5:.3f}", "-i", str(video_path)])
+            c.extend(["-ss", f"{orig_s:.3f}", "-t", f"{job['orig_dur_s'] + 1.0:.3f}", "-i", str(video_path)])
             if ch_filters:
                 c.extend(["-filter_complex", ";".join(ch_filters), "-map", cur_v])
             else:
                 c.extend(["-map", "0:v"])
-            ch_frames = max(1, int(round(job["render_dur_s"] * float(src_fps_str))))
+            ch_frames = int(job.get("target_frames") or max(1, int(round(job["render_dur_s"] * float(src_fps_str)))))
             c.extend(["-an", "-r", src_fps_str, "-frames:v", str(ch_frames)])
             if per_worker_threads > 0:
                 c.extend(["-threads", str(per_worker_threads)])
             return c
 
-        enc_args, _ = build_video_encoder_args(encoder_name, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+        enc_args, _ = build_video_encoder_args(
+            encoder_name,
+            target_kbps,
+            maxrate_kbps,
+            crf_val,
+            gop=target_gop,
+            cpu_preset=("faster" if quality_mode == "fast_long_film" else "veryfast"),
+        )
         hw_attempts = [True, False] if (use_hwaccel and bool(get_hwaccel_decode_args(encoder_name))) else [False]
         ch_proc = None
         for hw_flag in hw_attempts:
@@ -1964,7 +2004,7 @@ def _render_chapters_parallel(
         "-f", "concat", "-safe", "0", "-i", str(list_txt),
     ]
     if has_mixed_audio:
-        mux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy", "-shortest"])
+        mux_cmd.extend(["-i", str(mixed_audio_path), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "copy"])
     else:
         first_orig_s = max(0.0, chapters_spec[0]["orig_start_ms"] / 1000.0) if chapters_spec else 0.0
         total_render_s = max(0.05, (chapters_spec[-1]["render_end_ms"] - chapters_spec[0]["render_start_ms"]) / 1000.0) if chapters_spec else 1.0
@@ -2710,7 +2750,14 @@ def _export_project_video_impl(
             fallback_chain = get_encoder_fallback_chain(best_encoder)
             last_render_err: Optional[Exception] = None
             for enc_cand in fallback_chain:
-                enc_args, enc_label = build_video_encoder_args(enc_cand, target_kbps, maxrate_kbps, crf_val, gop=target_gop)
+                enc_args, enc_label = build_video_encoder_args(
+                    enc_cand,
+                    target_kbps,
+                    maxrate_kbps,
+                    crf_val,
+                    gop=target_gop,
+                    cpu_preset=("faster" if quality_mode == "fast_long_film" else "veryfast"),
+                )
                 hw_dec_args = get_hwaccel_decode_args(enc_cand)
                 decode_modes = [hw_dec_args, []] if hw_dec_args else [[]]
                 succeeded = False

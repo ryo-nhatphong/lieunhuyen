@@ -162,3 +162,141 @@ def test_series_glossary_and_variant_precheck(tmp_path, monkeypatch):
     cand_map = {c["zh_name"]: c["vi_hint"] for c in pre["new_candidates"]}
     assert "明修成" in cand_map
     assert cand_map["明修成"] == "Minh Tu Thành"
+
+
+def test_chapter_frame_budgets_zero_cumulative_drift():
+    fps = 29.97
+    chapters = []
+    cur_ms = 0
+    expected_end_s = []
+    for i in range(250):
+        # Irregular chapter durations mimicking a 4h+ paced film
+        dur_ms = 45_123 + (i * 7_919) % 75_000
+        end_ms = cur_ms + dur_ms
+        chapters.append({
+            "orig_start_ms": cur_ms,
+            "orig_end_ms": end_ms,
+            "render_start_ms": cur_ms,
+            "render_end_ms": end_ms,
+            "pacing_segs": None,
+        })
+        expected_end_s.append(end_ms / 1000.0)
+        cur_ms = end_ms
+
+    budgets = render_service._compute_chapter_frame_budgets(chapters, fps)
+    assert len(budgets) == 250
+    total_dur_s = cur_ms / 1000.0
+    assert sum(budgets) == int(round(total_dur_s * fps))
+
+    cum_frames = 0
+    max_err_s = 0.0
+    for k, b in enumerate(budgets):
+        assert b >= 1
+        cum_frames += b
+        err_s = abs(cum_frames / fps - expected_end_s[k])
+        if err_s > max_err_s:
+            max_err_s = err_s
+        assert err_s <= (0.5 / fps) + 1e-6, f"Drift exceeded half frame at chapter {k}: {err_s:.6f}s"
+    assert max_err_s < 0.017
+
+
+def test_paced_multichapter_render_zero_av_drift(tmp_path):
+    import json
+    import subprocess
+    from backend.config import FFMPEG_EXE
+
+    source = tmp_path / "src_2997.mp4"
+    out = tmp_path / "out_paced.mp4"
+    subprocess.run(
+        [
+            FFMPEG_EXE, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=s=320x180:r=29.97:d=12",
+            "-f", "lavfi", "-i", "sine=f=440:d=12",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "48000", "-ac", "2",
+            str(source),
+        ],
+        check=True,
+        timeout=60,
+    )
+
+    # 40 alternating 1.0x and 0.80x-0.90x segments (300ms each across 12,000ms) -> 5 chapters (>35 triggers multi-chapter)
+    segments = []
+    orig_ms = 0
+    render_cursor = 0.0
+    for i in range(40):
+        o_end = orig_ms + 300
+        if i % 2 == 0:
+            spd = 1.0
+        else:
+            spd = 0.80 + 0.02 * ((i // 2) % 6)  # 0.80 .. 0.90
+        r_dur = 300.0 / spd
+        segments.append({
+            "orig_start_ms": orig_ms,
+            "orig_end_ms": o_end,
+            "video_speed": round(spd, 4),
+            "render_start_ms": int(round(render_cursor)),
+            "render_end_ms": int(round(render_cursor + r_dur)),
+        })
+        orig_ms = o_end
+        render_cursor += r_dur
+
+    chapters_spec = render_service._paced_chapters(segments)
+    assert len(chapters_spec) == 5
+
+    project = {
+        "video_file": source.name,
+        "duration_ms": 12000,
+        "pacing_plan": {"enabled": True, "segments": segments},
+        "audio_settings": {"original_volume": 0.25},
+    }
+
+    expected_by_hash = {}
+    orig_hash_fn = render_service._compute_chapter_hash
+
+    def _spy_hash(*args, **kwargs):
+        h = orig_hash_fn(*args, **kwargs)
+        expected_by_hash[h[:20]] = int(kwargs.get("target_frames", 0))
+        return h
+
+    with patch.object(render_service, "_compute_chapter_hash", side_effect=_spy_hash):
+        result = render_service.export_project_video(project, tmp_path, out, use_gpu=False)
+
+    assert result["chapters_total"] == 5
+    cache_dir = tmp_path / "_render_cache" / "chapters"
+    assert len(expected_by_hash) == 5
+
+    for h_prefix, expected_frames in expected_by_hash.items():
+        ch_mp4 = cache_dir / f"{h_prefix}.mp4"
+        assert ch_mp4.is_file(), f"Missing chapter cache file {ch_mp4}"
+        probe_ch = json.loads(
+            subprocess.check_output(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=nb_frames",
+                    "-of", "json", str(ch_mp4),
+                ],
+                text=True,
+            )
+        )
+        actual_frames = int(probe_ch["streams"][0]["nb_frames"])
+        assert actual_frames == expected_frames, (
+            f"Chapter {h_prefix} frame mismatch: actual={actual_frames} expected={expected_frames}"
+        )
+
+    probe_out = json.loads(
+        subprocess.check_output(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=duration,nb_frames",
+                "-of", "json", str(out),
+            ],
+            text=True,
+        )
+    )
+    out_dur = float(probe_out["streams"][0]["duration"])
+    planned_dur = segments[-1]["render_end_ms"] / 1000.0
+    assert abs(out_dur - planned_dur) <= 0.05, (
+        f"Output video duration drifted: actual={out_dur:.4f}s planned={planned_dur:.4f}s"
+    )
+
