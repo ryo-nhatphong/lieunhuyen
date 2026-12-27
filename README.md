@@ -1,6 +1,6 @@
-# CineWeave Studio 3.4.1 (Liễu Như Yên)
+# CineWeave Studio 3.4.2 (Liễu Như Yên)
 
-[Ghi chú phát hành chính thức v3.4.1](docs/RELEASE_v3.4.1.md) · [v3.4.0](docs/RELEASE_v3.4.0.md)
+[Ghi chú phát hành chính thức v3.4.2](docs/RELEASE_v3.4.2.md) · [v3.4.1](docs/RELEASE_v3.4.1.md) · [v3.4.0](docs/RELEASE_v3.4.0.md)
 
 [Hướng dẫn Cloud và thay đổi](docs/STUDIO_3_4.md) · [Kiểm thử và giới hạn](docs/QA_3_4.md)
 
@@ -35,16 +35,17 @@ Sau khi cài đặt xong, bạn có thể chạy bằng một trong các cách s
 
 ---
 
-## 🛠️ CÁC TÍNH NĂNG NỔI BẬT
+## 🛠️ CÁC TÍNH NĂNG NỔI BẬT & QUY TRÌNH CHUẨN HÓA (v3.4.2)
 
-1. **Quy trình 3 Bước Chuẩn Hóa:**
-   - **Bước 1:** Nhập Video & Phụ đề gốc (hoặc Quét Hardsub OCR tự động).
-   - **Bước 2:** Dịch AI chuyên ngữ (Gemini hoặc DeepSeek · Hán-Việt) & Tạo giọng đọc Thuyết minh (CapCut / Edge TTS).
-   - **Bước 3:** Xem trước trên Timeline thời gian thực & Xuất bản Video / Audio / Phụ đề.
-2. **Khử đè giọng & Chống trôi Timeline:** Thuật toán *Anchor-Leash Ripple Scheduling* độc quyền, tự động co giãn tốc độ thích ứng và chống lệch khẩu hình 100%.
-3. **Quét Hardsub OCR Ngoại Tuyến:** Sử dụng RapidOCR (PP-OCRv4 ONNX), lọc biến thiên frame và gộp câu chuẩn mốc thời gian ra `.srt`.
-4. **Xóa Mờ Phụ Đề Gốc (Adaptive Smudge):** FFmpeg Delogo & Inpainting mịn, chỉ kích hoạt khi có phụ đề để giữ trọn vẹn chất lượng khung hình gốc.
-5. **Gọn nhẹ (< 40MB):** Kiến trúc Source-Only tuân thủ chuẩn GitHub, siêu nhẹ và dễ dàng phân phối.
+1. **Quy trình 6 Bước Phim Dài Chuẩn Hóa (4–8+ giờ):**
+   - **Bước 1 — Nhập & Ghép Video thông minh:** Hỗ trợ dung sai `|Δfps| ≤ 1.0` để ghép `-c copy` siêu tốc, chỉ re-encode các phần thực sự khác độ phân giải hoặc sample rate.
+   - **Bước 2 — Tách SRT 2 Mode (Hardsub OCR v4.4 & Audio ASR v2):** Hardsub OCR v4.4 dùng OCR-calibrated Baseline Band Lock, chống tách vụn khi nền động, lọc watermark/UI mức box, cứu nét chữ yếu và checkpoint seam-overlap `v4.4`.
+   - **Bước 3 — Đồng bộ Tên Series & Dịch AI:** Series Glossary dùng chung giữa các phần + tự quét biến thể tên nhân vật lệch chữ OCR trước khi dịch (Gemini / DeepSeek · Hán-Việt).
+   - **Bước 4 — Lồng Tiếng An Toàn & Chống Xung Đột:** File-lock theo `project_id` chống `409 Conflict` và khóa bắt buộc **100% TTS** trước khi Render.
+   - **Bước 5 — Preview & Timeline NLE 60 FPS (`timeline_engine.js`):** Đồng bộ tuyệt đối **0ms lệch** giữa Video ↔ Phụ đề ↔ Giọng thuyết minh (khớp 1:1 với backend `render_service.py`), virtualize mượt cho 6.000+ câu, kéo/cắt trực tiếp trên đoạn làm chậm có hít nam châm.
+   - **Bước 6 — Pacing 3 Chiều & Xuất Video Song Song:** Thuật toán Pacing 2 nhánh gom đoạn chậm + dự phòng `+65ms` MP3 padding, khung hình tích lũy từng chương chống trôi A/V tuyệt đối (`tpad`), hỗ trợ encode song song CPU/GPU và chế độ `fast_long_film`.
+2. **Xóa Mờ Phụ Đề Gốc & Liên Kết Tự Động:** Tự dò Hardsub → tạo vùng Blur (Dynamic đa đoạn / Unified) → khóa liên kết Phụ đề.
+3. **Gọn nhẹ (< 50MB):** Kiến trúc Source-Only tuân thủ chuẩn GitHub, siêu nhẹ và dễ dàng phân phối.
 
 ---
 

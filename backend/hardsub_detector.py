@@ -287,8 +287,13 @@ def detect_hardsub_region(
     full_scaled_h = max(160, int(round(orig_h * (target_w / max(1, orig_w)) / 2.0) * 2))
     roi_h = max(64, int(round(crop_h * (target_w / max(1, orig_w)) / 2.0) * 2))
 
-    # Effective sample count (slightly fewer for very short clips)
-    eff_samples = min(num_samples, max(8, int(eff_dur_ms / 1500))) if eff_dur_ms < 25_000 else num_samples
+    # Effective sample count (denser sampling on long videos; slightly fewer for very short clips)
+    if eff_dur_ms < 25_000:
+        eff_samples = min(num_samples, max(8, int(eff_dur_ms / 1500)))
+    elif eff_dur_ms >= 900_000 and num_samples <= 18:
+        eff_samples = 24
+    else:
+        eff_samples = num_samples
     timestamps = _select_sample_timestamps(eff_dur_ms, cues=cues, num_samples=eff_samples)
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 

@@ -28,7 +28,9 @@ class PacingConfig:
     max_lag_ms: int = 250
     max_drift_ms: int = 300
     min_cue_gap_ms: int = 40
-    coalesce_gap_ms: int = 900
+    coalesce_gap_ms: int = 2200
+    max_coalesce_speed_diff: float = 0.08
+    mp3_padding_ms: int = 65
     min_slow_span_ms: int = 500
     max_smooth_jump: float = 0.14
     smooth_neighbor_gap_ms: int = 1200
@@ -41,9 +43,15 @@ def _coalesce_slow_intervals(
     min_video_speed: float,
     min_slow_span_ms: int = 500,
     total_video_ms: int = 0,
+    max_speed_diff: float = 0.08,
 ) -> List[Tuple[int, int, float]]:
     """
-    Merge nearby slow intervals (< coalesce_gap_ms apart) without diluting required slowdown.
+    Two-branch speed-aware coalescing for nearby slow intervals (<= coalesce_gap_ms apart):
+      - Branch 1 (|spd1 - spd2| <= max_speed_diff): merge into a single smooth block with
+        strictness-biased blending (45% avg + 55% strictest) so heavy cues never starve.
+      - Branch 2 (|spd1 - spd2| > max_speed_diff): remove the short 1.0x spike between them
+        by extending both adjacent slow blocks to meet at the gap midpoint — zero 1.0x jitter
+        and zero slowdown dilution on the stricter side.
     Also gently pads micro-intervals (< min_slow_span_ms) to avoid perceptible video stutter.
     """
     if not intervals:
@@ -67,43 +75,68 @@ def _coalesce_slow_intervals(
     if not padded:
         return []
 
-    # 2. Conservative coalescing: merge overlapping or nearby intervals while preserving stricter slowdown
+    # 2. Two-branch coalescing: [s, e, stretched_sum, orig_sum, min_spd, max_spd]
     merged: List[List[Any]] = []
+    diff_limit = max(0.01, float(max_speed_diff))
     for s, e, spd in padded:
         if not merged:
-            merged.append([s, e, (e - s) / spd, e - s, spd])
+            merged.append([s, e, (e - s) / spd, e - s, spd, spd])
             continue
 
-        prev_s, prev_e, prev_stretched, prev_orig, prev_min_spd = merged[-1]
+        prev_s, prev_e, prev_stretched, prev_orig, prev_min_spd, prev_max_spd = merged[-1]
         gap = s - prev_e
-        avg_dur = max(400.0, ((prev_e - prev_s) + (e - s)) * 0.5)
-        # Only coalesce if overlapping OR gap is small enough not to waste normal-speed footage
-        if gap <= coalesce_gap_ms and (gap <= 0 or gap <= avg_dur * 0.85):
-            if s < prev_e:
-                ext = max(0, e - prev_e)
-                merged[-1][1] = max(prev_e, e)
-                if ext > 0:
-                    merged[-1][2] += ext / spd
-                    merged[-1][3] += ext
-                merged[-1][4] = min(prev_min_spd, spd)
-            else:
+        if gap <= 0:
+            # Overlapping intervals always merge while preserving strictest required slowdown
+            ext = max(0, e - prev_e)
+            merged[-1][1] = max(prev_e, e)
+            if ext > 0:
+                merged[-1][2] += ext / spd
+                merged[-1][3] += ext
+            merged[-1][4] = min(prev_min_spd, spd)
+            merged[-1][5] = max(prev_max_spd, spd)
+        elif gap <= coalesce_gap_ms:
+            new_min = min(prev_min_spd, spd)
+            new_max = max(prev_max_spd, spd)
+            if (new_max - new_min) <= diff_limit:
+                # Branch 1: similar speeds -> collapse into a single continuous slow segment
                 merged[-1][1] = e
                 merged[-1][2] += gap + (e - s) / spd
                 merged[-1][3] += gap + (e - s)
-                merged[-1][4] = min(prev_min_spd, spd)
+                merged[-1][4] = new_min
+                merged[-1][5] = new_max
+            else:
+                # Branch 2: dissimilar speeds -> bridge the 1.0x gap at its midpoint
+                # so each side keeps its own required slowdown with no 1.0x spike.
+                mid = prev_e + (gap // 2)
+                if mid > prev_e:
+                    merged[-1][1] = mid
+                    merged[-1][2] += (mid - prev_e) / prev_min_spd
+                    merged[-1][3] += (mid - prev_e)
+                merged.append([mid, e, (e - mid) / spd, e - mid, spd, spd])
         else:
-            merged.append([s, e, (e - s) / spd, e - s, spd])
+            merged.append([s, e, (e - s) / spd, e - s, spd, spd])
 
-    out: List[Tuple[int, int, float]] = []
-    for s, e, stretched_sum, orig_sum, strictest_spd in merged:
+    quantized: List[List[Any]] = []
+    for s, e, stretched_sum, orig_sum, strictest_spd, _max_spd in merged:
         if orig_sum <= 0 or stretched_sum <= orig_sum:
             continue
         avg_spd = orig_sum / stretched_sum
-        # Blend average speed with strictest required speed (65% avg + 35% strictest) so heavy cues
-        # inside a coalesced block aren't starved of slowdown by a bridging gap.
-        eff_speed = 0.65 * avg_spd + 0.35 * strictest_spd
+        # Strictness-biased blend (45% avg + 55% strictest) prevents starving heavy cues
+        eff_speed = 0.45 * avg_spd + 0.55 * strictest_spd
         eff_speed = max(min_video_speed, min(0.97, eff_speed))
-        out.append((int(s), int(e), round(eff_speed, 4)))
+        # Quantize to 0.02 steps so contiguous near-identical blocks collapse cleanly
+        eff_speed = round(round(eff_speed / 0.02) * 0.02, 4)
+        eff_speed = max(min_video_speed, min(0.96, eff_speed))
+        quantized.append([int(s), int(e), eff_speed])
+
+    # 3. Collapse contiguous blocks that ended up with virtually identical speeds
+    out: List[Tuple[int, int, float]] = []
+    for s, e, spd in quantized:
+        if out and out[-1][1] == s and abs(out[-1][2] - spd) <= 0.025:
+            prev_s, _, prev_spd = out[-1]
+            out[-1] = (prev_s, e, round(min(prev_spd, spd), 4))
+        else:
+            out.append((s, e, round(spd, 4)))
     return out
 
 
@@ -287,6 +320,10 @@ def solve_pacing(
     orig_starts = [int(c.get("orig_start_ms") if c.get("orig_start_ms") is not None else c["start_ms"]) for c in active]
     orig_ends = [int(c.get("orig_end_ms") if c.get("orig_end_ms") is not None else c["end_ms"]) for c in active]
     raw_durs = [int(c.get("tts_raw_trimmed_ms") or c.get("tts_duration_ms") or 0) for c in active]
+    # Include MP3 frame/encoder padding safety margin so actual encoded TTS files fit their render
+    # slots without triggering downstream ripple drift between narration and burned subtitles.
+    mp3_pad = max(0, int(cfg.mp3_padding_ms))
+    eff_durs = [d + mp3_pad if d > 0 else 0 for d in raw_durs]
 
     # Pass 1: Minimal-drift 2-pass bidirectional micro-shift within +/- max_drift_ms
     shifted_starts = list(orig_starts)
@@ -294,14 +331,14 @@ def solve_pacing(
     def _est_cue_dur(idx: int) -> int:
         nxt = shifted_starts[idx + 1] if idx + 1 < n else max(orig_ends[idx] + 800, total_video_ms)
         sl = max(350, nxt - shifted_starts[idx] - cfg.min_cue_gap_ms)
-        eff_spd = min(cfg.soft_cap, max(cfg.base_speed, raw_durs[idx] / float(sl)))
-        return int(raw_durs[idx] / eff_spd) + cfg.min_cue_gap_ms
+        eff_spd = min(cfg.soft_cap, max(cfg.base_speed, eff_durs[idx] / float(sl)))
+        return int(eff_durs[idx] / eff_spd) + cfg.min_cue_gap_ms
 
     for _pass in range(2):
         for i in range(n):
             next_start = shifted_starts[i + 1] if i + 1 < n else max(orig_ends[i] + 800, total_video_ms)
             slot = max(350, next_start - shifted_starts[i] - cfg.min_cue_gap_ms)
-            target_slot = int(round(raw_durs[i] / float(cfg.soft_cap)))
+            target_slot = int(round(eff_durs[i] / float(cfg.soft_cap)))
             deficit = target_slot - slot
             if deficit <= 10:
                 continue
@@ -345,10 +382,10 @@ def solve_pacing(
             seg_end = (
                 shifted_starts[i + 1]
                 if i + 1 < n
-                else min(total_video_ms, max(orig_ends[i] + 400, seg_start + raw_durs[i]))
+                else min(total_video_ms, max(orig_ends[i] + 400, seg_start + eff_durs[i]))
             )
             slot = max(350, seg_end - seg_start - cfg.min_cue_gap_ms)
-            needed = raw_durs[i] / float(slot)
+            needed = eff_durs[i] / float(slot)
             if needed > trigger_cap and seg_end > seg_start + 120:
                 # Share overflow between gentle voice speed-up and subtle video slowdown
                 # so mild overflows stay natural (~1.16x voice + ~0.92x video) instead of rushing.
@@ -360,7 +397,7 @@ def solve_pacing(
                 if needed <= cfg.soft_cap:
                     # Mild overflow: split excess 50/50 between voice speed and video slowdown
                     eff_voice_target = min(eff_voice_target, trigger_cap + (needed - trigger_cap) * 0.45)
-                desired_slot = raw_durs[i] / float(eff_voice_target)
+                desired_slot = eff_durs[i] / float(eff_voice_target)
                 v_speed = max(cfg.min_video_speed, min(0.96, slot / desired_slot))
                 slow_raw.append((seg_start, seg_end, v_speed))
 
@@ -371,6 +408,7 @@ def solve_pacing(
         cfg.min_video_speed,
         min_slow_span_ms=cfg.min_slow_span_ms,
         total_video_ms=bounded_end_ms,
+        max_speed_diff=cfg.max_coalesce_speed_diff,
     )
     segments = build_timeline_segments(bounded_end_ms, coalesced)
     for seg in segments:
@@ -399,7 +437,7 @@ def solve_pacing(
         r_start = map_time_ms(segments, shifted_starts[i])
         r_next = map_time_ms(segments, shifted_starts[i + 1]) if i + 1 < n else int(segments[-1]["render_end_ms"]) + 800
         r_slot = max(350, r_next - r_start - cfg.min_cue_gap_ms)
-        needed = raw_durs[i] / float(r_slot)
+        needed = eff_durs[i] / float(r_slot)
         v_spd = min(max_voice_cap, max(cfg.base_speed, needed))
         render_starts.append(r_start)
         render_ends.append(map_time_ms(segments, orig_ends[i]))
@@ -413,7 +451,7 @@ def solve_pacing(
 
     # Forward pass (smooth ramp-down after a fast cue when close in time)
     for i in range(1, n):
-        prev_est_end = render_starts[i - 1] + int(raw_durs[i - 1] / max(0.5, voice_speeds[i - 1]))
+        prev_est_end = render_starts[i - 1] + int(eff_durs[i - 1] / max(0.5, voice_speeds[i - 1]))
         gap_ms = render_starts[i] - prev_est_end
         if gap_ms <= max_gap_smooth and voice_speeds[i - 1] - voice_speeds[i] > max_jump:
             floor_spd = voice_speeds[i - 1] - max_jump
@@ -421,7 +459,7 @@ def solve_pacing(
 
     # Backward pass (smooth ramp-up entering a fast cue when close in time)
     for i in range(n - 2, -1, -1):
-        curr_est_end = render_starts[i] + int(raw_durs[i] / max(0.5, voice_speeds[i]))
+        curr_est_end = render_starts[i] + int(eff_durs[i] / max(0.5, voice_speeds[i]))
         gap_ms = render_starts[i + 1] - curr_est_end
         if gap_ms <= max_gap_smooth and voice_speeds[i + 1] - voice_speeds[i] > max_jump:
             floor_spd = voice_speeds[i + 1] - max_jump

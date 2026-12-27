@@ -1285,6 +1285,14 @@ body.ws-hide-right .pane-resizer-v.resizer-right {
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
 }
 
+.blur-box-overlay-secondary {
+  position: absolute;
+  border: 1px dashed rgba(138, 99, 210, 0.55);
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 4;
+}
+
 .blur-box-label {
   position: absolute;
   top: -18px;

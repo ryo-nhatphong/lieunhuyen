@@ -41,13 +41,16 @@
       this._snapYActive = false;
       /** @type {{x:number,y:number,w:number,h:number}|null} */
       this._lastHitBox = null;
+      this._cw = 0;
+      this._ch = 0;
+      this._lastRenderKey = "";
 
       this._resizeObserver = new ResizeObserver(() => this._syncCanvasSize());
       this._resizeObserver.observe(this.canvas);
       window.addEventListener("resize", () => this._syncCanvasSize());
 
       this._bindPointerEvents();
-      this._unsub = this.store.subscribe(() => this.render());
+      this._unsub = this.store.subscribe(() => this.render(true));
       this._syncCanvasSize();
     }
 
@@ -59,20 +62,28 @@
     _syncCanvasSize() {
       const rect = this.canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
+      this._cw = rect.width || 1;
+      this._ch = rect.height || 1;
       const w = Math.max(1, Math.round(rect.width * dpr));
       const h = Math.max(1, Math.round(rect.height * dpr));
       if (this.canvas.width !== w || this.canvas.height !== h) {
         this.canvas.width = w;
         this.canvas.height = h;
       }
-      this.render();
+      this.render(true);
     }
 
     /** Compute the actual rendered video rectangle in CSS/canvas-logical pixels. */
     _getVideoRect() {
-      const rect = this.canvas.getBoundingClientRect();
-      const cw = rect.width || 1;
-      const ch = rect.height || 1;
+      let cw = this._cw;
+      let ch = this._ch;
+      if (!cw || !ch) {
+        const rect = this.canvas.getBoundingClientRect();
+        cw = rect.width || 1;
+        ch = rect.height || 1;
+        this._cw = cw;
+        this._ch = ch;
+      }
       const vw = this.video && this.video.videoWidth ? this.video.videoWidth : 1920;
       const vh = this.video && this.video.videoHeight ? this.video.videoHeight : 1080;
       const videoAspect = vw / vh;
@@ -159,7 +170,7 @@
         hitTarget.style.cursor = "grab";
         const st = this.store.getEffectiveStyle();
         this.store.updateStyle({ posX: st.posX, posY: st.posY }, { persist: true });
-        this.render();
+        this.render(true);
       });
     }
 
@@ -295,51 +306,108 @@
       ctx.restore();
     }
 
-    render() {
+    render(force = false) {
       if (!this.ctx) return;
       const dpr = window.devicePixelRatio || 1;
-      const rect = this.canvas.getBoundingClientRect();
-      const cw = rect.width || 1;
-      const ch = rect.height || 1;
+      let cw = this._cw;
+      let ch = this._ch;
+      if (!cw || !ch) {
+        const rect = this.canvas.getBoundingClientRect();
+        cw = rect.width || 1;
+        ch = rect.height || 1;
+        this._cw = cw;
+        this._ch = ch;
+      }
+
+      const cue = this.getActiveCueFn ? this.getActiveCueFn() : null;
+      const style = this.store.getEffectiveStyle(cue);
+      const vRect = this._getVideoRect();
+
+      let primaryText = "";
+      let secondaryText = "";
+      if (cue && style.displayMode !== "hidden") {
+        const viRaw = (cue.translated_text || cue.vi_text || "").trim();
+        const zhRaw = (cue.source_text || cue.zh_text || "").trim();
+        if (style.displayMode === "bilingual") {
+          primaryText = viRaw || zhRaw;
+          secondaryText = viRaw && zhRaw ? zhRaw : "";
+        } else if (style.displayMode === "zh") {
+          primaryText = zhRaw || viRaw;
+        } else {
+          primaryText = viRaw || zhRaw;
+        }
+        if (primaryText && style.textTransform === "uppercase") {
+          primaryText = primaryText.toUpperCase();
+          if (secondaryText) secondaryText = secondaryText.toUpperCase();
+        }
+      }
+
+      const r05 = (v) => Math.round(v * 2) / 2;
+      const isEmpty = !cue || style.displayMode === "hidden" || !primaryText;
+      const renderKey = isEmpty
+        ? `EMPTY|${r05(cw)}|${r05(ch)}`
+        : [
+            cue.id || "",
+            primaryText,
+            secondaryText,
+            style.fontFamily,
+            style.fontSize,
+            style.scale,
+            style.fontWeight,
+            style.italic ? 1 : 0,
+            style.underline ? 1 : 0,
+            style.color,
+            style.secondaryColor,
+            style.opacity,
+            style.strokeEnabled ? 1 : 0,
+            style.strokeColor,
+            style.strokeWidth,
+            style.shadowEnabled ? 1 : 0,
+            style.shadowColor,
+            style.shadowOpacity,
+            style.shadowBlur,
+            style.shadowOffsetX,
+            style.shadowOffsetY,
+            style.bgEnabled ? 1 : 0,
+            style.bgColor,
+            style.bgOpacity,
+            style.bgBorderRadius,
+            style.bgPaddingX,
+            style.bgPaddingY,
+            style.posX,
+            style.posY,
+            style.textAlign,
+            style.lineHeight,
+            style.letterSpacing,
+            style.displayMode,
+            style.textTransform,
+            r05(vRect.x),
+            r05(vRect.y),
+            r05(vRect.w),
+            r05(vRect.h),
+            r05(cw),
+            r05(ch),
+            this._dragging ? 1 : 0,
+            this._snapXActive ? 1 : 0,
+            this._snapYActive ? 1 : 0,
+          ].join("|");
+
+      if (!force && renderKey === this._lastRenderKey) {
+        return;
+      }
+      this._lastRenderKey = renderKey;
 
       const ctx = this.ctx;
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cw, ch);
 
-      const cue = this.getActiveCueFn ? this.getActiveCueFn() : null;
-      const style = this.store.getEffectiveStyle(cue);
-      if (!cue || style.displayMode === "hidden") {
+      if (isEmpty) {
         this._lastHitBox = null;
         ctx.restore();
         return;
       }
 
-      const viRaw = (cue.translated_text || cue.vi_text || "").trim();
-      const zhRaw = (cue.source_text || cue.zh_text || "").trim();
-      let primaryText = "";
-      let secondaryText = "";
-      if (style.displayMode === "bilingual") {
-        primaryText = viRaw || zhRaw;
-        secondaryText = viRaw && zhRaw ? zhRaw : "";
-      } else if (style.displayMode === "zh") {
-        primaryText = zhRaw || viRaw;
-      } else {
-        primaryText = viRaw || zhRaw;
-      }
-
-      if (!primaryText) {
-        this._lastHitBox = null;
-        ctx.restore();
-        return;
-      }
-
-      if (style.textTransform === "uppercase") {
-        primaryText = primaryText.toUpperCase();
-        if (secondaryText) secondaryText = secondaryText.toUpperCase();
-      }
-
-      const vRect = this._getVideoRect();
       // Match render_service.py scale_factor (min(vw, vh) / 1080) on both landscape 16:9 and portrait 9:16
       const scaleRatio = Math.min(vRect.w, vRect.h) / 1080.0;
       const fontPx = Math.max(10, (style.fontSize / 100) * vRect.h * style.scale);

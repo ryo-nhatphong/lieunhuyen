@@ -17,6 +17,7 @@ Pipeline:
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -56,6 +57,7 @@ class SubtitleEvent:
     best_score: float = 0.0
     stroke_bbox: Optional[Tuple[int, int, int, int]] = None  # (x1, y1, x2, y2) in frame px
     frame_count: int = 1
+    alt_frames: List[np.ndarray] = field(default_factory=list)
 
 
 def _import_cv2():
@@ -75,6 +77,27 @@ def _create_rapid_ocr():
         raise OcrDependencyMissing(
             "Thiếu thư viện RapidOCR (rapidocr-onnxruntime). Cài đặt: pip install rapidocr-onnxruntime"
         ) from exc
+    desired_kwargs = {
+        "use_angle_cls": False,
+        "use_cls": False,
+        "det_limit_side_len": 1280,
+        "det_db_box_thresh": 0.45,
+        "det_db_unclip_ratio": 1.8,
+    }
+    try:
+        params = inspect.signature(RapidOCR.__init__).parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        kwargs = (
+            desired_kwargs
+            if accepts_var_kw
+            else {k: v for k, v in desired_kwargs.items() if k in params}
+        )
+        if kwargs:
+            return RapidOCR(**kwargs)
+    except TypeError:
+        return RapidOCR()
+    except Exception:
+        pass
     return RapidOCR()
 
 
@@ -101,11 +124,16 @@ def suggest_hardsub_roi(
     is_portrait = vh > vw
 
     det: Dict[str, Any] = {}
+    det_samples = max(12, int(num_samples))
+    if eff_dur >= 900_000 and num_samples == 16:
+        det_samples = 24
+    else:
+        det_samples = min(24, det_samples)
     try:
         det = detect_hardsub_region(
             video_path,
             duration_ms=eff_dur,
-            num_samples=max(12, min(18, int(num_samples))),
+            num_samples=det_samples,
             force_refresh=force_refresh,
         )
     except Exception:
@@ -116,18 +144,22 @@ def suggest_hardsub_roi(
         by = float(hb.get("y_pct", 80.0))
         bh = float(hb.get("h_pct", 8.0))
         conf = float(det.get("confidence", 0.0))
-        # Baseline Band Lock: keep vertical scan band tight (~9%–14% height) around the
-        # subtitle baseline so upper status panels, chat boxes, and watermarks are excluded.
+        # Adaptive Baseline Band Lock: keep 1-line subtitles tight (9%–14%) to exclude upper UI/panels,
+        # while expanding gracefully (10%–18.5%) for genuine 2-line hardsubs (bh > 8.5%).
         if conf >= 0.45:
-            pad_up = 2.2
-            pad_down = 2.5
-            raw_y0 = max(55.0 if is_portrait else 65.0, by - pad_up)
-            raw_y1 = min(99.5, by + bh + pad_down)
-            band_h = max(9.0, min(14.0, raw_y1 - raw_y0))
+            min_y0 = 55.0 if is_portrait else 65.0
             center_y = by + bh / 2.0
-            roi_y0 = max(55.0 if is_portrait else 65.0, round(center_y - band_h / 2.0, 1))
+            if bh > 8.5:
+                band_h = max(10.0, min(18.5, bh + 4.8))
+            else:
+                pad_up = 2.2
+                pad_down = 2.5
+                raw_y0 = max(min_y0, by - pad_up)
+                raw_y1 = min(99.5, by + bh + pad_down)
+                band_h = max(9.0, min(14.0, raw_y1 - raw_y0))
+            roi_y0 = max(min_y0, round(center_y - band_h / 2.0, 1))
             roi_y1 = min(99.5, round(roi_y0 + band_h, 1))
-            roi_y0 = max(55.0 if is_portrait else 65.0, round(roi_y1 - band_h, 1))
+            roi_y0 = max(min_y0, round(roi_y1 - band_h, 1))
         else:
             roi_y0 = max(50.0 if is_portrait else 62.0, round(by - 5.0, 1))
             roi_y1 = min(99.5, round(by + bh + 4.0, 1))
@@ -190,16 +222,18 @@ def _normalize_roi(roi: Optional[Dict[str, Any]], vw: int, vh: int) -> Tuple[Dic
 # ---------------------------------------------------------------------------
 
 
-def compute_stroke_mask(
+def compute_stroke_features(
     gray: np.ndarray,
     morph_k: int = 9,
     th_thresh: float = 28.0,
     gx_thresh: float = 22.0,
-) -> Tuple[np.ndarray, float]:
+) -> Tuple[np.ndarray, np.ndarray, float]:
     """
-    Compute binary text-stroke mask (uint8 {0, 1}) and contrast energy score from a grayscale ROI frame.
+    Compute (stroke_mask, core_mask, score) from a grayscale ROI frame.
     Uses White + Black Morphological Top-Hat combined with horizontal gradient Gx so it isolates
     crisp text strokes and ignores smooth gradients, letterboxing, and slow lighting shifts.
+    `core_mask` narrows to high-local-contrast bright/dark glyph pixels to stay immune to
+    mid-tone moving background edges (falling back to `stroke_mask` on low-contrast subtitles).
     """
     if gray.ndim == 3:
         gray = gray[:, :, 0]
@@ -210,8 +244,13 @@ def compute_stroke_mask(
 
         k = max(3, int(morph_k) | 1)
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, 3))
-        white_th = cv2.morphologyEx(img, cv2.MORPH_TOPHAT, kernel)
-        black_th = cv2.morphologyEx(img, cv2.MORPH_BLACKHAT, kernel)
+        eroded = cv2.erode(img, kernel)
+        opened = cv2.dilate(eroded, kernel)
+        white_th = cv2.subtract(img, opened)
+        dilated = cv2.dilate(img, kernel)
+        closed = cv2.erode(dilated, kernel)
+        black_th = cv2.subtract(closed, img)
+        local_contrast = cv2.subtract(dilated, eroded)
         tophat = np.maximum(white_th, black_th)
         # Horizontal gradient (vertical strokes of characters)
         gx = np.abs(cv2.Sobel(img, cv2.CV_16S, 1, 0, ksize=3))
@@ -220,9 +259,12 @@ def compute_stroke_mask(
         # Light horizontal closing connects stroke segments of the same character for stable IoU
         close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 3))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_k)
+        core_mask = ((mask > 0) & (local_contrast >= 85) & ((img >= 180) | (img <= 70))).astype(np.uint8)
+        if int(np.count_nonzero(core_mask)) < 25:
+            core_mask = mask
         active = mask > 0
         score = float(tophat[active].mean()) if np.any(active) else 0.0
-        return mask, score
+        return mask, core_mask, score
     except ImportError:
         # Pure-NumPy fallback when cv2 is unavailable (e.g. minimal unit test environment)
         from numpy.lib.stride_tricks import sliding_window_view
@@ -241,14 +283,37 @@ def compute_stroke_mask(
         dp = np.pad(dilated, ((0, 0), (pad, pad)), mode="edge")
         closed = np.min(sliding_window_view(dp, k, axis=1), axis=-1)
         black_th = np.maximum(0.0, closed - f)
+        local_contrast = dilated - eroded
         tophat = np.maximum(white_th, black_th)
 
         gx = np.zeros_like(f)
         gx[:, 1:-1] = np.maximum(np.abs(f[:, 1:-1] - f[:, :-2]), np.abs(f[:, 2:] - f[:, 1:-1]))
         mask = ((tophat >= th_thresh) & (gx >= gx_thresh)).astype(np.uint8)
+        core_mask = ((mask > 0) & (local_contrast >= 85.0) & ((img >= 180) | (img <= 70))).astype(np.uint8)
+        if int(np.count_nonzero(core_mask)) < 25:
+            core_mask = mask
         active = mask > 0
         score = float(tophat[active].mean()) if np.any(active) else 0.0
-        return mask, score
+        return mask, core_mask, score
+
+
+def compute_stroke_mask(
+    gray: np.ndarray,
+    morph_k: int = 9,
+    th_thresh: float = 28.0,
+    gx_thresh: float = 22.0,
+) -> Tuple[np.ndarray, float]:
+    """
+    Compute binary text-stroke mask (uint8 {0, 1}) and contrast energy score from a grayscale ROI frame.
+    Thin backward-compatible wrapper around `compute_stroke_features`.
+    """
+    mask, _core, score = compute_stroke_features(
+        gray,
+        morph_k=morph_k,
+        th_thresh=th_thresh,
+        gx_thresh=gx_thresh,
+    )
+    return mask, score
 
 
 def stroke_iou(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
@@ -260,6 +325,58 @@ def stroke_iou(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
         return 1.0
     inter = int(np.count_nonzero(a & b))
     return inter / float(union)
+
+
+def _mask_similarity(
+    ref_core: np.ndarray,
+    cur_core: np.ndarray,
+    ref_gray: np.ndarray,
+    cur_gray: np.ndarray,
+    ref_persist: Optional[np.ndarray] = None,
+) -> float:
+    """
+    Background-motion-immune subtitle similarity in [0, 1]:
+      1. Standard IoU on high-contrast glyph cores.
+      2. Area-ratio guard (< 0.55): returns raw IoU so typewriter / 1-line -> 2-line growth splits cleanly.
+      3. Containment * intersection luma stability: moving background outside the text does not split cues.
+      4. Persistent-core recall * luma stability: tracks confirmed static text strokes across an event.
+    """
+    a = ref_core > 0
+    b = cur_core > 0
+    na = int(np.count_nonzero(a))
+    nb = int(np.count_nonzero(b))
+    if na == 0 and nb == 0:
+        return 1.0
+    if na == 0 or nb == 0:
+        return 0.0
+
+    inter_m = a & b
+    inter = int(np.count_nonzero(inter_m))
+    union = na + nb - inter
+    iou = inter / float(max(1, union))
+
+    area_ratio = min(na, nb) / float(max(1, max(na, nb)))
+    if area_ratio < 0.55:
+        return iou
+
+    contain = inter / float(max(1, min(na, nb)))
+    if inter >= 20:
+        mad = float(np.mean(np.abs(ref_gray[inter_m].astype(np.float32) - cur_gray[inter_m].astype(np.float32))))
+        luma_sim = max(0.0, 1.0 - mad / 55.0)
+    else:
+        luma_sim = 0.0
+
+    if ref_persist is not None:
+        p = ref_persist > 0
+        np_cnt = int(np.count_nonzero(p))
+        if np_cnt >= 25:
+            p_recall = int(np.count_nonzero(p & b)) / float(np_cnt)
+            p_mad = float(np.mean(np.abs(ref_gray[p].astype(np.float32) - cur_gray[p].astype(np.float32))))
+            p_luma = max(0.0, 1.0 - p_mad / 45.0)
+            persist_sim = p_recall * p_luma
+            return max(iou, min(contain, luma_sim), persist_sim)
+
+    return max(iou, min(contain, luma_sim))
 
 
 def _stroke_bbox(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
@@ -282,83 +399,132 @@ def detect_subtitle_events(
     Stream `(frame_idx, gray_frame)` and segment into distinct subtitle events.
 
     Rules:
-      - Stroke mask IoU >= iou_threshold (0.82) => same subtitle cue.
-      - Differing mask (IoU < iou_threshold) for >= min_confirm_frames (2) consecutive frames
-        => confirmed new subtitle cue (or disappearance if strokes drop below threshold).
-      - Picks the best-contrast frame near the middle of each event to avoid fade-in/out blur.
+      - Dual stroke/core similarity >= sim_thresh (default 0.82 -> 0.72) => same subtitle cue,
+        staying immune to moving background edges while splitting real text changes and 1->2 line growth.
+      - Differing mask for >= min_confirm_frames (2) consecutive frames => confirmed boundary.
+      - Picks the cleanest high-contrast frame near the middle plus up to 2 diverse `alt_frames`
+        and anchors `stroke_bbox` to the persistent glyph core to keep crops tight.
     """
     frame_step_ms = 1000.0 / max(0.5, float(fps))
+    sim_thresh = max(0.55, min(float(iou_threshold), float(iou_threshold) - 0.10))
     events: List[SubtitleEvent] = []
 
     # Active event state
     active = False
     ev_start_idx = 0
     ev_end_idx = 0
-    ev_ref_mask: Optional[np.ndarray] = None
-    # Keep lightweight candidates: (frame_idx, score, gray_frame, bbox)
-    # Bounded memory: keep up to 7 evenly/contrast-ranked snapshots per event
+    ev_ref_core: Optional[np.ndarray] = None
+    ev_ref_gray: Optional[np.ndarray] = None
+    ev_persist: Optional[np.ndarray] = None
+    ev_scale_back = 1
+    ev_frame_wh = (0, 0)
+    # Keep lightweight candidates: (frame_idx, clean_score, gray_frame, bbox)
     ev_candidates: List[Tuple[int, float, np.ndarray, Optional[Tuple[int, int, int, int]]]] = []
     ev_frame_count = 0
 
-    # Pending transition state
+    # Pending transition state: (frame_idx, core, small_gray, full_gray, clean_score, bbox, scale_back, frame_wh)
     pending_kind: Optional[str] = None  # "appear" | "change" | "disappear"
-    pending_items: List[Tuple[int, np.ndarray, np.ndarray, float, Optional[Tuple[int, int, int, int]]]] = []
+    pending_items: List[Tuple[int, np.ndarray, np.ndarray, np.ndarray, float, Optional[Tuple[int, int, int, int]], int, Tuple[int, int]]] = []
 
     def _to_ms(idx: int) -> int:
         return int(round(start_offset_ms + idx * frame_step_ms))
 
     def _finalize_active() -> None:
-        nonlocal active, ev_ref_mask, ev_candidates, ev_frame_count
+        nonlocal active, ev_ref_core, ev_ref_gray, ev_persist, ev_candidates, ev_frame_count
         if not active or not ev_candidates:
             active = False
-            ev_ref_mask = None
+            ev_ref_core = None
+            ev_ref_gray = None
+            ev_persist = None
             ev_candidates = []
             ev_frame_count = 0
             return
         mid_idx = 0.5 * (ev_start_idx + ev_end_idx)
         span = max(1.0, float(ev_end_idx - ev_start_idx))
-        # Prefer frames near the middle with highest contrast score
-        best = max(
+        # Prefer cleanest, highest-contrast frames near the middle of the event
+        ranked = sorted(
             ev_candidates,
             key=lambda item: item[1] * (1.0 - 0.25 * min(1.0, abs(item[0] - mid_idx) / (span * 0.5 + 1.0))),
+            reverse=True,
         )
+        best = ranked[0]
+        picked_ids = {best[0]}
+        alt_frames: List[np.ndarray] = []
+        # Prefer diverse runner-up frames >= 2 frames away from best
+        for cand in ranked[1:]:
+            if len(alt_frames) >= 2:
+                break
+            if cand[0] in picked_ids:
+                continue
+            if all(abs(cand[0] - pid) >= 2 for pid in picked_ids):
+                picked_ids.add(cand[0])
+                alt_frames.append(cand[2])
+        if len(alt_frames) < 2:
+            for cand in ranked[1:]:
+                if len(alt_frames) >= 2:
+                    break
+                if cand[0] in picked_ids:
+                    continue
+                picked_ids.add(cand[0])
+                alt_frames.append(cand[2])
+
+        ev_bbox = best[3]
+        if ev_persist is not None and int(np.count_nonzero(ev_persist)) >= 40:
+            p_bb = _stroke_bbox(ev_persist)
+            if p_bb is not None:
+                fw, fh = ev_frame_wh
+                ev_bbox = (
+                    p_bb[0] * ev_scale_back,
+                    p_bb[1] * ev_scale_back,
+                    min(fw, p_bb[2] * ev_scale_back),
+                    min(fh, p_bb[3] * ev_scale_back),
+                )
+
         events.append(
             SubtitleEvent(
                 start_ms=_to_ms(ev_start_idx),
                 end_ms=_to_ms(ev_end_idx + 1),
                 best_frame=best[2],
                 best_score=best[1],
-                stroke_bbox=best[3],
+                stroke_bbox=ev_bbox,
                 frame_count=ev_frame_count,
+                alt_frames=alt_frames,
             )
         )
         active = False
-        ev_ref_mask = None
+        ev_ref_core = None
+        ev_ref_gray = None
+        ev_persist = None
         ev_candidates = []
         ev_frame_count = 0
 
     def _add_candidate(idx: int, score: float, frame: np.ndarray, bbox: Optional[Tuple[int, int, int, int]]) -> None:
         ev_candidates.append((idx, score, frame, bbox))
         if len(ev_candidates) > 9:
-            # Keep first, latest, middle, and top-contrast snapshots (bounded RAM)
+            # Keep first, latest, middle, and top-ranked snapshots (bounded RAM)
             mid_pos = len(ev_candidates) // 2
             keep = {0, len(ev_candidates) - 1, mid_pos}
-            ranked = sorted(range(len(ev_candidates)), key=lambda k: ev_candidates[k][1], reverse=True)
-            for k in ranked:
+            ranked_pos = sorted(range(len(ev_candidates)), key=lambda k: ev_candidates[k][1], reverse=True)
+            for k in ranked_pos:
                 keep.add(k)
                 if len(keep) >= 6:
                     break
             ev_candidates[:] = [ev_candidates[k] for k in sorted(keep)]
 
     def _open_from_pending() -> None:
-        nonlocal active, ev_start_idx, ev_end_idx, ev_ref_mask, ev_candidates, ev_frame_count
+        nonlocal active, ev_start_idx, ev_end_idx, ev_ref_core, ev_ref_gray, ev_persist
+        nonlocal ev_scale_back, ev_frame_wh, ev_candidates, ev_frame_count
         first = pending_items[0]
         last = pending_items[-1]
         active = True
         ev_start_idx = first[0]
         ev_end_idx = last[0]
-        ev_ref_mask = last[1]
-        ev_candidates = [(it[0], it[3], it[2], it[4]) for it in pending_items]
+        ev_ref_core = last[1]
+        ev_ref_gray = last[2]
+        ev_persist = (first[1] & last[1]).astype(np.uint8)
+        ev_scale_back = last[6]
+        ev_frame_wh = last[7]
+        ev_candidates = [(it[0], it[4], it[3], it[5]) for it in pending_items]
         ev_frame_count = len(pending_items)
 
     for frame_idx, gray in frames:
@@ -370,15 +536,18 @@ def detect_subtitle_events(
             small = gray
             scale_back = 1
 
-        mask, score = compute_stroke_mask(small, morph_k=7 if scale_back == 2 else 9)
+        mask, core, score = compute_stroke_features(small, morph_k=7 if scale_back == 2 else 9)
         px_thresh = (
             min_stroke_pixels
             if min_stroke_pixels is not None
             else max(18, int(small.shape[0] * small.shape[1] * 0.00045))
         )
         stroke_px = int(np.count_nonzero(mask))
+        core_px = int(np.count_nonzero(core))
+        purity = core_px / float(max(1, stroke_px))
+        clean_score = score * (0.55 + 0.45 * purity)
         has_text = stroke_px >= px_thresh
-        raw_bb = _stroke_bbox(mask) if has_text else None
+        raw_bb = _stroke_bbox(core if core_px >= 25 else mask) if has_text else None
         bb = (
             (raw_bb[0] * scale_back, raw_bb[1] * scale_back, min(w, raw_bb[2] * scale_back), min(h, raw_bb[3] * scale_back))
             if raw_bb is not None
@@ -390,7 +559,7 @@ def detect_subtitle_events(
                 if pending_kind != "appear":
                     pending_kind = "appear"
                     pending_items = []
-                pending_items.append((frame_idx, mask, gray, score, bb))
+                pending_items.append((frame_idx, core, small, gray, clean_score, bb, scale_back, (w, h)))
                 if len(pending_items) >= min_confirm_frames:
                     _open_from_pending()
                     pending_kind = None
@@ -405,21 +574,25 @@ def detect_subtitle_events(
             if pending_kind != "disappear":
                 pending_kind = "disappear"
                 pending_items = []
-            pending_items.append((frame_idx, mask, gray, score, None))
+            pending_items.append((frame_idx, core, small, gray, clean_score, None, scale_back, (w, h)))
             if len(pending_items) >= min_confirm_frames:
                 _finalize_active()
                 pending_kind = None
                 pending_items = []
             continue
 
-        # Active event AND current frame has text -> compare stroke IoU
-        assert ev_ref_mask is not None
-        iou = stroke_iou(ev_ref_mask, mask)
-        if iou >= iou_threshold:
+        # Active event AND current frame has text -> compare background-immune similarity
+        assert ev_ref_core is not None and ev_ref_gray is not None
+        sim = _mask_similarity(ev_ref_core, core, ev_ref_gray, small, ref_persist=ev_persist)
+        if sim >= sim_thresh:
             # Same subtitle
             ev_end_idx = frame_idx
             ev_frame_count += 1
-            _add_candidate(frame_idx, score, gray, bb)
+            if ev_frame_count <= 6 and ev_persist is not None:
+                cand_p = (ev_persist & core).astype(np.uint8)
+                if int(np.count_nonzero(cand_p)) >= 40:
+                    ev_persist = cand_p
+            _add_candidate(frame_idx, clean_score, gray, bb)
             pending_kind = None
             pending_items = []
         else:
@@ -429,9 +602,9 @@ def detect_subtitle_events(
                 pending_items = []
             else:
                 # Ensure pending frames are mutually consistent; if the pending frame itself jumped, restart streak
-                if pending_items and stroke_iou(pending_items[-1][1], mask) < 0.45:
+                if pending_items and _mask_similarity(pending_items[-1][1], core, pending_items[-1][2], small) < 0.45:
                     pending_items = []
-            pending_items.append((frame_idx, mask, gray, score, bb))
+            pending_items.append((frame_idx, core, small, gray, clean_score, bb, scale_back, (w, h)))
             if len(pending_items) >= min_confirm_frames:
                 _finalize_active()
                 _open_from_pending()
@@ -635,16 +808,42 @@ def process_same_line(
     return merged_text, avg_conf, union_box
 
 
+def _enhance_strip_contrast(gray: np.ndarray) -> np.ndarray:
+    """Apply percentile contrast stretch (p5..p98 -> 0..255) and gentle unsharp mask."""
+    arr = gray[:, :, 0] if gray.ndim == 3 else gray
+    f = arr.astype(np.float32)
+    p5 = float(np.percentile(f, 5))
+    p98 = float(np.percentile(f, 98))
+    if p98 > p5 + 4.0:
+        stretched = np.clip((f - p5) * (255.0 / (p98 - p5)), 0.0, 255.0)
+    else:
+        stretched = f
+    try:
+        cv2 = _import_cv2()
+        blur = cv2.GaussianBlur(stretched.astype(np.uint8), (3, 3), 0).astype(np.float32)
+    except OcrDependencyMissing:
+        # Pure-NumPy 3x3 box blur fallback
+        p = np.pad(stretched, ((1, 1), (1, 1)), mode="edge")
+        blur = (
+            p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
+            + p[1:-1, :-2] + p[1:-1, 1:-1] + p[1:-1, 2:]
+            + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:]
+        ) / 9.0
+    sharp = np.clip(1.35 * stretched - 0.35 * blur, 0.0, 255.0).astype(np.uint8)
+    return sharp
+
+
 def _prepare_event_strip(
     event: SubtitleEvent,
     min_text_height: int = 24,
     pad: Tuple[int, int, int, int] = (10, 10, 14, 14),
+    frame_override: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, Dict[str, float]]:
     """
-    Crop around active stroke band (with vertical padding), upscale if text height < 24px,
+    Crop around active stroke band (with vertical padding), upscale if text height < min_text_height,
     and apply padding_img. Returns (3-channel BGR strip, mapping metadata to recover ROI coords).
     """
-    frame = event.best_frame
+    frame = frame_override if frame_override is not None else event.best_frame
     fh, fw = frame.shape[:2]
 
     # Tight vertical crop around active stroke band with generous padding
@@ -693,6 +892,160 @@ def _prepare_event_strip(
     return bgr, meta
 
 
+def _map_pts_to_roi_frame(
+    poly: Any,
+    sy0: float,
+    meta: Dict[str, float],
+) -> np.ndarray:
+    pts = np.asarray(poly, dtype=np.float32).copy()
+    if pts.ndim == 1 and pts.size == 4:
+        pts = np.array(
+            [[pts[0], pts[1]], [pts[2], pts[1]], [pts[2], pts[3]], [pts[0], pts[3]]],
+            dtype=np.float32,
+        )
+    pts[:, 0] = (pts[:, 0] - meta["pad_left"]) / meta["scale"]
+    pts[:, 1] = ((pts[:, 1] - sy0) - meta["pad_top"]) / meta["scale"] + meta["crop_y0"]
+    pts[:, 0] = np.clip(pts[:, 0], 0.0, meta["frame_w"])
+    pts[:, 1] = np.clip(pts[:, 1], 0.0, meta["frame_h"])
+    return pts
+
+
+def _xyxy_to_box_pct(
+    xyxy: Tuple[float, float, float, float],
+    meta: Dict[str, float],
+    roi_px: Tuple[int, int, int, int],
+    video_wh: Tuple[int, int],
+) -> Dict[str, float]:
+    cx, cy, cw, ch = roi_px
+    vw, vh = max(1, int(video_wh[0])), max(1, int(video_wh[1]))
+    rx1, ry1, rx2, ry2 = xyxy
+    sx_to_orig = cw / max(1.0, meta["frame_w"])
+    sy_to_orig = ch / max(1.0, meta["frame_h"])
+    fx1 = cx + rx1 * sx_to_orig
+    fy1 = cy + ry1 * sy_to_orig
+    fx2 = cx + rx2 * sx_to_orig
+    fy2 = cy + ry2 * sy_to_orig
+    return {
+        "x_pct": round(max(0.0, min(100.0, fx1 * 100.0 / vw)), 2),
+        "y_pct": round(max(0.0, min(100.0, fy1 * 100.0 / vh)), 2),
+        "w_pct": round(max(0.5, min(100.0, (fx2 - fx1) * 100.0 / vw)), 2),
+        "h_pct": round(max(0.5, min(100.0, (fy2 - fy1) * 100.0 / vh)), 2),
+    }
+
+
+def _build_slot_result(
+    ev: SubtitleEvent,
+    s_boxes: List[Any],
+    s_texts: List[str],
+    s_scores: List[float],
+    meta: Dict[str, float],
+    roi_px: Tuple[int, int, int, int],
+    video_wh: Tuple[int, int],
+    conf_threshold: float,
+) -> Optional[Dict[str, Any]]:
+    if not s_boxes:
+        return None
+    merged_text, avg_conf, union_roi = process_same_line(s_boxes, s_texts, s_scores)
+    if not merged_text or avg_conf < conf_threshold or union_roi is None:
+        return None
+
+    box_pct = _xyxy_to_box_pct(union_roi, meta, roi_px, video_wh)
+    boxes_meta: List[Dict[str, Any]] = []
+    for poly, txt, sc in zip(s_boxes, s_texts, s_scores):
+        clean_t = str(txt or "").strip()
+        if not clean_t or float(sc) < conf_threshold:
+            continue
+        boxes_meta.append(
+            {
+                "text": clean_t,
+                "score": round(float(sc), 3),
+                "box_pct": _xyxy_to_box_pct(_poly_to_xyxy(poly), meta, roi_px, video_wh),
+            }
+        )
+
+    return {
+        "start_ms": int(ev.start_ms),
+        "end_ms": int(ev.end_ms),
+        "source_text": merged_text,
+        "ocr_confidence": round(avg_conf, 3),
+        "box_pct": box_pct,
+        "boxes": boxes_meta,
+    }
+
+
+def _ocr_quality_key(res: Optional[Dict[str, Any]]) -> Tuple[int, float]:
+    if not res:
+        return (0, -1.0)
+    txt = str(res.get("source_text") or "")
+    cjk_len = len(_CJK_CHAR_RE.findall(txt))
+    conf = float(res.get("ocr_confidence") or 0.0)
+    return (1 if cjk_len >= 1 else 0, round(conf, 3) + 0.025 * min(8, cjk_len))
+
+
+def _ocr_single_event_recovery(
+    ev: SubtitleEvent,
+    ocr_fn: Callable[[np.ndarray], Tuple[Optional[List[Any]], Any]],
+    roi_px: Tuple[int, int, int, int],
+    video_wh: Tuple[int, int],
+    min_text_height: int,
+    conf_threshold: float,
+) -> Optional[Dict[str, Any]]:
+    """
+    Re-run OCR on a single full-resolution padded strip across `best_frame`, `alt_frames[:2]`,
+    and (if still weak) a contrast-enhanced/sharpened version of `best_frame`.
+    """
+    candidates: List[Tuple[str, np.ndarray]] = [("best", ev.best_frame)]
+    for alt in list(ev.alt_frames or [])[:2]:
+        candidates.append(("alt", alt))
+
+    best_res: Optional[Dict[str, Any]] = None
+    best_key = _ocr_quality_key(None)
+
+    def _try_frame(frame_arr: np.ndarray) -> Optional[Dict[str, Any]]:
+        strip, meta = _prepare_event_strip(ev, min_text_height=max(min_text_height, 28), frame_override=frame_arr)
+        sw = strip.shape[1]
+        border = np.zeros((16, sw, 3), dtype=np.uint8)
+        canvas = np.concatenate([border, strip, border], axis=0)
+        ocr_raw, _ = ocr_fn(canvas)
+        if not ocr_raw:
+            return None
+        s_boxes: List[Any] = []
+        s_texts: List[str] = []
+        s_scores: List[float] = []
+        for item in ocr_raw:
+            if not item or len(item) < 3:
+                continue
+            poly, text, score = item[0], item[1], float(item[2])
+            if score < conf_threshold:
+                continue
+            pts = _map_pts_to_roi_frame(poly, 16.0, meta)
+            s_boxes.append(pts)
+            s_texts.append(str(text))
+            s_scores.append(score)
+        return _build_slot_result(ev, s_boxes, s_texts, s_scores, meta, roi_px, video_wh, conf_threshold)
+
+    for _label, frame_arr in candidates:
+        cancellation.check_cancelled()
+        cand_res = _try_frame(frame_arr)
+        cand_key = _ocr_quality_key(cand_res)
+        if cand_key > best_key:
+            best_res = cand_res
+            best_key = cand_key
+        if best_res is not None:
+            cjk_len = len(_CJK_CHAR_RE.findall(best_res["source_text"]))
+            if best_res["ocr_confidence"] >= 0.88 and cjk_len >= 2:
+                return best_res
+
+    if best_res is None or float(best_res["ocr_confidence"]) < 0.78:
+        cancellation.check_cancelled()
+        enh_res = _try_frame(_enhance_strip_contrast(ev.best_frame))
+        enh_key = _ocr_quality_key(enh_res)
+        if enh_key > best_key:
+            best_res = enh_res
+
+    return best_res
+
+
 def ocr_events_concat_batch(
     events: Sequence[SubtitleEvent],
     ocr_fn: Callable[[np.ndarray], Tuple[Optional[List[Any]], Any]],
@@ -702,39 +1055,60 @@ def ocr_events_concat_batch(
     sep_height: int = 32,
     min_text_height: int = 24,
     conf_threshold: float = 0.55,
+    max_canvas_height: int = 0,
+    retry_low_conf: bool = False,
+    retry_threshold: float = 0.82,
+    stats_out: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Run RapidVideOCR-style Concat-Batch OCR on subtitle events.
     Vertically concatenates up to `batch_size` (default 10) padded strips separated by dark bands,
-    runs OCR once per batch, maps boxes back to each slot + full-frame `box_pct`.
+    runs OCR once per batch, maps boxes back to each slot + full-frame `box_pct` & per-box `boxes`.
+    When `max_canvas_height > 0`, splits batches dynamically to prevent DBNet downscale loss.
+    When `retry_low_conf=True`, runs single-strip high-res recovery on weak/missed slots.
     """
     if not events:
         return []
 
-    cx, cy, cw, ch = roi_px
-    vw, vh = max(1, int(video_wh[0])), max(1, int(video_wh[1]))
     bsize = max(1, int(batch_size))
+    h_cap = max(0, int(max_canvas_height))
     results: List[Dict[str, Any]] = []
+    recovered_count = 0
 
-    for b_start in range(0, len(events), bsize):
+    # Pre-build strips so canvas height capping can partition batches accurately
+    prepared: List[Tuple[SubtitleEvent, np.ndarray, Dict[str, float]]] = []
+    for ev in events:
+        strip, meta = _prepare_event_strip(ev, min_text_height=min_text_height)
+        prepared.append((ev, strip, meta))
+
+    batches: List[List[Tuple[SubtitleEvent, np.ndarray, Dict[str, float]]]] = []
+    cur_batch: List[Tuple[SubtitleEvent, np.ndarray, Dict[str, float]]] = []
+    cur_h = 32  # top 16 + bottom 16 borders
+    for item in prepared:
+        sh = int(item[1].shape[0])
+        add_h = sh + (sep_height if cur_batch else 0)
+        if cur_batch and (len(cur_batch) >= bsize or (h_cap > 0 and cur_h + add_h > h_cap)):
+            batches.append(cur_batch)
+            cur_batch = [item]
+            cur_h = 32 + sh
+        else:
+            cur_batch.append(item)
+            cur_h += add_h
+    if cur_batch:
+        batches.append(cur_batch)
+
+    for batch in batches:
         cancellation.check_cancelled()
-        batch_events = events[b_start : b_start + bsize]
-        strips: List[np.ndarray] = []
-        metas: List[Dict[str, float]] = []
-        max_w = 0
-
-        for ev in batch_events:
-            strip, meta = _prepare_event_strip(ev, min_text_height=min_text_height)
-            strips.append(strip)
-            metas.append(meta)
-            max_w = max(max_w, strip.shape[1])
+        batch_events = [it[0] for it in batch]
+        strips = [it[1] for it in batch]
+        metas = [it[2] for it in batch]
+        max_w = max(s.shape[1] for s in strips)
 
         # Build vertically concatenated canvas with solid dark separator bands
         canvas_parts: List[np.ndarray] = []
         slot_bounds: List[Tuple[int, int]] = []
         cur_y = 0
-        top_border = np.zeros((16, max_w, 3), dtype=np.uint8)
-        canvas_parts.append(top_border)
+        canvas_parts.append(np.zeros((16, max_w, 3), dtype=np.uint8))
         cur_y += 16
 
         for idx, strip in enumerate(strips):
@@ -776,58 +1150,195 @@ def ocr_events_concat_batch(
 
                 sy0, _ = slot_bounds[matched_slot]
                 m = metas[matched_slot]
-                pts = np.asarray(poly, dtype=np.float32).copy()
-                if pts.ndim == 1 and pts.size == 4:
-                    pts = np.array(
-                        [[pts[0], pts[1]], [pts[2], pts[1]], [pts[2], pts[3]], [pts[0], pts[3]]],
-                        dtype=np.float32,
-                    )
-                # Translate back: canvas -> strip -> unpad -> unscale -> ROI frame px
-                pts[:, 0] = (pts[:, 0] - m["pad_left"]) / m["scale"]
-                pts[:, 1] = ((pts[:, 1] - sy0) - m["pad_top"]) / m["scale"] + m["crop_y0"]
-                pts[:, 0] = np.clip(pts[:, 0], 0.0, m["frame_w"])
-                pts[:, 1] = np.clip(pts[:, 1], 0.0, m["frame_h"])
-
+                pts = _map_pts_to_roi_frame(poly, sy0, m)
                 slot_boxes[matched_slot].append(pts)
                 slot_texts[matched_slot].append(str(text))
                 slot_scores[matched_slot].append(score)
 
         for s_idx, ev in enumerate(batch_events):
-            if not slot_boxes[s_idx]:
-                continue
-            merged_text, avg_conf, union_roi = process_same_line(
-                slot_boxes[s_idx], slot_texts[s_idx], slot_scores[s_idx]
-            )
-            if not merged_text or avg_conf < conf_threshold or union_roi is None:
-                continue
-
             m = metas[s_idx]
-            # Convert ROI frame px -> original ROI px -> full-frame percentages
-            rx1, ry1, rx2, ry2 = union_roi
-            sx_to_orig = cw / max(1.0, m["frame_w"])
-            sy_to_orig = ch / max(1.0, m["frame_h"])
-            fx1 = cx + rx1 * sx_to_orig
-            fy1 = cy + ry1 * sy_to_orig
-            fx2 = cx + rx2 * sx_to_orig
-            fy2 = cy + ry2 * sy_to_orig
+            slot_res = _build_slot_result(
+                ev, slot_boxes[s_idx], slot_texts[s_idx], slot_scores[s_idx], m, roi_px, video_wh, conf_threshold
+            )
+            if retry_low_conf:
+                need_retry = slot_res is None
+                if not need_retry and slot_res is not None:
+                    if float(slot_res["ocr_confidence"]) < retry_threshold:
+                        need_retry = True
+                    elif ev.stroke_bbox is not None:
+                        sx1, _, sx2, _ = ev.stroke_bbox
+                        span_ratio = (sx2 - sx1) / max(1.0, m["frame_w"])
+                        if span_ratio >= 0.18 and len(_CJK_CHAR_RE.findall(slot_res["source_text"])) <= 1:
+                            need_retry = True
+                if need_retry:
+                    rec_res = _ocr_single_event_recovery(
+                        ev,
+                        ocr_fn=ocr_fn,
+                        roi_px=roi_px,
+                        video_wh=video_wh,
+                        min_text_height=min_text_height,
+                        conf_threshold=conf_threshold,
+                    )
+                    if rec_res is not None and (slot_res is None or _ocr_quality_key(rec_res) > _ocr_quality_key(slot_res)):
+                        slot_res = rec_res
+                        recovered_count += 1
+            if slot_res is not None:
+                results.append(slot_res)
 
-            box_pct = {
-                "x_pct": round(max(0.0, min(100.0, fx1 * 100.0 / vw)), 2),
-                "y_pct": round(max(0.0, min(100.0, fy1 * 100.0 / vh)), 2),
-                "w_pct": round(max(0.5, min(100.0, (fx2 - fx1) * 100.0 / vw)), 2),
-                "h_pct": round(max(0.5, min(100.0, (fy2 - fy1) * 100.0 / vh)), 2),
-            }
-            results.append(
-                {
-                    "start_ms": int(ev.start_ms),
-                    "end_ms": int(ev.end_ms),
-                    "source_text": merged_text,
-                    "ocr_confidence": round(avg_conf, 3),
-                    "box_pct": box_pct,
-                }
+    if stats_out is not None:
+        stats_out["recovered"] = int(stats_out.get("recovered", 0)) + recovered_count
+    return results
+
+
+def _calibrate_roi_with_ocr(
+    video_path: Path,
+    duration_ms: int,
+    vw: int,
+    vh: int,
+    ocr_fn: Callable[[np.ndarray], Tuple[Optional[List[Any]], Any]],
+    num_samples: int = 12,
+) -> Optional[Dict[str, Any]]:
+    """
+    Sample up to `num_samples` timestamps across a wide lower candidate band and run OCR to lock
+    the exact vertical baseline(s) of real centered CJK dialogue (rejecting UI status panels and
+    corner watermarks). Returns None if < 3 verified dialogue frames are found.
+    """
+    from backend.hardsub_detector import _extract_roi_gray, _select_sample_timestamps
+
+    is_portrait = vh > vw
+    min_y0 = 50.0 if is_portrait else 60.0
+    y0_frac = 0.52 if is_portrait else 0.60
+    y1_frac = 0.98 if is_portrait else 0.99
+
+    crop_y = max(0, int(round(vh * y0_frac / 2.0) * 2))
+    crop_y1 = min(vh, int(round(vh * y1_frac / 2.0) * 2))
+    crop_h = max(32, ((crop_y1 - crop_y) // 2) * 2)
+
+    target_w = max(32, (min(vw, 960) // 2) * 2)
+    target_h = max(32, (int(round(crop_h * (target_w / float(max(1, vw))))) // 2) * 2)
+    eff_dur = max(2000, int(duration_ms))
+    eff_samples = max(4, min(16, int(num_samples)))
+    timestamps = _select_sample_timestamps(eff_dur, cues=None, num_samples=eff_samples)
+
+    x0_frac, x1_frac = 0.04, 0.96
+    cx = max(0, (int(round(vw * x0_frac)) // 2) * 2)
+    cw = max(32, min(vw - cx, (int(round(vw * (x1_frac - x0_frac))) // 2) * 2))
+    sx0 = max(0, int(round(target_w * x0_frac)))
+    sx1 = max(sx0 + 16, min(target_w, int(round(target_w * x1_frac))))
+
+    max_workers = min(6, max(2, os.cpu_count() or 2), len(timestamps))
+    sample_events: List[SubtitleEvent] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futs = [
+            pool.submit(_extract_roi_gray, FFMPEG_EXE, video_path, ts, crop_y, crop_h, target_w, target_h)
+            for ts in timestamps
+        ]
+        for idx, fut in enumerate(futs):
+            cancellation.check_cancelled()
+            arr = fut.result()
+            if arr is None:
+                continue
+            gray = np.clip(arr, 0, 255).astype(np.uint8)[:, sx0:sx1]
+            t_ms = int(round(timestamps[idx] * 1000.0))
+            sample_events.append(
+                SubtitleEvent(
+                    start_ms=t_ms,
+                    end_ms=t_ms + 500,
+                    best_frame=gray,
+                    best_score=1.0,
+                    stroke_bbox=None,
+                )
             )
 
-    return results
+    if len(sample_events) < 3:
+        return None
+
+    ocr_samples = ocr_events_concat_batch(
+        sample_events,
+        ocr_fn=ocr_fn,
+        roi_px=(cx, crop_y, cw, crop_h),
+        video_wh=(vw, vh),
+        batch_size=6,
+        max_canvas_height=1080,
+        min_text_height=24,
+        conf_threshold=0.65,
+    )
+
+    y1s: List[float] = []
+    y2s: List[float] = []
+    ycs: List[float] = []
+    hs: List[float] = []
+    verified_frames = 0
+
+    for item in ocr_samples:
+        frame_ok = False
+        for b in item.get("boxes") or []:
+            txt = str(b.get("text") or "").strip()
+            score = float(b.get("score") or 0.0)
+            bp = b.get("box_pct") or {}
+            if score < 0.65 or not txt:
+                continue
+            if _OCR_PURE_ASCII_NUM_RE.match(txt) and not _CJK_CHAR_RE.search(txt):
+                continue
+            # Reject UI/status panels & watermark tokens when measuring subtitle baseline
+            stripped = _OCR_UI_STATUS_RE.sub(" ", txt)
+            stripped = _OCR_WATERMARK_TOKEN_RE.sub(" ", stripped)
+            if len(_CJK_CHAR_RE.findall(stripped)) < 2:
+                continue
+            if len(_CJK_CHAR_RE.findall(txt)) < 2:
+                continue
+            x_pct = float(bp.get("x_pct", 0.0))
+            y_pct = float(bp.get("y_pct", 0.0))
+            w_pct = float(bp.get("w_pct", 0.0))
+            h_pct = float(bp.get("h_pct", 0.0))
+            xc = x_pct + w_pct * 0.5
+            if not (0.15 <= xc / 100.0 <= 0.85) or h_pct < 1.2 or h_pct > 20.0:
+                continue
+            y1s.append(y_pct)
+            y2s.append(y_pct + h_pct)
+            ycs.append(y_pct + h_pct * 0.5)
+            hs.append(h_pct)
+            frame_ok = True
+        if frame_ok:
+            verified_frames += 1
+
+    if verified_frames < 3 or len(y1s) < 3:
+        return None
+
+    y1_p05 = float(np.percentile(y1s, 5))
+    y2_p95 = float(np.percentile(y2s, 95))
+    med_yc = float(np.median(ycs))
+    med_h = float(np.median(hs))
+
+    if y2_p95 - y1_p05 <= 12.0:
+        raw_y0 = max(min_y0, y1_p05 - 2.4)
+        raw_y1 = min(99.5, y2_p95 + 2.4)
+        band_h = max(9.5, min(15.5, raw_y1 - raw_y0))
+    else:
+        shift_min_y0 = 48.0 if is_portrait else 58.0
+        min_y0 = shift_min_y0
+        raw_y0 = max(shift_min_y0, y1_p05 - 2.2)
+        raw_y1 = min(99.5, y2_p95 + 2.2)
+        band_h = max(12.0, min(22.0, raw_y1 - raw_y0))
+
+    center_y = (raw_y0 + raw_y1) * 0.5
+    roi_y0 = max(min_y0, round(center_y - band_h * 0.5, 1))
+    roi_y1 = min(99.5, round(roi_y0 + band_h, 1))
+    roi_y0 = max(min_y0, round(roi_y1 - band_h, 1))
+
+    return {
+        "roi": {
+            "x_pct": 4.0,
+            "y_pct": roi_y0,
+            "w_pct": 92.0,
+            "h_pct": round(max(9.5, roi_y1 - roi_y0), 1),
+        },
+        "y1_pct": round(y1_p05, 2),
+        "y2_pct": round(y2_p95, 2),
+        "med_yc_pct": round(med_yc, 2),
+        "med_h_pct": round(med_h, 2),
+        "verified_frames": verified_frames,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -890,7 +1401,221 @@ _OCR_COMMON_TYPOS: Tuple[Tuple[str, str], ...] = (
     ("韩诚", "韩城"),
     ("王若子", "王若梓"),
     ("极月水晶", "极越水晶"),
+    ("己经", "已经"),
+    ("自已", "自己"),
+    ("什幺", "什么"),
+    ("没冇", "没有"),
+    ("这祥", "这样"),
+    ("那祥", "那样"),
+    ("时侯", "时候"),
+    ("知通", "知道"),
 )
+
+
+def _strip_unmatched_brackets(text: str) -> str:
+    """Strip stray leading closing brackets or trailing opening brackets left behind after UI removal."""
+    s = text
+    pairs = (("【", "】"), ("「", "」"), ("『", "』"), ("[", "]"))
+    for opener, closer in pairs:
+        while s.startswith(closer) and opener not in s:
+            s = s[1:].lstrip()
+        while s.endswith(opener) and closer not in s:
+            s = s[:-1].rstrip()
+    return s
+
+
+def filter_boxes_and_rebuild_text(
+    cues: List[Dict[str, Any]],
+    total_dur_ms: int = 0,
+    baseline_info: Optional[Dict[str, Any]] = None,
+    max_persist_ratio: float = 0.25,
+) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """
+    Surgical box-level watermark and spatial outlier filtering for cues carrying `boxes`:
+      Pass A: Discover static watermark boxes appearing across >25% of cues/duration
+              (>= 6 occurrences) and strip them even when real dialogue shares the same frame.
+      Pass B: On multi-box frames, drop UI/pure-ASCII boxes, tiny far-off-baseline boxes,
+              and short corner labels when centered dialogue is present.
+    Legacy cues without `boxes` pass through untouched.
+    """
+    stats = {"box_watermarks_removed": 0, "spatial_outliers_removed": 0}
+    if not cues:
+        return [], stats
+
+    has_any_boxes = any(isinstance(c.get("boxes"), list) and len(c["boxes"]) > 0 for c in cues)
+    if not has_any_boxes:
+        return [dict(c) for c in cues], stats
+
+    # Pass A: box-level static watermark auto-discovery
+    watermark_keys: set[Tuple[str, int, int]] = set()
+    if len(cues) >= 8:
+        bucket_cues: Dict[Tuple[str, int, int], Dict[int, int]] = {}
+        for c_idx, c in enumerate(cues):
+            dur = max(0, int(c.get("end_ms", 0)) - int(c.get("start_ms", 0)))
+            for b in c.get("boxes") or []:
+                norm = _norm_text_for_match(b.get("text", ""))
+                bp = b.get("box_pct") or {}
+                if not norm:
+                    continue
+                bx = int(round(float(bp.get("x_pct", 50.0)) / 4.0))
+                by = int(round(float(bp.get("y_pct", 85.0)) / 4.0))
+                bucket_cues.setdefault((norm, bx, by), {})[c_idx] = dur
+
+        n_total = float(len(cues))
+        for key, cue_map in bucket_cues.items():
+            if len(cue_map) < 6:
+                continue
+            count_ratio = len(cue_map) / n_total
+            dur_sum = sum(cue_map.values())
+            dur_ratio = (dur_sum / float(total_dur_ms)) if total_dur_ms > 0 else 0.0
+            if count_ratio > max_persist_ratio or dur_ratio > max_persist_ratio:
+                watermark_keys.add(key)
+
+    after_wm: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    for c in cues:
+        raw_boxes = c.get("boxes")
+        if not isinstance(raw_boxes, list) or not raw_boxes:
+            after_wm.append((c, []))
+            continue
+        kept_b: List[Dict[str, Any]] = []
+        for b in raw_boxes:
+            norm = _norm_text_for_match(b.get("text", ""))
+            bp = b.get("box_pct") or {}
+            key = (
+                norm,
+                int(round(float(bp.get("x_pct", 50.0)) / 4.0)),
+                int(round(float(bp.get("y_pct", 85.0)) / 4.0)),
+            )
+            if norm and key in watermark_keys:
+                stats["box_watermarks_removed"] += 1
+                continue
+            kept_b.append(b)
+        if not kept_b:
+            # All boxes on this cue were static watermarks
+            continue
+        after_wm.append((c, kept_b))
+
+    # Determine dominant subtitle vertical baseline (med_yc, med_h)
+    med_yc: Optional[float] = None
+    med_h: Optional[float] = None
+    if isinstance(baseline_info, dict) and baseline_info.get("med_yc_pct") is not None:
+        med_yc = float(baseline_info["med_yc_pct"])
+        med_h = max(1.5, float(baseline_info.get("med_h_pct") or 5.0))
+    else:
+        ycs: List[float] = []
+        hs: List[float] = []
+        for _c, boxes in after_wm:
+            for b in boxes:
+                txt = str(b.get("text") or "")
+                if len(_CJK_CHAR_RE.findall(txt)) < 2:
+                    continue
+                bp = b.get("box_pct") or {}
+                h = float(bp.get("h_pct", 0.0))
+                y = float(bp.get("y_pct", 0.0))
+                if h >= 1.2:
+                    ycs.append(y + h * 0.5)
+                    hs.append(h)
+        if ycs:
+            med_yc = float(np.median(ycs))
+            med_h = max(1.5, float(np.median(hs)))
+
+    # Pass B: spatial baseline, UI/ASCII, and corner short label outlier rejection
+    out_cues: List[Dict[str, Any]] = []
+    for c, boxes in after_wm:
+        if not boxes:
+            # Legacy cue without boxes metadata
+            out_cues.append(dict(c))
+            continue
+
+        surviving = list(boxes)
+        if len(surviving) >= 2:
+            # (a) Drop UI status panels and pure ASCII/numeric boxes
+            step_a: List[Dict[str, Any]] = []
+            for b in surviving:
+                txt = str(b.get("text") or "").strip()
+                if _OCR_PURE_ASCII_NUM_RE.match(txt) and not _CJK_CHAR_RE.search(txt):
+                    stats["spatial_outliers_removed"] += 1
+                    continue
+                if _OCR_UI_STATUS_RE.search(txt):
+                    stripped = _OCR_WATERMARK_TOKEN_RE.sub(" ", _OCR_UI_STATUS_RE.sub(" ", txt))
+                    if not _CJK_CHAR_RE.search(stripped):
+                        stats["spatial_outliers_removed"] += 1
+                        continue
+                step_a.append(b)
+            surviving = step_a
+
+        if len(surviving) >= 2 and med_yc is not None and med_h is not None:
+            # (b) Drop tiny boxes far off the subtitle baseline
+            dy_limit = max(4.5, 1.8 * med_h)
+            step_b: List[Dict[str, Any]] = []
+            dropped_b = 0
+            for b in surviving:
+                bp = b.get("box_pct") or {}
+                h = float(bp.get("h_pct", 0.0))
+                yc = float(bp.get("y_pct", 0.0)) + h * 0.5
+                if abs(yc - med_yc) > dy_limit and h < 0.60 * med_h:
+                    dropped_b += 1
+                    continue
+                step_b.append(b)
+            if step_b:
+                surviving = step_b
+                stats["spatial_outliers_removed"] += dropped_b
+
+        if len(surviving) >= 2:
+            # (c) Drop corner short labels when at least one centered CJK dialogue box remains
+            has_centered_dialogue = any(
+                (16.0 <= float((b.get("box_pct") or {}).get("x_pct", 0.0)) + float((b.get("box_pct") or {}).get("w_pct", 0.0)) * 0.5 <= 84.0)
+                and len(_CJK_CHAR_RE.findall(str(b.get("text") or ""))) >= 2
+                for b in surviving
+            )
+            if has_centered_dialogue:
+                step_c: List[Dict[str, Any]] = []
+                for b in surviving:
+                    bp = b.get("box_pct") or {}
+                    xc = float(bp.get("x_pct", 50.0)) + float(bp.get("w_pct", 0.0)) * 0.5
+                    norm = _norm_text_for_match(b.get("text", ""))
+                    if (xc < 16.0 or xc > 84.0) and len(norm) <= 6:
+                        stats["spatial_outliers_removed"] += 1
+                        continue
+                    step_c.append(b)
+                if step_c:
+                    surviving = step_c
+
+        if not surviving:
+            continue
+
+        # Rebuild cue text, confidence, and union box_pct via process_same_line (scale % by 10x
+        # so process_same_line's min line-height floor of 8px doesn't merge separate lines).
+        dt_boxes = []
+        rec_texts = []
+        rec_scores = []
+        for b in surviving:
+            bp = b.get("box_pct") or {}
+            x1 = float(bp.get("x_pct", 0.0)) * 10.0
+            y1 = float(bp.get("y_pct", 0.0)) * 10.0
+            x2 = x1 + float(bp.get("w_pct", 0.0)) * 10.0
+            y2 = y1 + float(bp.get("h_pct", 0.0)) * 10.0
+            dt_boxes.append([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
+            rec_texts.append(str(b.get("text") or ""))
+            rec_scores.append(float(b.get("score") or 0.8))
+
+        rebuilt_text, rebuilt_conf, union_s = process_same_line(dt_boxes, rec_texts, rec_scores)
+        if not rebuilt_text or union_s is None:
+            continue
+        ux1, uy1, ux2, uy2 = (v / 10.0 for v in union_s)
+        nc = dict(c)
+        nc["source_text"] = rebuilt_text
+        nc["ocr_confidence"] = round(rebuilt_conf, 3)
+        nc["box_pct"] = {
+            "x_pct": round(max(0.0, min(100.0, ux1)), 2),
+            "y_pct": round(max(0.0, min(100.0, uy1)), 2),
+            "w_pct": round(max(0.5, min(100.0, ux2 - ux1)), 2),
+            "h_pct": round(max(0.5, min(100.0, uy2 - uy1)), 2),
+        }
+        nc["boxes"] = surviving
+        out_cues.append(nc)
+
+    return out_cues, stats
 
 
 def clean_ocr_subtitle_text(text: str) -> str:
@@ -915,7 +1640,7 @@ def clean_ocr_subtitle_text(text: str) -> str:
         for bad, good in _OCR_COMMON_TYPOS:
             if bad in s:
                 s = s.replace(bad, good)
-        s = re.sub(r"\s+", " ", s).strip(" /|")
+        s = _strip_unmatched_brackets(re.sub(r"\s+", " ", s).strip(" /|"))
         if not s:
             continue
         if _OCR_PURE_ASCII_NUM_RE.match(s) and not _CJK_CHAR_RE.search(s):
@@ -942,7 +1667,14 @@ def merge_adjacent_similar_cues(
     sim_threshold: float = 0.85,
     max_gap_ms: int = 1800,
 ) -> Tuple[List[Dict[str, Any]], int]:
-    """Merge consecutive cues when normalized text similarity >= sim_threshold and gap <= max_gap_ms."""
+    """
+    Merge consecutive cues when:
+      - Normalized text similarity >= sim_threshold and gap <= max_gap_ms
+        (guarding against merging distinct short <=2-char exclamations separated by >700ms).
+      - Fade-in / fade-out containment: short fragment is a prefix/suffix/substring (>=40% length)
+        of the adjacent longer cue within gap <= 450ms (when shorter cue <= 750ms or gap <= 100ms),
+        always keeping the longer text.
+    """
     if not cues:
         return [], 0
 
@@ -957,12 +1689,36 @@ def merge_adjacent_similar_cues(
         b = _norm_text_for_match(cur.get("source_text", ""))
         sim = 1.0 if (a and a == b) else (SequenceMatcher(None, a, b).ratio() if a and b else 0.0)
 
-        if gap <= max_gap_ms and sim >= sim_threshold:
+        short_excl_block = len(a) <= 2 and len(b) <= 2 and gap > 700
+        sim_merge = (not short_excl_block) and gap <= max_gap_ms and sim >= sim_threshold
+
+        containment_merge = False
+        prefer_longer = False
+        if (not sim_merge) and a and b and gap <= 450:
+            prev_dur = max(0, int(prev["end_ms"]) - int(prev["start_ms"]))
+            cur_dur = max(0, int(cur["end_ms"]) - int(cur["start_ms"]))
+            if len(a) <= len(b):
+                short_s, long_s, shorter_dur = a, b, prev_dur
+            else:
+                short_s, long_s, shorter_dur = b, a, cur_dur
+            if (
+                len(short_s) >= 2
+                and (len(short_s) / float(max(1, len(long_s)))) >= 0.40
+                and (long_s.startswith(short_s) or long_s.endswith(short_s) or (len(short_s) >= 3 and short_s in long_s))
+                and (shorter_dur <= 750 or gap <= 100)
+            ):
+                containment_merge = True
+                prefer_longer = True
+
+        if sim_merge or containment_merge:
             prev["end_ms"] = max(int(prev["end_ms"]), int(cur["end_ms"]))
-            # Prefer higher-confidence or slightly cleaner longer text
             p_conf = float(prev.get("ocr_confidence", 0.8))
             c_conf = float(cur.get("ocr_confidence", 0.8))
-            if (c_conf, len(b)) > (p_conf, len(a)):
+            if prefer_longer:
+                if (len(b), c_conf) > (len(a), p_conf):
+                    prev["source_text"] = cur["source_text"]
+                    prev["ocr_confidence"] = c_conf
+            elif (c_conf, len(b)) > (p_conf, len(a)):
                 prev["source_text"] = cur["source_text"]
                 prev["ocr_confidence"] = c_conf
             # Keep representative box (union)
@@ -1138,12 +1894,19 @@ def build_qa_report(
         tail_sec = round((total_dur_ms - prev_end) / 1000.0, 1)
         long_gaps.append({"start_ms": prev_end, "end_ms": total_dur_ms, "gap_sec": tail_sec, "before_index": None})
 
+    low_conf_count = sum(
+        1
+        for c in cues
+        if c.get("ocr_confidence") is not None and float(c.get("ocr_confidence", 1.0)) < 0.72
+    )
+
     return {
         "total_cues": len(cues),
         "long_gaps": long_gaps[:50],
         "long_gap_count": len(long_gaps),
         "fast_cues": fast_cues[:50],
         "fast_cue_count": len(fast_cues),
+        "low_conf_count": low_conf_count,
         "max_cps": round(max(cps_values), 1) if cps_values else 0.0,
         "avg_cps": round(float(np.mean(cps_values)), 1) if cps_values else 0.0,
         "issues": issues[:100],
@@ -1179,11 +1942,19 @@ def _stream_roi_gray_frames(
     roi_px: Tuple[int, int, int, int],
     out_wh: Tuple[int, int],
     fps: float = 5.0,
+    accurate_seek: bool = False,
 ) -> Iterable[Tuple[int, np.ndarray]]:
-    """Stream grayscale ROI frames directly from FFmpeg pipe without temp images on disk."""
+    """
+    Stream grayscale ROI frames directly from FFmpeg pipe without temp images on disk.
+    Drains stderr in a background daemon thread (prevents pipe buffer deadlocks), checks exit
+    code on normal EOF, and supports hybrid accurate seeking as a retry fallback.
+    """
     cx, cy, cw, ch = roi_px
     out_w, out_h = out_wh
+    eff_start = max(0.0, float(start_sec))
+    eff_dur = max(0.2, float(duration_sec))
     vf = f"fps={fps},crop={cw}:{ch}:{cx}:{cy},scale={out_w}:{out_h}:flags=fast_bilinear"
+
     cmd = [
         FFMPEG_EXE,
         "-nostdin",
@@ -1192,31 +1963,58 @@ def _stream_roi_gray_frames(
         "error",
         "-threads",
         "1",
-        "-ss",
-        f"{max(0.0, start_sec):.3f}",
-        "-t",
-        f"{max(0.2, duration_sec):.3f}",
-        "-i",
-        str(video_path),
-        "-an",
-        "-sn",
-        "-dn",
-        "-vf",
-        vf,
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "gray",
-        "-",
     ]
+    if accurate_seek and eff_start > 0.0:
+        pre_ss = max(0.0, eff_start - 5.0)
+        post_ss = max(0.0, eff_start - pre_ss)
+        cmd.extend([
+            "-ss", f"{pre_ss:.3f}",
+            "-i", str(video_path),
+            "-ss", f"{post_ss:.3f}",
+            "-t", f"{eff_dur:.3f}",
+        ])
+    else:
+        cmd.extend([
+            "-ss", f"{eff_start:.3f}",
+            "-t", f"{eff_dur:.3f}",
+            "-i", str(video_path),
+        ])
+    cmd.extend([
+        "-an", "-sn", "-dn",
+        "-vf", vf,
+        "-f", "rawvideo",
+        "-pix_fmt", "gray",
+        "-",
+    ])
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         creationflags=_CREATE_NO_WINDOW,
     )
+    stderr_buf = bytearray()
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                stderr_buf.extend(chunk)
+                if len(stderr_buf) > 8192:
+                    del stderr_buf[:-8192]
+        except Exception:
+            pass
+
+    err_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    err_thread.start()
+
     frame_bytes = out_w * out_h
     idx = 0
+    stopped_early = False
     try:
         assert proc.stdout is not None
         while True:
@@ -1227,26 +2025,45 @@ def _stream_roi_gray_frames(
             arr = np.frombuffer(buf, dtype=np.uint8).reshape((out_h, out_w)).copy()
             yield idx, arr
             idx += 1
+    except BaseException:
+        stopped_early = True
+        raise
     finally:
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-        except Exception:
-            pass
         if proc.stdout:
             try:
                 proc.stdout.close()
             except Exception:
                 pass
+        rc: Optional[int] = None
+        if stopped_early:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2)
+            except Exception:
+                pass
+        else:
+            try:
+                rc = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    rc = proc.wait(timeout=2)
+                except Exception:
+                    rc = -1
+        err_thread.join(timeout=2)
         if proc.stderr:
             try:
                 proc.stderr.close()
             except Exception:
                 pass
+        if (not stopped_early) and rc is not None and rc != 0:
+            stderr_tail = bytes(stderr_buf).decode("utf-8", errors="ignore").strip()
+            raise RuntimeError(f"FFmpeg hardsub pipe failed (rc={rc}): {stderr_tail}")
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -1261,7 +2078,7 @@ def extract_hardsub_cues(
     roi: Optional[Dict[str, Any]] = None,
     fps: float = 5.0,
     chunk_sec: int = 180,
-    batch_size: int = 10,
+    batch_size: int = 6,
     iou_threshold: float = 0.82,
     conf_threshold: float = 0.55,
     max_workers: Optional[int] = None,
@@ -1269,9 +2086,16 @@ def extract_hardsub_cues(
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     ocr_engine: Optional[Any] = None,
     max_duration_sec: Optional[float] = None,
+    chunk_overlap_sec: float = 1.5,
+    enable_ocr_roi_calibration: bool = True,
+    retry_low_conf: bool = True,
+    retry_threshold: float = 0.82,
+    max_chunk_retries: int = 2,
 ) -> Dict[str, Any]:
     """
-    Full Mode-1 offline Hardsub OCR extractor with per-chunk checkpoints in `.stt_ocr/<source_id>/`.
+    Full Mode-1 offline Hardsub OCR extractor (v4.4) with OCR-verified Auto-ROI calibration,
+    background-immune event detection, bounded-canvas Concat-Batch OCR with low-conf recovery,
+    overlapping chunk seams with retry, box-level watermark filtering, and atomic checkpoints.
     """
     from backend.hardsub_detector import _probe_video_info
 
@@ -1296,9 +2120,22 @@ def extract_hardsub_cues(
         progress_callback(5, 100, "🔍 Đang xác định vùng hardsub (Auto-ROI)...")
 
     roi_info = None
+    baseline_info: Optional[Dict[str, Any]] = None
     if roi is None:
         roi_info = suggest_hardsub_roi(video_path, duration_ms=total_dur_ms, num_samples=16)
         roi = roi_info["roi"]
+        if enable_ocr_roi_calibration:
+            try:
+                cal = _calibrate_roi_with_ocr(video_path, total_dur_ms, vw, vh, _run_ocr, num_samples=12)
+                if cal is not None:
+                    baseline_info = cal
+                    roi = cal["roi"]
+                    roi_info["roi"] = cal["roi"]
+                    roi_info["ocr_calibration"] = cal
+            except cancellation.TaskCancelled:
+                raise
+            except Exception:
+                baseline_info = None
 
     clean_roi, roi_px = _normalize_roi(roi, vw, vh)
     _, _, cw, ch = roi_px
@@ -1315,14 +2152,16 @@ def extract_hardsub_cues(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = ckpt_dir / "manifest.json"
 
-    # Build or reload chunk plan
+    # Build or reload chunk plan (v4.4 algorithm lock prevents mixing stale v4.3 caches)
+    algo_version = "v4.4"
     chunks: List[Tuple[int, float, float]] = []
     roi_sig = [clean_roi["x_pct"], clean_roi["y_pct"], clean_roi["w_pct"], clean_roi["h_pct"]]
     if resume and manifest_path.exists():
         try:
             mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
             if (
-                mdata.get("source_id") == sid
+                mdata.get("algo_version") == algo_version
+                and mdata.get("source_id") == sid
                 and mdata.get("roi_sig") == roi_sig
                 and float(mdata.get("fps", 0)) == float(fps)
                 and int(mdata.get("total_dur_ms", 0)) == int(total_dur_ms)
@@ -1334,7 +2173,7 @@ def extract_hardsub_cues(
             chunks = []
 
     if not chunks:
-        if not resume:
+        if not resume or manifest_path.exists():
             for p in ckpt_dir.glob("chunk_*.json"):
                 try:
                     p.unlink()
@@ -1359,6 +2198,7 @@ def extract_hardsub_cues(
             _atomic_write_json(
                 manifest_path,
                 {
+                    "algo_version": algo_version,
                     "source_id": sid,
                     "roi": clean_roi,
                     "roi_sig": roi_sig,
@@ -1374,6 +2214,7 @@ def extract_hardsub_cues(
     _save_manifest()
 
     cached_count = 0
+    recovered_total = 0
     chunk_results: Dict[int, List[Dict[str, Any]]] = {}
     pending_chunks: List[Tuple[int, float, float]] = []
 
@@ -1385,6 +2226,7 @@ def extract_hardsub_cues(
                 loaded = json.loads(c_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, dict) and isinstance(loaded.get("cues"), list):
                     chunk_results[c_idx] = loaded["cues"]
+                    recovered_total += int(loaded.get("recovered") or 0)
                     completed_ids.add(c_idx)
                     cached_count += 1
                     continue
@@ -1400,44 +2242,106 @@ def extract_hardsub_cues(
             f"🎞️ Đang quét Hardsub OCR offline ({done_cnt}/{len(chunks)} đoạn, {fps:g} FPS)...",
         )
 
-    def _process_chunk(ch_info: Tuple[int, float, float]) -> Tuple[int, List[Dict[str, Any]]]:
+    eff_overlap = max(0.0, float(chunk_overlap_sec)) if len(chunks) > 1 else 0.0
+    retries_limit = max(0, int(max_chunk_retries))
+
+    def _process_chunk(ch_info: Tuple[int, float, float]) -> Tuple[int, List[Dict[str, Any]], int]:
         c_idx, start_s, dur_s = ch_info
-        cancellation.check_cancelled()
-        frame_stream = _stream_roi_gray_frames(
-            video_path,
-            start_sec=start_s,
-            duration_sec=dur_s,
-            roi_px=roi_px,
-            out_wh=out_wh,
-            fps=fps,
-        )
-        events = detect_subtitle_events(
-            frame_stream,
-            fps=fps,
-            start_offset_ms=int(round(start_s * 1000)),
-            iou_threshold=iou_threshold,
-            min_confirm_frames=2,
-        )
-        raw_cues = ocr_events_concat_batch(
-            events,
-            ocr_fn=_run_ocr,
-            roi_px=roi_px,
-            video_wh=(vw, vh),
-            batch_size=batch_size,
-            conf_threshold=conf_threshold,
-        )
-        c_path = ckpt_dir / f"chunk_{c_idx:04d}.json"
-        _atomic_write_json(
-            c_path,
-            {
-                "chunk_index": c_idx,
-                "start_sec": start_s,
-                "duration_sec": dur_s,
-                "events_detected": len(events),
-                "cues": raw_cues,
-            },
-        )
-        return c_idx, raw_cues
+        is_last = c_idx == len(chunks) - 1
+        read_start_s = max(0.0, start_s - (eff_overlap if c_idx > 0 else 0.0))
+        read_end_s = min(total_dur_sec, start_s + dur_s + (eff_overlap if not is_last else 0.0))
+        read_dur_s = max(0.2, read_end_s - read_start_s)
+        own_start_ms = int(round(start_s * 1000.0))
+        own_end_ms = int(round((start_s + dur_s) * 1000.0))
+
+        last_err: Optional[Exception] = None
+        for attempt in range(retries_limit + 1):
+            cancellation.check_cancelled()
+            if attempt == 1:
+                time.sleep(0.5)
+            elif attempt >= 2:
+                time.sleep(1.0)
+            use_accurate_seek = attempt >= 2
+
+            try:
+                frames_read = 0
+
+                def _counting_frames():
+                    nonlocal frames_read
+                    stream = _stream_roi_gray_frames(
+                        video_path,
+                        start_sec=read_start_s,
+                        duration_sec=read_dur_s,
+                        roi_px=roi_px,
+                        out_wh=out_wh,
+                        fps=fps,
+                        accurate_seek=use_accurate_seek,
+                    )
+                    for item in stream:
+                        frames_read += 1
+                        yield item
+
+                events = detect_subtitle_events(
+                    _counting_frames(),
+                    fps=fps,
+                    start_offset_ms=int(round(read_start_s * 1000.0)),
+                    iou_threshold=iou_threshold,
+                    min_confirm_frames=2,
+                )
+                if (not is_last) and read_dur_s >= 5.0:
+                    min_expected = max(3, int(read_dur_s * fps * 0.35))
+                    if frames_read < min_expected:
+                        raise RuntimeError(
+                            f"Chunk {c_idx} decoded too few frames ({frames_read} < {min_expected})"
+                        )
+
+                chunk_stats: Dict[str, int] = {"recovered": 0}
+                raw_cues = ocr_events_concat_batch(
+                    events,
+                    ocr_fn=_run_ocr,
+                    roi_px=roi_px,
+                    video_wh=(vw, vh),
+                    batch_size=batch_size,
+                    min_text_height=28,
+                    conf_threshold=conf_threshold,
+                    max_canvas_height=1080,
+                    retry_low_conf=retry_low_conf,
+                    retry_threshold=retry_threshold,
+                    stats_out=chunk_stats,
+                )
+
+                # Deterministic seam ownership: each cue belongs to the chunk holding its midpoint
+                owned_cues: List[Dict[str, Any]] = []
+                for cue in raw_cues:
+                    mid_ms = (int(cue["start_ms"]) + int(cue["end_ms"])) * 0.5
+                    if is_last:
+                        if own_start_ms <= mid_ms <= own_end_ms:
+                            owned_cues.append(cue)
+                    elif own_start_ms <= mid_ms < own_end_ms:
+                        owned_cues.append(cue)
+
+                c_path = ckpt_dir / f"chunk_{c_idx:04d}.json"
+                _atomic_write_json(
+                    c_path,
+                    {
+                        "chunk_index": c_idx,
+                        "start_sec": start_s,
+                        "duration_sec": dur_s,
+                        "frames_read": frames_read,
+                        "events_detected": len(events),
+                        "recovered": int(chunk_stats.get("recovered", 0)),
+                        "cues": owned_cues,
+                    },
+                )
+                return c_idx, owned_cues, int(chunk_stats.get("recovered", 0))
+            except cancellation.TaskCancelled:
+                raise
+            except Exception as exc:
+                last_err = exc
+                if attempt >= retries_limit:
+                    raise
+        assert last_err is not None
+        raise last_err
 
     eff_workers = (
         max(1, min(4, int(max_workers)))
@@ -1448,8 +2352,9 @@ def extract_hardsub_cues(
     if pending_chunks:
         if eff_workers == 1 or len(pending_chunks) == 1:
             for ch_info in pending_chunks:
-                c_idx, raw_cues = _process_chunk(ch_info)
+                c_idx, raw_cues, rec_cnt = _process_chunk(ch_info)
                 chunk_results[c_idx] = raw_cues
+                recovered_total += rec_cnt
                 completed_ids.add(c_idx)
                 done_cnt += 1
                 _save_manifest()
@@ -1464,8 +2369,9 @@ def extract_hardsub_cues(
             with ThreadPoolExecutor(max_workers=eff_workers) as pool:
                 futs = {pool.submit(_process_chunk, ch): ch[0] for ch in pending_chunks}
                 for fut in as_completed(futs):
-                    c_idx, raw_cues = fut.result()
+                    c_idx, raw_cues, rec_cnt = fut.result()
                     chunk_results[c_idx] = raw_cues
+                    recovered_total += rec_cnt
                     completed_ids.add(c_idx)
                     done_cnt += 1
                     _save_manifest()
@@ -1484,7 +2390,12 @@ def extract_hardsub_cues(
     for c_idx in sorted(chunk_results.keys()):
         all_raw.extend(chunk_results[c_idx])
 
-    no_wm, wm_removed = filter_static_watermarks(all_raw, total_dur_ms=total_dur_ms, max_persist_ratio=0.40)
+    box_cleaned, box_stats = filter_boxes_and_rebuild_text(
+        all_raw,
+        total_dur_ms=total_dur_ms,
+        baseline_info=baseline_info,
+    )
+    no_wm, wm_removed = filter_static_watermarks(box_cleaned, total_dur_ms=total_dur_ms, max_persist_ratio=0.40)
     cleaned_ocr: List[Dict[str, Any]] = []
     for c in no_wm:
         txt = clean_ocr_subtitle_text(c.get("source_text", ""))
@@ -1502,6 +2413,10 @@ def extract_hardsub_cues(
         "cached": cached_count,
         "duplicates": dup_merged,
         "watermarks_removed": wm_removed,
+        "box_watermarks_removed": box_stats["box_watermarks_removed"],
+        "spatial_outliers_removed": box_stats["spatial_outliers_removed"],
+        "recovered_cues": recovered_total,
+        "ocr_calibrated": bool(baseline_info is not None),
         "dropped_garbage": pp_stats["dropped_garbage"],
         "overlaps_fixed": pp_stats["overlaps_fixed"],
         "qa": qa,

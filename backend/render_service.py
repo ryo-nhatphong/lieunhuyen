@@ -1249,6 +1249,74 @@ def _build_pacing_audio_filter(
     return ";".join(parts)
 
 
+def _compute_narration_schedule(
+    valid_cues: List[Dict[str, Any]],
+    offset_ms: int,
+    max_drift_ms: int = 350,
+    min_gap_ms: int = 20,
+) -> List[Tuple[Dict[str, Any], int, int]]:
+    """
+    Single source of truth for Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap).
+    Returns list of (cue_dict, sched_start_ms_rel, sched_end_ms_rel) relative to offset_ms so
+    TTS PCM mixing and burned-in ASS subtitles stay locked to the exact same millisecond.
+    """
+    cur_playhead_ms = 0
+    scheduled: List[Tuple[Dict[str, Any], int, int]] = []
+    for c in valid_cues:
+        orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
+        if orig_start >= cur_playhead_ms:
+            sched_start = orig_start
+        else:
+            sched_start = min(orig_start + max_drift_ms, cur_playhead_ms + min_gap_ms)
+        rel_rate = max(0.25, float(c.get("tts_playback_rate") or 1.0))
+        raw_c_dur = int(c.get("tts_duration_ms") or max(0, int(c.get("end_ms", 0)) - int(c.get("start_ms", 0))))
+        c_dur = max(0, int(round(raw_c_dur / rel_rate)))
+        sched_end = sched_start + c_dur
+        cur_playhead_ms = sched_end
+        scheduled.append((c, sched_start, sched_end))
+    return scheduled
+
+
+def _sync_render_cues_with_narration(
+    render_cues: List[Dict[str, Any]],
+    valid_tts_cues: List[Dict[str, Any]],
+    offset_ms: int,
+) -> List[Dict[str, Any]]:
+    """
+    Align burned-in subtitle timings with the exact TTS narration schedule so Video, Subtitles,
+    and Dubbed Audio stay 3-way synchronized:
+      - Subtitle appears at the exact millisecond the voice begins (0ms offset).
+      - Subtitle stays on screen until the voice finishes (clamped before the next cue).
+    """
+    if not valid_tts_cues:
+        return render_cues
+
+    schedule = _compute_narration_schedule(valid_tts_cues, offset_ms=offset_ms)
+    by_id: Dict[int, Tuple[int, int]] = {}
+    for c, s_rel, e_rel in schedule:
+        by_id[id(c)] = (s_rel + offset_ms, e_rel + offset_ms)
+
+    synced: List[Dict[str, Any]] = []
+    for c in render_cues:
+        mc = dict(c)
+        timing = by_id.get(id(c))
+        if timing is not None:
+            s_abs, e_abs = timing
+            mc["start_ms"] = s_abs
+            mc["end_ms"] = max(s_abs + 200, int(mc.get("end_ms", 0)), e_abs)
+        synced.append(mc)
+
+    # Clamp end_ms so adjacent subtitle lines never overlap on screen
+    for i in range(len(synced) - 1):
+        nxt_start = int(synced[i + 1].get("start_ms", 0))
+        cur_start = int(synced[i].get("start_ms", 0))
+        if nxt_start > cur_start + 80:
+            synced[i]["end_ms"] = min(int(synced[i].get("end_ms", 0)), nxt_start - 20)
+            if synced[i]["end_ms"] <= cur_start:
+                synced[i]["end_ms"] = cur_start + 80
+    return synced
+
+
 def _build_timeline_narration_track(
     project_dir: Path,
     cues: List[Dict[str, Any]],
@@ -1272,18 +1340,9 @@ def _build_timeline_narration_track(
     if not valid:
         return None
 
-    # Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap synced with Timeline & Preview)
-    MAX_DRIFT_MS = 350
-    cur_playhead_ms = 0
+    # Anchor-Leash Ripple Scheduling (shared single source of truth with burned subtitles)
     scheduled_items: List[Tuple[Path, int, float, float]] = []
-    for c in valid:
-        orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
-        if orig_start >= cur_playhead_ms:
-            sched_start = orig_start
-        else:
-            sched_start = min(orig_start + MAX_DRIFT_MS, cur_playhead_ms + 20)
-        c_dur = int(c.get("tts_duration_ms") or max(0, int(c.get("end_ms", 0)) - int(c.get("start_ms", 0))))
-        cur_playhead_ms = sched_start + c_dur
+    for c, sched_start, _sched_end in _compute_narration_schedule(valid, offset_ms=offset_ms):
         rel_rate = float(c.get("tts_playback_rate") or 1.0)
         scheduled_items.append((project_dir / c["tts_file"], sched_start, float(c.get("volume", 1.0)), rel_rate))
 
@@ -2217,6 +2276,10 @@ def _export_project_video_impl(
             tts_file = c.get("tts_file")
             if tts_file and (project_dir / tts_file).exists():
                 valid_tts_cues.append(c)
+    if valid_tts_cues:
+        # Lock burned-in subtitle start/end to the exact TTS narration schedule (0ms voice-sub offset)
+        # while preserving valid_tts_cues unmodified so narration scheduling never double-shifts.
+        render_cues = _sync_render_cues_with_narration(render_cues, valid_tts_cues, eff_offset_ms)
 
     mixed_audio_path = temp_dir / "mixed_audio.m4a"
     audio_cache_dir = project_dir / "_render_cache" / "audio"

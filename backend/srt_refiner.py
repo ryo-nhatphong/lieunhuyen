@@ -299,6 +299,11 @@ def refine_cues_with_hardsub_ocr(
         from rapidocr_onnxruntime import RapidOCR
     except ImportError:
         return 0
+    try:
+        from backend.hardsub_ocr import _create_rapid_ocr, clean_ocr_subtitle_text
+    except Exception:
+        _create_rapid_ocr = None
+        clean_ocr_subtitle_text = lambda s: str(s or "").strip()  # noqa: E731
 
     region = blur_region
     if region is not None and not region.get("enabled", True):
@@ -334,7 +339,10 @@ def refine_cues_with_hardsub_ocr(
     bw = max(16, min(vw - bx, int(round((float(region.get("w_pct", 90.0)) / 100.0) * vw))))
     bh = max(16, min(vh - by, int(round((float(region.get("h_pct", 16.0)) / 100.0) * vh))))
 
-    ocr_engine = RapidOCR()
+    try:
+        ocr_engine = _create_rapid_ocr() if _create_rapid_ocr is not None else RapidOCR()
+    except Exception:
+        ocr_engine = RapidOCR()
     refined = 0
 
     with tempfile.TemporaryDirectory(prefix="cw_hyb_ocr_") as tmp:
@@ -361,7 +369,7 @@ def refine_cues_with_hardsub_ocr(
                 if not ocr_res:
                     return idx, ""
                 lines = [str(item[1]).strip() for item in ocr_res if len(item) >= 2 and float(item[2]) >= 0.55]
-                return idx, " ".join(lines).strip()
+                return idx, clean_ocr_subtitle_text("\n".join(lines))
             except Exception:
                 return idx, ""
             finally:
@@ -437,7 +445,7 @@ def refine_cues_with_hardsub_ocr(
                     if not ocr_res:
                         return idx, ""
                     lines = [str(item[1]).strip() for item in ocr_res if len(item) >= 2 and float(item[2]) >= 0.55]
-                    return idx, " ".join(lines).strip()
+                    return idx, clean_ocr_subtitle_text("\n".join(lines))
                 except Exception:
                     return idx, ""
 
