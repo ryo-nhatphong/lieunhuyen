@@ -3,6 +3,14 @@
 **Ngày phát hành:** 2026-12-27  
 **Nhánh / Tag:** `v3.4.2`
 
+## Gói Windows x64
+
+[Tải CineWeave Studio 3.4.2](https://raw.githubusercontent.com/ryo-nhatphong/lieunhuyen/refs/heads/release-assets/v3.4.2/CineWeave-Studio-3.4.2-win-x64.zip) · [Mã SHA-256 của gói ZIP](https://raw.githubusercontent.com/ryo-nhatphong/lieunhuyen/refs/heads/release-assets/v3.4.2/CineWeave-Studio-3.4.2-win-x64.zip.sha256)
+
+Giải nén vào thư mục mới và chạy `Cai_Dat_Tat_Ca.bat` khi có Internet. Gói này đã cập nhật hướng dẫn, bỏ kho khóa cục bộ và biên dịch lại launcher 3.4.2.0 bằng Mono. Launcher chưa ký số và chưa được chạy thử trên Windows. Mục **Source code** của GitHub vẫn trỏ tới tag gốc với launcher cũ.
+
+**Kiểm tra lại trên Linux** — 11/11 mô-đun và 23/23 kiểm thử JavaScript đạt. Python có 239 ca đạt, 1 bỏ qua và 4 lỗi cũng tái hiện trên bản gốc. Ba ca kiểm tra xuất video khi thiếu giọng đọc và một ca kiểm tra OCR tại ranh giới đoạn sau khi FFmpeg thử lại. Hãy kiểm tra đủ giọng đọc và rà soát phụ đề trước khi xuất phim dài.
+
 ---
 
 ## 1. Hardsub OCR v4.4 — Chuẩn Xác & Ổn Định Cho Phim Dài (`backend/hardsub_ocr.py`, `backend/hardsub_detector.py`, `backend/srt_refiner.py`)
@@ -82,7 +90,7 @@
 
 ---
 
-## 6. Kết Quả Kiểm Thử
+## 6. Kết quả kiểm thử được ghi nhận khi phát hành lần đầu
 - **Backend Python (`pytest`):** Pass toàn bộ 9 bộ test (`test_hardsub_ocr_v43.py`, `test_v342_upgrades.py`, `test_layout_linker.py`, `test_stt_rate_limit_v43.py`, `test_qa_pacing_drift.py`, `test_qa33_audit.py`, `test_video_merge.py`, `test_qa_chapter_timestamps.py`, `test_qa_cpu_only.py` — **50/50 PASSED**).
 - **Frontend JS (`node --test`):** Pass toàn bộ 7 bộ test (`test_timeline_engine.js`, `test_qa_timeline_close.js`, `test_qa_timeline_switch.js`, `test_qa_editor_image.js`, `test_qa_editor_selection.js`, `test_tab_store.js`, `test_tm_context_ui.js` — **23/23 PASSED**).
 - **Kiểm chứng chéo Python ↔ JS trên dữ liệu thực tế (6.308 câu):** `Max diff = 0ms` trên tất cả mốc phụ đề và giọng đọc.

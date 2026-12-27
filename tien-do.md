@@ -1,10 +1,12 @@
 # BÁO CÁO TIẾN ĐỘ & NHẬT KÝ NÂNG CẤP DỰ ÁN CINEWEAVE STUDIO
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
-> **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
+> **Nhánh phát hành:** `v3.4.2` · Trang chủ trên `main`
 > **Phiên bản hiện tại:** `v3.4.2`
 > **Cập nhật lần cuối:** 2026-12-27
 > **Trạng thái v3.3.2 (lưu lịch sử):** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
+
+- Cập nhật gói Windows 3.4.2, launcher 3.4.2.0, README và hướng dẫn. Bỏ theo dõi tệp kho khóa cục bộ. Giữ nguyên tag gốc.
 
 ---
 
