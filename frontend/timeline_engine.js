@@ -201,12 +201,14 @@
       let ttsStartR = -1;
       let ttsEndR = -1;
       let ttsDurR = 0;
+      let effPlaybackRate = 1.0;
       let driftR = 0;
       let subStartR = mappedStartR;
       let subEndR = mappedEndR;
 
       if (hasVoice) {
         const relRate = Math.max(0.25, Number(c.tts_playback_rate) || 1.0);
+        effPlaybackRate = relRate;
         ttsDurR = Math.max(0, _roundHalfToEven(ttsDurRaw / relRate));
         ttsStartR =
           mappedStartR >= curPlayheadR
@@ -240,11 +242,34 @@
         ttsStartR,
         ttsEndR,
         ttsDurR,
+        ttsDurRaw,
+        effPlaybackRate,
         driftR,
         subStartR,
         subEndR,
         overflow: false,
       };
+    }
+
+    // Anti-overflow pass matching backend/render_service.py::_compute_narration_schedule_with_rates
+    const MAX_OVERFLOW_RATE = 1.55;
+    for (let k = 0; k < voicedIndices.length - 1; k++) {
+      const cur = items[voicedIndices[k]];
+      const nxt = items[voicedIndices[k + 1]];
+      if (cur.ttsDurRaw > 0) {
+        const deadline = nxt.ttsStartR - RIPPLE_GAP_MS;
+        if (cur.ttsEndR > deadline && deadline > cur.ttsStartR + MIN_CLAMP_GAP_MS) {
+          const availMs = deadline - cur.ttsStartR;
+          const neededRate = cur.ttsDurRaw / availMs;
+          const bumped = Math.min(MAX_OVERFLOW_RATE, Math.max(cur.effPlaybackRate, neededRate));
+          const effRate = _roundHalfToEven(bumped * 10000) / 10000;
+          const effDur = Math.max(0, _roundHalfToEven(cur.ttsDurRaw / effRate));
+          cur.effPlaybackRate = effRate;
+          cur.ttsEndR = bumped < MAX_OVERFLOW_RATE ? Math.min(cur.ttsStartR + effDur, deadline) : (cur.ttsStartR + effDur);
+          cur.ttsDurR = Math.max(0, cur.ttsEndR - cur.ttsStartR);
+          cur.subEndR = Math.max(cur.subStartR + MIN_SUB_DUR_MS, cur.mappedEndR, cur.ttsEndR);
+        }
+      }
     }
 
     // Clamp adjacent subtitles so consecutive lines never overlap on screen

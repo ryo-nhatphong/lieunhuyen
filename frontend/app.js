@@ -2542,7 +2542,7 @@ function syncPlaybackLoop() {
       _preloadNextVoicedTts(cues, hit.nextVoicedIdx);
     }
     const liveTtsVol = Math.max(0, Math.min(1.0, (audSettings.tts_volume ?? 1.0) * (activeCue.volume ?? 1.0)));
-    const liveRate = Math.max(0.5, Math.min(2.0, activeCue.tts_playback_rate || 1.0));
+    const liveRate = Math.max(0.5, Math.min(2.0, hit.sched.effPlaybackRate || activeCue.tts_playback_rate || 1.0));
     ttsAudio.volume = liveTtsVol;
     if (Math.abs((ttsAudio.playbackRate || 1.0) - liveRate) > 0.01) {
       ttsAudio.playbackRate = liveRate;

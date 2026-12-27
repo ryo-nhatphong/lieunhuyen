@@ -1249,19 +1249,23 @@ def _build_pacing_audio_filter(
     return ";".join(parts)
 
 
-def _compute_narration_schedule(
+def _compute_narration_schedule_with_rates(
     valid_cues: List[Dict[str, Any]],
     offset_ms: int,
     max_drift_ms: int = 350,
     min_gap_ms: int = 20,
-) -> List[Tuple[Dict[str, Any], int, int]]:
+    max_overflow_rate: float = 1.55,
+) -> List[Tuple[Dict[str, Any], int, int, float]]:
     """
-    Single source of truth for Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap).
-    Returns list of (cue_dict, sched_start_ms_rel, sched_end_ms_rel) relative to offset_ms so
-    TTS PCM mixing and burned-in ASS subtitles stay locked to the exact same millisecond.
+    Single source of truth for Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap)
+    with a second anti-overflow pass for ceiling-capped cues:
+      - If a cue's TTS still bleeds past (next_start - min_gap_ms), bump its effective
+        playback rate (up to max_overflow_rate, default 1.55x) so it finishes cleanly
+        before the next cue starts without overlapping voices or cutting subtitles early.
+    Returns list of (cue_dict, sched_start_ms_rel, sched_end_ms_rel, eff_playback_rate).
     """
     cur_playhead_ms = 0
-    scheduled: List[Tuple[Dict[str, Any], int, int]] = []
+    raw_items: List[Tuple[Dict[str, Any], int, int, int, float]] = []
     for c in valid_cues:
         orig_start = max(0, int(c.get("start_ms", 0)) - offset_ms)
         if orig_start >= cur_playhead_ms:
@@ -1273,8 +1277,49 @@ def _compute_narration_schedule(
         c_dur = max(0, int(round(raw_c_dur / rel_rate)))
         sched_end = sched_start + c_dur
         cur_playhead_ms = sched_end
-        scheduled.append((c, sched_start, sched_end))
+        raw_items.append((c, sched_start, sched_end, raw_c_dur, rel_rate))
+
+    scheduled: List[Tuple[Dict[str, Any], int, int, float]] = []
+    n = len(raw_items)
+    for i in range(n):
+        c, sched_start, sched_end, raw_c_dur, rel_rate = raw_items[i]
+        eff_rate = rel_rate
+        if i + 1 < n and raw_c_dur > 0:
+            next_start = raw_items[i + 1][1]
+            deadline = next_start - min_gap_ms
+            if sched_end > deadline and deadline > sched_start + 80:
+                avail_ms = deadline - sched_start
+                needed_rate = raw_c_dur / float(avail_ms)
+                bumped = min(max_overflow_rate, max(rel_rate, needed_rate))
+                eff_rate = round(bumped, 4)
+                eff_dur = max(0, int(round(raw_c_dur / eff_rate)))
+                sched_end = min(sched_start + eff_dur, deadline) if bumped < max_overflow_rate else (sched_start + eff_dur)
+        scheduled.append((c, sched_start, sched_end, eff_rate))
     return scheduled
+
+
+def _compute_narration_schedule(
+    valid_cues: List[Dict[str, Any]],
+    offset_ms: int,
+    max_drift_ms: int = 350,
+    min_gap_ms: int = 20,
+    max_overflow_rate: float = 1.55,
+) -> List[Tuple[Dict[str, Any], int, int]]:
+    """
+    Single source of truth for Anchor-Leash Ripple Scheduling (MAX_DRIFT_MS = 350, +20ms gap).
+    Returns list of (cue_dict, sched_start_ms_rel, sched_end_ms_rel) relative to offset_ms so
+    TTS PCM mixing and burned-in ASS subtitles stay locked to the exact same millisecond.
+    """
+    return [
+        (c, s_rel, e_rel)
+        for c, s_rel, e_rel, _rate in _compute_narration_schedule_with_rates(
+            valid_cues,
+            offset_ms=offset_ms,
+            max_drift_ms=max_drift_ms,
+            min_gap_ms=min_gap_ms,
+            max_overflow_rate=max_overflow_rate,
+        )
+    ]
 
 
 def _sync_render_cues_with_narration(
@@ -1341,10 +1386,15 @@ def _build_timeline_narration_track(
         return None
 
     # Anchor-Leash Ripple Scheduling (shared single source of truth with burned subtitles)
-    scheduled_items: List[Tuple[Path, int, float, float]] = []
-    for c, sched_start, _sched_end in _compute_narration_schedule(valid, offset_ms=offset_ms):
-        rel_rate = float(c.get("tts_playback_rate") or 1.0)
-        scheduled_items.append((project_dir / c["tts_file"], sched_start, float(c.get("volume", 1.0)), rel_rate))
+    schedule = _compute_narration_schedule_with_rates(valid, offset_ms=offset_ms)
+    scheduled_items: List[Tuple[Path, int, Optional[int], float, float]] = []
+    for i, (c, sched_start, _sched_end, eff_rate) in enumerate(schedule):
+        max_end_ms: Optional[int] = None
+        if i + 1 < len(schedule):
+            nxt_start = schedule[i + 1][1]
+            if nxt_start > sched_start + 80:
+                max_end_ms = nxt_start - 20
+        scheduled_items.append((project_dir / c["tts_file"], sched_start, max_end_ms, float(c.get("volume", 1.0)), eff_rate))
 
     sample_rate = 24000
     total_samples = max(sample_rate, int(round(total_dur_sec * sample_rate)))
@@ -1357,18 +1407,26 @@ def _build_timeline_narration_track(
         decode_workers = min(12, max(6, os.cpu_count() or 6))
         with ThreadPoolExecutor(max_workers=decode_workers) as pool:
             fut_map = {
-                pool.submit(_decode_tts_pcm, tts_abs, vol, rel_rate): sched_ms
-                for tts_abs, sched_ms, vol, rel_rate in scheduled_items
+                pool.submit(_decode_tts_pcm, tts_abs, vol, eff_rate): (sched_ms, max_end_ms)
+                for tts_abs, sched_ms, max_end_ms, vol, eff_rate in scheduled_items
             }
             for fut in as_completed(fut_map):
                 cancellation.check_cancelled()
-                sched_ms = fut_map[fut]
+                sched_ms, max_end_ms = fut_map[fut]
                 pcm = fut.result()
                 if pcm.size == 0:
                     continue
                 start_idx = max(0, int(round((sched_ms / 1000.0) * sample_rate)))
                 if start_idx >= total_samples:
                     continue
+                if max_end_ms is not None:
+                    max_samples = max(0, int(round(((max_end_ms - sched_ms) / 1000.0) * sample_rate)))
+                    if max_samples > 0 and pcm.size > max_samples:
+                        pcm = pcm[:max_samples].copy()
+                        fade_len = min(360, pcm.size // 4)  # 15ms smooth linear fade-out @ 24kHz
+                        if fade_len > 1:
+                            ramp = np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                            pcm[-fade_len:] = np.rint(pcm[-fade_len:].astype(np.float32) * ramp).astype(np.int32)
                 end_idx = min(total_samples, start_idx + pcm.size)
                 mix_buf[start_idx:end_idx] += pcm[: end_idx - start_idx]
 

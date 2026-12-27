@@ -67,12 +67,14 @@ test('computeUnifiedSchedule locks video, subtitle, and TTS with 0ms start offse
   assert.equal(sUnv.hasVoice, false);
   assert.equal(sched.voicedIndices.length, 4);
 
-  // Cue 2 rippled to 2140, rate-divided dur = 2000 / 1.25 = 1600 -> end 3740
+  // Cue 2 rippled to 2140; raw 2000ms at 1.25x (1600ms) bleeds past cue 3 (2850),
+  // so anti-overflow pass bumps effPlaybackRate up to 1.55x -> dur 1290ms, end 3430ms
   assert.equal(s2.ttsStartR, 2140);
-  assert.equal(s2.ttsDurR, 1600);
-  assert.equal(s2.ttsEndR, 3740);
+  assert.equal(s2.effPlaybackRate, 1.55);
+  assert.equal(s2.ttsDurR, 1290);
+  assert.equal(s2.ttsEndR, 3430);
 
-  // Cue 3 mapped start = 2500, prev ends 3740, drift capped at 350 -> 2850
+  // Cue 3 mapped start = 2500, prev ends 3740 in pass 1, drift capped at 350 -> 2850
   assert.equal(s3.ttsStartR, 2850);
   assert.equal(s3.driftR, 350);
   assert.equal(s3.overflow, true);
