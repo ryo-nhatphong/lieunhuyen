@@ -460,8 +460,8 @@ class BilibiliService:
             return None
 
         output_mp4.parent.mkdir(parents=True, exist_ok=True)
-        tmp_v = output_mp4.parent / f"_bili_v_{int(time.time()*1000)}.m4s"
-        tmp_a = output_mp4.parent / f"_bili_a_{int(time.time()*1000)}.m4s"
+        tmp_v = output_mp4.parent / "_v.m4s"
+        tmp_a = output_mp4.parent / "_a.m4s"
         try:
             if progress_callback:
                 progress_callback(18, 100, f"⚡ Đang tải Bilibili DASH {v_height}p (Video + Audio 16 luồng)...")
@@ -601,6 +601,9 @@ class BilibiliService:
                     output_mp4=output_mp4,
                     progress_callback=progress_callback,
                 )
+            except OSError:
+                # Never silently downgrade to 720p on filesystem/MAX_PATH/disk errors
+                raise
             except Exception as dash_err:
                 print(f"[BilibiliService] DASH 1080p fallback to single MP4: {dash_err}")
                 dash_info = None

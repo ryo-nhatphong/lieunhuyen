@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -70,30 +71,68 @@ def _import_cv2():
         ) from exc
 
 
-def _create_rapid_ocr():
+def _detect_ocr_gpu_provider() -> Optional[str]:
+    """Return 'cuda' or 'dml' if onnxruntime exposes a usable GPU provider, else None."""
+    try:
+        import onnxruntime as ort
+        providers = set(ort.get_available_providers() or [])
+        if "CUDAExecutionProvider" in providers:
+            return "cuda"
+        if "DmlExecutionProvider" in providers:
+            return "dml"
+    except Exception:
+        pass
+    return None
+
+
+def _create_rapid_ocr(intra_threads: Optional[int] = None, allow_gpu: bool = True):
     try:
         from rapidocr_onnxruntime import RapidOCR
     except ImportError as exc:
         raise OcrDependencyMissing(
             "Thiếu thư viện RapidOCR (rapidocr-onnxruntime). Cài đặt: pip install rapidocr-onnxruntime"
         ) from exc
-    desired_kwargs = {
+
+    desired_kwargs: Dict[str, Any] = {
         "use_angle_cls": False,
         "use_cls": False,
         "det_limit_side_len": 1280,
         "det_db_box_thresh": 0.45,
         "det_db_unclip_ratio": 1.8,
     }
+    if intra_threads is not None and int(intra_threads) > 0:
+        desired_kwargs["intra_op_num_threads"] = int(intra_threads)
+
+    gpu_provider = _detect_ocr_gpu_provider() if allow_gpu else None
+    gpu_kwargs: Dict[str, Any] = {}
+    if gpu_provider == "cuda":
+        gpu_kwargs = {"use_cuda": True, "det_use_cuda": True, "rec_use_cuda": True}
+    elif gpu_provider == "dml":
+        gpu_kwargs = {"use_dml": True, "det_use_dml": True, "rec_use_dml": True}
+
     try:
         params = inspect.signature(RapidOCR.__init__).parameters
         accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-        kwargs = (
-            desired_kwargs
+        base_kw = (
+            dict(desired_kwargs)
             if accepts_var_kw
             else {k: v for k, v in desired_kwargs.items() if k in params}
         )
-        if kwargs:
-            return RapidOCR(**kwargs)
+        if gpu_kwargs:
+            filtered_gpu = (
+                dict(gpu_kwargs)
+                if accepts_var_kw
+                else {k: v for k, v in gpu_kwargs.items() if k in params}
+            )
+            if filtered_gpu:
+                try:
+                    inst = RapidOCR(**{**base_kw, **filtered_gpu})
+                    print(f"[HardsubOCR] RapidOCR initialized with GPU provider: {gpu_provider}")
+                    return inst
+                except Exception as gpu_err:
+                    print(f"[HardsubOCR] GPU provider ({gpu_provider}) failed, falling back to CPU: {gpu_err}")
+        if base_kw:
+            return RapidOCR(**base_kw)
     except TypeError:
         return RapidOCR()
     except Exception:
@@ -527,6 +566,12 @@ def detect_subtitle_events(
         ev_candidates = [(it[0], it[4], it[3], it[5]) for it in pending_items]
         ev_frame_count = len(pending_items)
 
+    try:
+        import cv2 as _cv2_fast
+    except ImportError:
+        _cv2_fast = None
+
+    prev_small: Optional[np.ndarray] = None
     for frame_idx, gray in frames:
         h, w = gray.shape[:2]
         if downsample_for_mask and w >= 480 and h >= 80:
@@ -535,6 +580,21 @@ def detect_subtitle_events(
         else:
             small = gray
             scale_back = 1
+
+        # Static-frame fast path: skip expensive morphology/Sobel when <0.15% of ROI pixels changed
+        if prev_small is not None and small.shape == prev_small.shape and pending_kind is None:
+            if _cv2_fast is not None:
+                diff_px = int(np.count_nonzero(_cv2_fast.absdiff(small, prev_small) > 22))
+            else:
+                diff_px = int(np.count_nonzero(np.abs(small.astype(np.int16) - prev_small.astype(np.int16)) > 22))
+            if diff_px < max(15, int(small.size * 0.0015)):
+                if active and ev_frame_count >= 2:
+                    ev_end_idx = frame_idx
+                    ev_frame_count += 1
+                    continue
+                if not active:
+                    continue
+        prev_small = small
 
         mask, core, score = compute_stroke_features(small, morph_k=7 if scale_back == 2 else 9)
         px_thresh = (
@@ -1935,20 +1995,89 @@ def cues_to_srt(cues: Sequence[Dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 
 
+_HWACCEL_STATE: Dict[str, Any] = {"checked": False, "method": None, "disabled": False}
+_HWACCEL_LOCK = threading.Lock()
+
+
+def _detect_ffmpeg_hwaccel() -> Optional[str]:
+    """Detect a fast FFmpeg hardware decode backend (Windows d3d11va) once per process."""
+    with _HWACCEL_LOCK:
+        if _HWACCEL_STATE["disabled"]:
+            return None
+        if _HWACCEL_STATE["checked"]:
+            return _HWACCEL_STATE["method"]
+        _HWACCEL_STATE["checked"] = True
+        if os.name == "nt":
+            try:
+                res = subprocess.run(
+                    [FFMPEG_EXE, "-hide_banner", "-hwaccels"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                hw_out = (res.stdout or "").lower()
+                if "d3d11va" in hw_out:
+                    _HWACCEL_STATE["method"] = "d3d11va"
+                elif "dxva2" in hw_out:
+                    _HWACCEL_STATE["method"] = "dxva2"
+            except Exception:
+                _HWACCEL_STATE["method"] = None
+        return _HWACCEL_STATE["method"]
+
+
 def _stream_roi_gray_frames(
     video_path: Path,
     start_sec: float,
     duration_sec: float,
     roi_px: Tuple[int, int, int, int],
     out_wh: Tuple[int, int],
-    fps: float = 5.0,
+    fps: float = 4.0,
     accurate_seek: bool = False,
 ) -> Iterable[Tuple[int, np.ndarray]]:
     """
     Stream grayscale ROI frames directly from FFmpeg pipe without temp images on disk.
-    Drains stderr in a background daemon thread (prevents pipe buffer deadlocks), checks exit
-    code on normal EOF, and supports hybrid accurate seeking as a retry fallback.
+    Uses Windows GPU hardware decode (d3d11va) when available with instant CPU fallback,
+    drains stderr in a background daemon thread, checks exit code on normal EOF, and
+    supports hybrid accurate seeking as a retry fallback.
     """
+    hw_method = _detect_ffmpeg_hwaccel()
+    if hw_method:
+        yielded_any = False
+        try:
+            for item in _stream_roi_gray_frames_impl(
+                video_path, start_sec, duration_sec, roi_px, out_wh,
+                fps=fps, accurate_seek=accurate_seek, hwaccel=hw_method,
+            ):
+                yielded_any = True
+                yield item
+            if yielded_any:
+                return
+        except cancellation.TaskCancelled:
+            raise
+        except Exception as hw_err:
+            if yielded_any:
+                raise
+            print(f"[HardsubOCR] FFmpeg hwaccel ({hw_method}) failed, falling back to CPU: {hw_err}")
+        with _HWACCEL_LOCK:
+            _HWACCEL_STATE["disabled"] = True
+
+    yield from _stream_roi_gray_frames_impl(
+        video_path, start_sec, duration_sec, roi_px, out_wh,
+        fps=fps, accurate_seek=accurate_seek, hwaccel=None,
+    )
+
+
+def _stream_roi_gray_frames_impl(
+    video_path: Path,
+    start_sec: float,
+    duration_sec: float,
+    roi_px: Tuple[int, int, int, int],
+    out_wh: Tuple[int, int],
+    fps: float = 4.0,
+    accurate_seek: bool = False,
+    hwaccel: Optional[str] = None,
+) -> Iterable[Tuple[int, np.ndarray]]:
     cx, cy, cw, ch = roi_px
     out_w, out_h = out_wh
     eff_start = max(0.0, float(start_sec))
@@ -1962,8 +2091,12 @@ def _stream_roi_gray_frames(
         "-loglevel",
         "error",
         "-threads",
-        "1",
+        "2",
     ]
+    if hwaccel:
+        cmd.extend(["-hwaccel", hwaccel])
+    else:
+        cmd.extend(["-flags2", "fast"])
     if accurate_seek and eff_start > 0.0:
         pre_ss = max(0.0, eff_start - 5.0)
         post_ss = max(0.0, eff_start - pre_ss)
@@ -2076,9 +2209,9 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 def extract_hardsub_cues(
     video_path: Path,
     roi: Optional[Dict[str, Any]] = None,
-    fps: float = 5.0,
+    fps: float = 4.0,
     chunk_sec: int = 180,
-    batch_size: int = 6,
+    batch_size: int = 8,
     iou_threshold: float = 0.82,
     conf_threshold: float = 0.55,
     max_workers: Optional[int] = None,
@@ -2089,13 +2222,13 @@ def extract_hardsub_cues(
     chunk_overlap_sec: float = 1.5,
     enable_ocr_roi_calibration: bool = True,
     retry_low_conf: bool = True,
-    retry_threshold: float = 0.82,
+    retry_threshold: float = 0.75,
     max_chunk_retries: int = 2,
 ) -> Dict[str, Any]:
     """
-    Full Mode-1 offline Hardsub OCR extractor (v4.4) with OCR-verified Auto-ROI calibration,
-    background-immune event detection, bounded-canvas Concat-Batch OCR with low-conf recovery,
-    overlapping chunk seams with retry, box-level watermark filtering, and atomic checkpoints.
+    Full Mode-1 offline Hardsub OCR extractor (v4.4+) with GPU auto-detect (FFmpeg d3d11va +
+    RapidOCR CUDA/DirectML), parallel CPU ONNX pool, static-frame fast-path event detection,
+    OCR-verified Auto-ROI calibration, bounded-canvas Concat-Batch OCR, and atomic checkpoints.
     """
     from backend.hardsub_detector import _probe_video_info
 
@@ -2103,13 +2236,35 @@ def extract_hardsub_cues(
     if not video_path.exists():
         raise FileNotFoundError(f"Không tìm thấy video: {video_path}")
 
-    # Verify OCR dependency early so caller can surface HTTP 503 immediately
-    engine_inst = ocr_engine if ocr_engine is not None else _create_rapid_ocr()
-    ocr_lock = threading.Lock()
+    # Verify OCR dependency early so caller can surface HTTP 503 immediately.
+    # On multi-core CPU without GPU, use a 2-engine queue pool so ONNX calls run in parallel.
+    gpu_provider = _detect_ocr_gpu_provider() if ocr_engine is None else None
+    cpu_cnt = os.cpu_count() or 2
+    use_cpu_pool = (
+        ocr_engine is None
+        and gpu_provider is None
+        and cpu_cnt >= 4
+        and (max_workers is None or int(max_workers) >= 2)
+    )
+    if use_cpu_pool:
+        per_engine_threads = max(2, min(4, cpu_cnt // 2))
+        ocr_pool: "queue.Queue[Any]" = queue.Queue()
+        ocr_pool.put(_create_rapid_ocr(intra_threads=per_engine_threads, allow_gpu=False))
+        ocr_pool.put(_create_rapid_ocr(intra_threads=per_engine_threads, allow_gpu=False))
 
-    def _run_ocr(img: np.ndarray):
-        with ocr_lock:
-            return engine_inst(img)
+        def _run_ocr(img: np.ndarray):
+            eng = ocr_pool.get()
+            try:
+                return eng(img)
+            finally:
+                ocr_pool.put(eng)
+    else:
+        engine_inst = ocr_engine if ocr_engine is not None else _create_rapid_ocr(allow_gpu=True)
+        ocr_lock = threading.Lock()
+
+        def _run_ocr(img: np.ndarray):
+            with ocr_lock:
+                return engine_inst(img)
 
     vw, vh, total_dur_ms = _probe_video_info(video_path)
     if max_duration_sec is not None and max_duration_sec > 0:
@@ -2140,8 +2295,8 @@ def extract_hardsub_cues(
     clean_roi, roi_px = _normalize_roi(roi, vw, vh)
     _, _, cw, ch = roi_px
 
-    # Target width <= 1280 preserves crisp CJK strokes while keeping pipe fast on 4K sources
-    target_w = min(cw, 1280)
+    # Target width <= 1024 keeps crisp CJK strokes (~40-55px tall on 1080p) while cutting pipe/mask pixels by 36%
+    target_w = min(cw, 1024)
     target_w = max(32, (target_w // 2) * 2)
     target_h = max(32, (int(round(ch * (target_w / float(max(1, cw))))) // 2) * 2)
     out_wh = (target_w, target_h)

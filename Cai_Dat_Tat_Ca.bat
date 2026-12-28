@@ -125,6 +125,19 @@ if %errorlevel% neq 0 (
 )
 echo.
 echo       -^> [OK] Da cai dat xong 100%% cac goi thu vien!
+"%TARGET_PY%" -c "import onnxruntime as o; p=o.get_available_providers(); exit(0 if ('DmlExecutionProvider' in p or 'CUDAExecutionProvider' in p) else 1)" >nul 2>nul
+if %errorlevel% neq 0 (
+    echo       -^> Dang kich hoat tang toc GPU DirectML cho Hardsub OCR...
+    %TARGET_PIP% install --prefer-binary --force-reinstall --no-deps onnxruntime-directml --quiet >nul 2>nul
+    if %errorlevel% equ 0 (
+        echo       -^> [OK] Da bat tang toc GPU DirectML cho Hardsub OCR!
+    ) else (
+        %TARGET_PIP% install --prefer-binary onnxruntime --quiet >nul 2>nul
+        echo       -^> [Thong bao] Chua cai duoc DirectML, giu che do CPU da luong.
+    )
+) else (
+    echo       -^> [OK] Da co san tang toc GPU cho Hardsub OCR!
+)
 echo.
 
 REM ----------------------------------------------------------------------

@@ -1460,7 +1460,13 @@ def import_media_batch(payload: UnifiedMediaImportPayload) -> Dict[str, Any]:
         if context and (proj_dir / 'project.json').is_file():
             saved = load_project(proj_id)
             return {"project": saved, "sub_source": "existing", "cues_count": len(saved.get("cues", []))}
-        work_dir = workspace_store.partial_dir(context[0]) / episode_key if context else proj_dir
+        short_ep_key = episode_key[:16]
+        if context:
+            p_root = workspace_store.partial_dir(context[0])
+            legacy_dir = p_root / episode_key
+            work_dir = legacy_dir if legacy_dir.exists() else (p_root / short_ep_key)
+        else:
+            work_dir = proj_dir
         work_dir.mkdir(parents=True, exist_ok=True)
         video_path = work_dir / video_filename
         if context and (work_dir / 'project.json').is_file() and video_path.is_file():
