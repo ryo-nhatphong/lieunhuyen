@@ -1,0 +1,5 @@
+# CineWeave Studio — Cursor AI Rules (Standalone v3.4.3)
+Always read and follow `AGENTS.md` and `docs/GUIDELINE_A_TO_Z.md` before running any video dubbing/export task.
+- NEVER write standalone ffmpeg/yt-dlp/whisper/rapidocr/translation/TTS scripts to bypass CineWeave Studio.
+- ALWAYS operate through CineWeave Studio UI (`http://127.0.0.1:8765`) or its official REST APIs (`GET /api/guideline?project_id=<id>` -> Steps 0..6).
+- Keep `hardware_profile = "auto"` (Default - Safe: low <= 1660S, mid 2060S-4060, mid_high 4070S, high >= 5070 Ti, ultra 5090 unbounded) unless the user explicitly asks to override.

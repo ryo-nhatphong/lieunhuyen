@@ -18,6 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from backend.config import FFMPEG_EXE, FONTS_DIR
 from backend.capcut_service import get_video_dimensions
+from backend.hardware_profile import get_active_hardware_profile
 
 _NVENC_AVAILABLE: Optional[bool] = None
 _BEST_ENCODER: Optional[str] = None
@@ -1404,7 +1405,8 @@ def _build_timeline_narration_track(
 
     mix_buf = np.memmap(mix_pcm, dtype=np.int32, mode="w+", shape=(total_samples,))
     try:
-        decode_workers = min(12, max(6, os.cpu_count() or 6))
+        hw_cfg = get_active_hardware_profile()["config"]
+        decode_workers = max(1, min(int(hw_cfg.get("pcm_workers") or 6), max(2, os.cpu_count() or 6)))
         with ThreadPoolExecutor(max_workers=decode_workers) as pool:
             fut_map = {
                 pool.submit(_decode_tts_pcm, tts_abs, vol, eff_rate): (sched_ms, max_end_ms)
@@ -1499,7 +1501,7 @@ _CHAPTER_CACHE_REL = Path("_render_cache") / "chapters"
 _CHAPTER_CACHE_MAX_FILES = 80
 _PARALLEL_CHAPTER_MIN_SEC = 600.0  # Auto-chunk non-paced videos >= 10 minutes
 _CHAPTER_DURATION_SEC = 180.0      # 3-minute chapters for long non-paced videos
-_GLOBAL_RENDER_MAX_WORKERS = min(3, max(2, (os.cpu_count() or 4) // 4))
+_GLOBAL_RENDER_MAX_WORKERS = 8
 _GLOBAL_RENDER_SEMAPHORE = threading.BoundedSemaphore(_GLOBAL_RENDER_MAX_WORKERS)
 
 
@@ -2025,24 +2027,31 @@ def _render_chapters_parallel(
         cached_count = sum(1 for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)
         pending = [j for j in jobs if not (j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0)]
 
-        # Respect per-card/driver safe concurrency; on CPU (libx264), run 2-3 parallel chapter
-        # workers with balanced -threads so serial filtergraphs (trim/avgblur/ass) saturate all cores.
+        # Respect 5-tier Hardware Profile (low/mid/mid_high/high/ultra) & per-driver concurrency.
+        hw_prof = get_active_hardware_profile()
+        hw_tier = hw_prof["effective_tier"]
+        hw_cfg = hw_prof["config"]
+        hw_max_w = max(1, int(hw_cfg.get("render_workers") or 2))
+        hw_threads = int(hw_cfg.get("ffmpeg_threads") or 0)
+
         prof_max_w = int((_VERIFIED_PROFILES.get(encoder_name) or {}).get("max_workers", 2))
         cpu_cnt = os.cpu_count() or 4
-        if len(pending) > 1 and not force_single_worker:
-            if encoder_name != "libx264" and prof_max_w > 1:
-                workers = min(_GLOBAL_RENDER_MAX_WORKERS, prof_max_w, len(pending))
-                per_worker_threads = max(2, cpu_cnt // workers)
+        if len(pending) > 1 and not force_single_worker and hw_max_w > 1:
+            if hw_tier in ("high", "ultra"):
+                workers = min(_GLOBAL_RENDER_MAX_WORKERS, hw_max_w, len(pending))
+                per_worker_threads = hw_threads  # 0 = unbounded full CPU threads
+            elif encoder_name != "libx264" and prof_max_w > 1:
+                workers = min(hw_max_w, prof_max_w, len(pending))
+                per_worker_threads = hw_threads if hw_threads > 0 else max(2, cpu_cnt // workers)
             elif encoder_name == "libx264" and cpu_cnt >= 4:
-                cpu_max_w = 3 if cpu_cnt >= 8 else 2
-                workers = min(cpu_max_w, len(pending))
-                per_worker_threads = max(1, cpu_cnt // workers)
+                workers = min(hw_max_w, len(pending))
+                per_worker_threads = hw_threads if hw_threads > 0 else max(1, cpu_cnt // workers)
             else:
                 workers = 1
-                per_worker_threads = 0
+                per_worker_threads = hw_threads
         else:
             workers = 1
-            per_worker_threads = 0
+            per_worker_threads = hw_threads
 
         results: Dict[int, Path] = {
             j["idx"]: j["cache_file"] for j in jobs if j["cache_file"].is_file() and j["cache_file"].stat().st_size > 0

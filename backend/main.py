@@ -36,6 +36,10 @@ from backend.knowledge_tm import knowledge_tm
 from backend.media_downloader import downloader_svc, parse_input_urls
 from backend.qt_dictionary import qt_engine
 from backend.render_service import export_project_video, FFMPEG_EXE
+from backend.hardware_profile import (
+    TIER_DEFINITIONS,
+    get_active_hardware_profile,
+)
 from backend.export_preflight import inspect as inspect_export
 from capcut_tts_api.models import SubtitleResult, Utterance
 
@@ -327,7 +331,7 @@ class CapCutSTTPayload(BaseModel):
     language: str = "zh-CN"
     smart_merge: bool = True
     mode: str = "audio"  # "audio" | "hardsub"
-    workers: Optional[int] = Field(default=None, ge=1, le=2)
+    workers: Optional[int] = Field(default=None, ge=1, le=6)
     resume: bool = True
     fallback_local_whisper: bool = False
     auto_layout: bool = True
@@ -412,11 +416,15 @@ class BatchTTSPayload(BaseModel):
     only_needed: bool = False
 
 
+class HardwareProfilePayload(BaseModel):
+    mode: str = "auto"  # "auto", "low", "mid", "mid_high", "high", "ultra"
+
+
 class RenderPayload(BaseModel):
     start_sec: Optional[float] = None
     end_sec: Optional[float] = None
     fast_softsub: bool = False
-    quality_mode: str = "original_crf16"  # "original_crf16", "fast_long_film", or "original_stream_copy"
+    quality_mode: str = "auto"  # "auto", "original_crf16", "fast_long_film", or "original_stream_copy"
     custom_output_path: Optional[str] = None
     use_gpu: bool = True
     sample: bool = False
@@ -492,18 +500,26 @@ def health_check() -> Dict[str, Any]:
     qt_stats = qt_engine.get_stats()
     tm_stats = knowledge_tm.get_stats()
     tm_entries = int(tm_stats.get("total_entries") or 0)
+    hw_prof = get_active_hardware_profile()
     return {
         "ok": True,
         "status": "ok",
         "app": "cineweave",
         "display_name": "CineWeave Studio",
-        "version": "3.4.2",
+        "version": "3.4.3",
         "capcut_voices_count": len(capcut_svc.get_voice_catalog()),
         "capcut_vi_voices_count": len(capcut_svc.get_voice_catalog(lang="vi-VN")),
         "gemini_configured": bool(settings.get("gemini_api_keys")),
         "qt_dictionary": qt_stats,
         "knowledge_ready": tm_entries > 0,
         "knowledge_entries": tm_entries,
+        "hardware_profile": {
+            "selected_mode": hw_prof["selected_mode"],
+            "recommended_tier": hw_prof["recommended_tier"],
+            "effective_tier": hw_prof["effective_tier"],
+            "is_override_higher": hw_prof["is_override_higher"],
+            "specs": hw_prof["specs"],
+        },
     }
 
 
@@ -779,7 +795,139 @@ def get_app_settings() -> Dict[str, Any]:
     from backend.key_vault import get_vault_status
     s = _public_settings(load_settings())
     s["vault"] = get_vault_status()
+    s["hardware_profile_info"] = get_active_hardware_profile(s.get("hardware_profile"))
     return s
+
+
+@app.get("/api/hardware/profile")
+def get_hardware_profile_endpoint() -> Dict[str, Any]:
+    return get_active_hardware_profile()
+
+
+@app.post("/api/hardware/profile")
+def update_hardware_profile_endpoint(payload: HardwareProfilePayload) -> Dict[str, Any]:
+    mode = str(payload.mode or "auto").strip().lower()
+    if mode != "auto" and mode not in TIER_DEFINITIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Mức phần cứng không hợp lệ: {mode}. Chọn: auto, low, mid, mid_high, high, ultra.",
+        )
+    save_settings({"hardware_profile": mode})
+    return get_active_hardware_profile(selected_mode=mode)
+
+
+@app.get("/api/guideline")
+def get_workflow_guideline(project_id: Optional[str] = None) -> Dict[str, Any]:
+    """Fixed A-Z workflow guideline for Users & AI Agents (Codex / Claude / Local AI)."""
+    hw = get_active_hardware_profile()
+    proj = None
+    if project_id:
+        try:
+            proj = load_project(project_id)
+        except Exception:
+            proj = None
+
+    cues = (proj or {}).get("cues") or []
+    total_cues = len(cues)
+    translated_cnt = sum(1 for c in cues if (c.get("translated_text") or "").strip())
+    voiced_cnt = sum(1 for c in cues if (c.get("tts_file") or "").strip())
+    has_video = bool((proj or {}).get("video_file"))
+    has_glossary = bool((proj or {}).get("glossary"))
+    has_exports = bool((proj or {}).get("exports"))
+
+    steps = [
+        {
+            "step": 0,
+            "id": "preflight_setup",
+            "title_vi": "Khởi động & Cấu hình phần cứng",
+            "title_en": "Startup & Hardware Profile",
+            "ui_action": "Kiểm tra kết nối, chọn mức phần cứng (Mặc định – An toàn), mở khóa Két API Key",
+            "api": ["GET /api/health", "GET /api/hardware/profile", "POST /api/settings/vault/unlock"],
+            "done": True,
+        },
+        {
+            "step": 1,
+            "id": "import_video",
+            "title_vi": "Tải / Nhập & Ghép Video",
+            "title_en": "Import / Download & Merge Video",
+            "ui_action": "Dán link Bilibili/Hongguo hoặc tải file lên (đủ 1080p), ghép tập nếu cần",
+            "api": ["POST /api/projects/import-bilibili", "POST /api/downloader/import", "POST /api/projects/upload-video"],
+            "done": has_video,
+        },
+        {
+            "step": 2,
+            "id": "extract_srt",
+            "title_vi": "Tách SRT + Auto Blur & Phụ đề",
+            "title_en": "Extract SRT + Auto Blur & Subtitles",
+            "ui_action": "Bấm Tách SRT → chọn Hardsub OCR (offline, 0 lỗi 429) hoặc Audio ASR v2 + bật Tự động Blur/Sub",
+            "api": ["GET /api/projects/{id}/hardsub-roi", "POST /api/projects/{id}/capcut-stt"],
+            "done": total_cues > 0,
+        },
+        {
+            "step": 3,
+            "id": "glossary_names",
+            "title_vi": "Rà Tên Nhân Vật & Series Glossary",
+            "title_en": "Character Names & Series Glossary",
+            "ui_action": "Quét tên nhân vật, nạp Series Glossary và chuẩn hóa biến thể OCR trước khi dịch",
+            "api": ["POST /api/projects/{id}/extract-characters", "POST /api/projects/{id}/name-review", "PUT /api/projects/{id}/tm-terms"],
+            "done": has_glossary or (total_cues > 0 and translated_cnt > 0),
+        },
+        {
+            "step": 4,
+            "id": "translate_ai",
+            "title_vi": "Dịch AI theo ngữ cảnh",
+            "title_en": "Context-Aware AI Translation",
+            "ui_action": "Chọn mẫu tham chiếu (Hà Nhân / Hàn Bối Tháp) → Bấm Dịch AI",
+            "api": ["POST /api/projects/{id}/translate"],
+            "done": total_cues > 0 and translated_cnt >= total_cues,
+        },
+        {
+            "step": 5,
+            "id": "tts_dubbing",
+            "title_vi": "Lồng Tiếng TTS (Đủ 100%)",
+            "title_en": "TTS Dubbing (100% Required)",
+            "ui_action": "Chọn giọng SAMI Hybrid → Bấm Lồng tiếng hàng loạt và xác nhận đủ 100%",
+            "api": ["POST /api/projects/{id}/tts-batch", "GET /api/projects/{id}/tts-status"],
+            "done": total_cues > 0 and voiced_cnt >= total_cues,
+        },
+        {
+            "step": 6,
+            "id": "preview_export",
+            "title_vi": "Kiểm tra & Xuất Video MP4",
+            "title_en": "Preflight & Export MP4",
+            "ui_action": "Xem nhanh Preview 60 FPS → Bấm Xuất Video (tự theo Hardware Profile)",
+            "api": ["POST /api/projects/{id}/render-preflight", "POST /api/projects/{id}/render"],
+            "done": has_exports,
+        },
+    ]
+
+    next_step = next((s for s in steps if not s["done"]), None)
+    return {
+        "version": "3.4.3",
+        "doc_path": "docs/GUIDELINE_A_TO_Z.md",
+        "rule_for_ai": (
+            "CHỈ thao tác đúng các bước & API của CineWeave Studio bên dưới. "
+            "KHÔNG tự viết script FFmpeg/OCR/TTS/dịch ngoài. "
+            "Mặc định giữ hardware_profile='auto' (An toàn theo cấu hình máy; RTX 5070 Ti+ tự vào Cao, RTX 5090 tự vào Siêu Cao)."
+        ),
+        "hardware_profile": {
+            "selected_mode": hw["selected_mode"],
+            "recommended_tier": hw["recommended_tier"],
+            "effective_tier": hw["effective_tier"],
+            "badge": hw["config"]["badge"],
+            "label_vi": hw["config"]["label_vi"],
+        },
+        "project_summary": {
+            "project_id": project_id,
+            "has_video": has_video,
+            "total_cues": total_cues,
+            "translated_cues": translated_cnt,
+            "voiced_cues": voiced_cnt,
+            "exports_count": len((proj or {}).get("exports") or []),
+        } if proj else None,
+        "next_step": next_step,
+        "steps": steps,
+    }
 
 
 @app.post("/api/settings")
@@ -2051,11 +2199,14 @@ def run_capcut_fast_stt(project_id: str, payload: CapCutSTTPayload) -> Any:
         layout_result: Optional[Dict[str, Any]] = None
 
         if stt_mode == "hardsub":
+            hw_cfg = get_active_hardware_profile()["config"]
             res = extract_hardsub_cues(
                 video_path,
                 roi=payload.roi,
+                fps=float(hw_cfg.get("ocr_fps") or 4.0),
+                batch_size=int(hw_cfg.get("ocr_batch_size") or 8),
                 resume=payload.resume,
-                max_workers=payload.workers,
+                max_workers=payload.workers or int(hw_cfg.get("ocr_chunk_workers") or 2),
                 progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             )
             cues = res["cues"]
@@ -3639,6 +3790,15 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     dated_target = None if payload.sample else _dated_export_target(proj, payload.custom_output_path, stamp)
 
+    hw_prof = get_active_hardware_profile()
+    hw_cfg = hw_prof["config"]
+    resolved_quality = (
+        str(hw_cfg.get("default_quality_mode") or "original_crf16")
+        if str(payload.quality_mode or "auto").strip().lower() in ("", "auto")
+        else payload.quality_mode
+    )
+    resolved_use_gpu = bool(payload.use_gpu and hw_cfg.get("use_gpu", True))
+
     _start_job(project_id, "render", f"🚀 {kind_label}...", 100)
     try:
         res = export_project_video(
@@ -3648,9 +3808,9 @@ def render_project_endpoint(project_id: str, payload: RenderPayload) -> Dict[str
             start_sec=start,
             end_sec=end,
             fast_softsub=payload.fast_softsub,
-            quality_mode=payload.quality_mode,
+            quality_mode=resolved_quality,
             custom_output_path=None if payload.sample else str(dated_target),
-            use_gpu=payload.use_gpu,
+            use_gpu=resolved_use_gpu,
             progress_callback=lambda c, t, d: _update_job(project_id, c, t, d),
             cancel_check=lambda: _is_job_cancelled(project_id),
         )

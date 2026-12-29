@@ -2,8 +2,8 @@
 
 > **Kho lưu trữ:** `ryo-nhatphong/lieunhuyen`
 > **Nhánh phát triển:** `lieunhulong` (`main` đồng bộ)
-> **Phiên bản hiện tại:** `v3.4.2`
-> **Cập nhật lần cuối:** 2026-12-27
+> **Phiên bản hiện tại:** `v3.4.3`
+> **Cập nhật lần cuối:** 2026-12-29
 > **Trạng thái v3.3.2 (lưu lịch sử):** Hoàn tất bản v3.3.2 (khôi phục tách SRT v3.2.1, nâng cấp dò vùng Blur v2, Pacing & TTS v2, Render đa card/đa driver + Hardware Decode, Tải DASH song song + Stop tức thì, Dịch đa key song song + tự làm sạch phụ đề, Kho Dự Án bền vững CapCut/Premiere + gộp xong tự xóa tập lẻ, và nâng cấp giao diện UI/UX Pro Max).
 
 ---
@@ -29,6 +29,8 @@
 ---
 
 ## 2. CHI TIẾT CÁC CẬP NHẬT ĐÃ HOÀN THÀNH
+
+- **Phiên bản v3.4.3 (2026-12-29):** Bổ sung **Hệ thống Cấu hình Phần cứng 5 nấc** (`backend/hardware_profile.py`: `low` ≤ GTX 1660S chống đơ · `mid` RTX 2060S–4060 · `mid_high` RTX 4070S · `high` ≥ RTX 5070 Ti · `ultra` RTX 5090 không giới hạn) tự dò cấu hình máy làm Mặc định – An toàn, kèm cảnh báo đỏ xác nhận tự chịu trách nhiệm khi ép cao hơn, nối xuyên suốt Render, Hardsub OCR, FFmpeg Decode và PCM mix; thêm nút **`📋 Guideline A–Z`** (`frontend/hardware_guideline.js`, `GET /api/guideline`) và **bộ luật AI Agent độc lập 100% theo dự án** (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`, `docs/GUIDELINE_A_TO_Z.md`) để mọi AI (Codex, Claude Code, Antigravity, Gemini CLI, Cursor, Local AI) chạy đúng quy trình Bước 0 → Bước 6 xuất MP4 trên mọi máy khi clone về mà không tự viết script ngoài.
 
 - **Phiên bản v3.4.2-hotfix2 (2026-12-27):** Tối ưu tốc độ **Hardsub OCR** (tự dò GPU `DirectML`/`CUDA` + tự kích hoạt `onnxruntime-directml` ngay trong `Cai_Dat_Tat_Ca.bat`, FFmpeg `-hwaccel d3d11va` có fallback CPU, Pool 2 engine RapidOCR song song trên CPU, fast-path khung tĩnh, mặc định `fps=4.0`, `batch_size=8`, `retry_threshold=0.75`, `target_w=1024`) và **vá chống lỗi `MAX_PATH` 260 ký tự Windows + chống tụt ngầm 720p** khi tải Bilibili (`backend/main.py`, `backend/bilibili_service.py`).
 - **Phiên bản v3.4.2-hotfix (2026-12-27):** Vá chống tràn/đè giọng TTS ở các câu kịch trần (`_compute_narration_schedule_with_rates` tự tăng nhẹ `atempo` tới trần `1.55x` + chốt fade-out mượt 15ms khi mix PCM trong `render_service.py`, đồng bộ 0ms với `frontend/timeline_engine.js` & `app.js`), giảm tràn giọng từ `28` → `0/6.308` khi mix PCM và giảm phụ đề tắt sớm 96.4%.

@@ -2034,6 +2034,9 @@ def _stream_roi_gray_frames(
     out_wh: Tuple[int, int],
     fps: float = 4.0,
     accurate_seek: bool = False,
+    allow_hwaccel: bool = True,
+    ffmpeg_threads: int = 2,
+    process_priority: str = "normal",
 ) -> Iterable[Tuple[int, np.ndarray]]:
     """
     Stream grayscale ROI frames directly from FFmpeg pipe without temp images on disk.
@@ -2041,13 +2044,14 @@ def _stream_roi_gray_frames(
     drains stderr in a background daemon thread, checks exit code on normal EOF, and
     supports hybrid accurate seeking as a retry fallback.
     """
-    hw_method = _detect_ffmpeg_hwaccel()
+    hw_method = _detect_ffmpeg_hwaccel() if allow_hwaccel else None
     if hw_method:
         yielded_any = False
         try:
             for item in _stream_roi_gray_frames_impl(
                 video_path, start_sec, duration_sec, roi_px, out_wh,
                 fps=fps, accurate_seek=accurate_seek, hwaccel=hw_method,
+                ffmpeg_threads=ffmpeg_threads, process_priority=process_priority,
             ):
                 yielded_any = True
                 yield item
@@ -2065,6 +2069,7 @@ def _stream_roi_gray_frames(
     yield from _stream_roi_gray_frames_impl(
         video_path, start_sec, duration_sec, roi_px, out_wh,
         fps=fps, accurate_seek=accurate_seek, hwaccel=None,
+        ffmpeg_threads=ffmpeg_threads, process_priority=process_priority,
     )
 
 
@@ -2077,7 +2082,11 @@ def _stream_roi_gray_frames_impl(
     fps: float = 4.0,
     accurate_seek: bool = False,
     hwaccel: Optional[str] = None,
+    ffmpeg_threads: int = 2,
+    process_priority: str = "normal",
 ) -> Iterable[Tuple[int, np.ndarray]]:
+    from backend.hardware_profile import get_subprocess_creation_flags
+
     cx, cy, cw, ch = roi_px
     out_w, out_h = out_wh
     eff_start = max(0.0, float(start_sec))
@@ -2091,7 +2100,7 @@ def _stream_roi_gray_frames_impl(
         "-loglevel",
         "error",
         "-threads",
-        "2",
+        str(max(1, int(ffmpeg_threads))),
     ]
     if hwaccel:
         cmd.extend(["-hwaccel", hwaccel])
@@ -2124,7 +2133,7 @@ def _stream_roi_gray_frames_impl(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        creationflags=_CREATE_NO_WINDOW,
+        creationflags=get_subprocess_creation_flags(process_priority, no_window=True),
     )
     stderr_buf = bytearray()
 
@@ -2236,21 +2245,30 @@ def extract_hardsub_cues(
     if not video_path.exists():
         raise FileNotFoundError(f"Không tìm thấy video: {video_path}")
 
-    # Verify OCR dependency early so caller can surface HTTP 503 immediately.
-    # On multi-core CPU without GPU, use a 2-engine queue pool so ONNX calls run in parallel.
-    gpu_provider = _detect_ocr_gpu_provider() if ocr_engine is None else None
+    # Verify OCR dependency early and apply 5-tier Hardware Profile settings.
+    from backend.hardware_profile import get_active_hardware_profile
+    hw_cfg = get_active_hardware_profile()["config"]
+    hw_allow_gpu = bool(hw_cfg.get("ocr_allow_gpu", True))
+    hw_allow_decode = bool(hw_cfg.get("ocr_hwaccel_decode", True))
+    hw_ffmpeg_threads = int(hw_cfg.get("ocr_ffmpeg_threads") or 2)
+    hw_priority = str(hw_cfg.get("process_priority") or "normal")
+    hw_cpu_engines = max(1, int(hw_cfg.get("ocr_cpu_engines") or 2))
+    hw_intra_threads = max(1, int(hw_cfg.get("ocr_intra_threads") or 4))
+
+    gpu_provider = (_detect_ocr_gpu_provider() if hw_allow_gpu else None) if ocr_engine is None else None
     cpu_cnt = os.cpu_count() or 2
     use_cpu_pool = (
         ocr_engine is None
         and gpu_provider is None
+        and hw_cpu_engines >= 2
         and cpu_cnt >= 4
         and (max_workers is None or int(max_workers) >= 2)
     )
     if use_cpu_pool:
-        per_engine_threads = max(2, min(4, cpu_cnt // 2))
+        per_engine_threads = max(1, min(hw_intra_threads, max(2, cpu_cnt // hw_cpu_engines)))
         ocr_pool: "queue.Queue[Any]" = queue.Queue()
-        ocr_pool.put(_create_rapid_ocr(intra_threads=per_engine_threads, allow_gpu=False))
-        ocr_pool.put(_create_rapid_ocr(intra_threads=per_engine_threads, allow_gpu=False))
+        for _ in range(hw_cpu_engines):
+            ocr_pool.put(_create_rapid_ocr(intra_threads=per_engine_threads, allow_gpu=False))
 
         def _run_ocr(img: np.ndarray):
             eng = ocr_pool.get()
@@ -2259,7 +2277,11 @@ def extract_hardsub_cues(
             finally:
                 ocr_pool.put(eng)
     else:
-        engine_inst = ocr_engine if ocr_engine is not None else _create_rapid_ocr(allow_gpu=True)
+        engine_inst = (
+            ocr_engine
+            if ocr_engine is not None
+            else _create_rapid_ocr(intra_threads=hw_intra_threads, allow_gpu=hw_allow_gpu)
+        )
         ocr_lock = threading.Lock()
 
         def _run_ocr(img: np.ndarray):
@@ -2431,6 +2453,9 @@ def extract_hardsub_cues(
                         out_wh=out_wh,
                         fps=fps,
                         accurate_seek=use_accurate_seek,
+                        allow_hwaccel=hw_allow_decode,
+                        ffmpeg_threads=hw_ffmpeg_threads,
+                        process_priority=hw_priority,
                     )
                     for item in stream:
                         frames_read += 1
@@ -2498,10 +2523,11 @@ def extract_hardsub_cues(
         assert last_err is not None
         raise last_err
 
+    hw_chunk_w = max(1, int(hw_cfg.get("ocr_chunk_workers") or 2))
     eff_workers = (
-        max(1, min(4, int(max_workers)))
+        max(1, min(6, int(max_workers)))
         if max_workers is not None
-        else max(1, min(4, (os.cpu_count() or 2) // 2))
+        else max(1, min(6, hw_chunk_w))
     )
 
     if pending_chunks:
